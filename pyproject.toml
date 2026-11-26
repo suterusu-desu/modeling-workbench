@@ -8,7 +8,7 @@ version = "2.0.0"
 description = "Offline Blender authoring and local visual review"
 requires-python = ">=3.12"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "workbench/ict/LICENSE"]
 readme = "README.md"
 dependencies = ["mcp>=1.12,<2", "Pillow>=11,<13", "httpx>=0.27,<1", "filelock>=3.16,<4"]
 
@@ -22,6 +22,6 @@ workbench-mcp = "workbench.mcp_server:main"
 [tool.setuptools.packages.find]
 include = ["workbench"]
 [tool.setuptools.package-data]
-workbench = ["ui/*.html", "ui/*.css", "ui/*.js", "SKILL.md"]
+workbench = ["ui/*.html", "ui/*.css", "ui/*.js", "SKILL.md", "ict/*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]

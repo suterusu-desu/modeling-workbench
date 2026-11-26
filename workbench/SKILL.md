@@ -15,6 +15,8 @@ Run `workbench doctor` and `workbench init PROJECT` outside the source checkout.
 
 **Rig, pose and material.** Inspect face counts, UV layers, slot assignments, textures, open edges, floor height, rest bones and deform weights. Render a meaningful bone rotation with `workbench pose PROJECT --rig NAME --bone NAME --axis X --degrees 15`. Refresh Gate 3. Compare pose and imported shape, record visible gaps, and let the user sign off or request changes. A candidate without a rig can retain a change request. Use `view` and `overlay` for a closer look. Keep explicit local edit trials separate from their source.
 
+**Facial fit.** Run `workbench face-test PROJECT`, the workspace-bound `face_test` MCP tool, or **Run CPU face test** in Gate 3. The trial fits the licensed ICT Light template, exports both facial tiers, and renders neutral, blink, gaze, mouth, brow and smile evidence. Inspect the report, the bone-driven blink, baked skin and the source likeness before sign-off. Use the landmark, source mesh, head joint or neck overrides in README.md for unusual scans. Distribute the accompanying ICT license with fitted heads.
+
 **Provider boundary.** Paid API jobs require separately authorized OpenAPI credits and an exact published geometry model ID. Keep credentials in the environment or an explicitly supplied local key file. Never include them in prompts, arguments, reports or commits. Recover a submitted task by ID. The Studio H3.5 drop-in is the path for a preview model without a confirmed API ID.
 
 **Bureau boundary.** Read `workbench export-plan KIND` for the neutral contract. Stop after recording the first real asset's gaps. Phase 2 chooses fixups from that evidence.

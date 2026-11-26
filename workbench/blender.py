@@ -98,6 +98,11 @@ def worker(config):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     load_asset(Path(job["source"]))
     out = Path(job["output"])
+    if "face_rig" in job:
+        from workbench.face_native import author
+        result = author(out, job["face_rig"])
+        (config.parent / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+        return
     if job.get("edit"):
         edit.apply(job["edit"], out)
         bpy.ops.file.pack_all()

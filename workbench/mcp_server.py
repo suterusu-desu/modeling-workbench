@@ -75,6 +75,13 @@ def build(root):
         return tripo.trial(root, candidate, contact=[first, second])
 
     @mcp.tool()
+    def face_test(candidate: str | None = None, fit: dict | None = None) -> dict:
+        """Fit and export a facial rig and run the CPU Gate 3 expression check."""
+        from .cli import candidate as resolve
+        from .face_rig import face_test as run
+        return run(root, resolve(root, candidate), fit)
+
+    @mcp.tool()
     def export_contract(kind: str) -> dict:
         """Read the character, anymachine or anyscene export plan."""
         return export_bureau.plan(kind)

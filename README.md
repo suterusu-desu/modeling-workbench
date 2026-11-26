@@ -32,6 +32,34 @@ Refresh the board to compare imported and posed images and record feedback. Miss
 
 `workbench concept PROJECT IMAGE` copies the concept and returns a prompt plus the exact reference path for Codex ImageGen. Supply both to ImageGen. Save the generated 4×2 sheet locally and run `workbench turnaround PROJECT SHEET.png`. Alternatively supply a directory containing eight named PNGs: `front`, `left`, `back`, `right`, `front-left`, `front-right`, `back-three-quarter`, `face`. The board pairs the concept and turnaround for Gate 1. Review for identity drift, swapped sides, pose and framing. Request changes and register the replacement, or approve the sheet. A Studio-only project begins at candidate selection.
 
+## Facial rig and Gate 3
+
+Select an imported character at Gate 2, then use **Run CPU face test** in Gate 3 or run:
+
+```sh
+workbench face-test PROJECT
+workbench face-test PROJECT --candidate FULL_SHA256 --fit fit.json
+```
+
+The command copies no private character data into the tool repository. It fits the MIT-licensed USC ICT Face Model Light in a disposable Blender process, projects facial and ear landmarks onto the source skin, shrinkwraps additional surface controls and transfers expression displacements through the local deformation field. It joins the fitted skin to the source neck, preserves existing body weights, and bakes albedo, tangent normal and roughness into the fitted UVs. The jaw, paired eyes and three upper and three lower lid controls per eye bind to the source head. A source without an armature receives a facial skeleton only.
+
+The default fit expects an upright neutral humanoid facing Blender −Y, with an accessible neck and identifiable skin. Use the original base body before adding a poncho. Separate hair and garments can retain their original geometry. Hair fused into a single skin material can project into the skin texture and lose its silhouette. Inspect the likeness, ears, mouth and hairline against the original views. The fit file accepts these optional fields in Blender world coordinates:
+
+| Field | Meaning |
+| --- | --- |
+| `mesh`, `head_bone` | Exact source skin object and head joint names |
+| `head_height`, `neck_z` | Crown-to-chin distance and horizontal neck cut height in metres |
+| `landmarks` | World XYZ triples keyed by zero-based Multi-PIE 68-point index. Indices 68/69 are the negative/positive X ear extrema. Unspecified points are fitted automatically. |
+| `keep_materials` | Named source slots to preserve as separate geometry, for example a beard |
+| `replace_objects`, `replace_materials` | Original eye or mouth components to remove when replacing their geometry |
+| `texture_size` | Power of two from 64 through 4096. Default 1024 per facial material. |
+
+Each run records a source-hashed trial under `edits/`. Keep `face.glb`, `clean-face.json` and `ICT-LICENSE.txt` together. The GLB carries the skinned body, separate optical surfaces, mouth interior and 52 named ARKit position targets. The public Light model supplies the expressions, with combined bilateral inner-brow and cheek-puff targets and a workbench-authored tongue protrusion. The packer and original notice document the exact upstream revision. [Template provenance](workbench/ict/NOTICE.md)
+
+Gate 3 shows a six-panel CPU contact sheet. Its report checks exported displacement data, intersections against the globe and wet cornea in each sampled pose, eye visibility at neutral and full blink, and sight lines into the open mouth. The bone-driven blink is available as a separate render. A failed fit retains the original candidate. A completed trial with failed geometric checks retains its evidence and the CLI exits with status 2. Check facial likeness and material quality visually before sign-off.
+
+For Bureau's existing procedural blink, set `CLEAN_FACE` to the fitted character's `clean-face.json` when loading its GLB. The binding describes the head, eye joints, lid prefixes and glTF anatomical axes. The current `clean_face.rs` animates the lids. Eye bones and ARKit gaze targets are available to a gaze driver. Apply each eyelid or gaze motion through one driver at a time to avoid double deformation. The exported names can be bound to ARKit coefficient sources such as Audio2Face. Runtime compute skinning and provider integration require separate execution in their consumers.
+
 ## Optional Tripo OpenAPI
 
 Studio credits and OpenAPI billing are separate. Local ingest requires no account or API key. The optional v3 client reads `TRIPO_API_KEY` or `workbench api --key-file PATH …` at invocation. Its submit command uploads the approved four cardinal views. Supply the exact geometry model ID enabled for your account. The public model list on 2026-11-25 listed H3.1 as the latest H-series API geometry model. Studio H3.5 Preview is available through local import. [Tripo model IDs](https://developers.tripo3d.ai/en/docs/models-and-versions)

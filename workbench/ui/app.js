@@ -119,12 +119,46 @@ function draw() {
       '</h2><div class="panels">' +
       panel(row.frames[0], "Imported pose") +
       panel(row.upper, "Upper-region detail") +
+      (row.face_test ? panel(row.face_test.sheet, "Facial expressions") : "") +
       (row.pose
         ? panel(row.pose.image, "Pose · " + row.pose.parameters.bone)
         : "") +
       '</div><p><a href="' +
       media(row.report) +
       '" target="_blank" rel="noopener">Full Blender inspection</a></p><div id="facts"></div>';
+    if (row.face_test) {
+      const summary = document.createElement("p");
+      const link = document.createElement("a");
+      link.href = media(row.face_test.report);
+      link.textContent = row.face_test.geometry_pass ? "Face geometry check passed" : "Face geometry needs revision";
+      summary.append(link);
+      work.append(summary);
+    }
+    const runFace = document.createElement("button");
+    runFace.type = "button";
+    runFace.textContent = "Run CPU face test";
+    runFace.onclick = async () => {
+      runFace.disabled = true;
+      $("message").textContent = "Fitting the face and rendering expressions…";
+      try {
+        state = await request("/api/face-test", {candidate: row.id, revision: state.revision});
+        draw();
+      } catch (error) {
+        $("message").textContent = error.message;
+        runFace.disabled = false;
+      }
+    };
+    work.append(runFace);
+    if (row.face_test) {
+      for (const [key, title] of [["bone_blink", "Bone-driven blink"], ["glb", "Facial GLB"], ["binding", "Blink binding"], ["license", "Template license"]]) {
+        const link = document.createElement("a");
+        if (!row.face_test[key]) continue;
+        link.href = media(row.face_test[key]);
+        link.textContent = title;
+        work.append(" · ", link);
+      }
+      if (!row.face_test.geometry_pass) $("approve").disabled = true;
+    }
     const facts = $("facts");
     request(media(row.report))
       .then((report) => {

@@ -24,4 +24,5 @@ exports/
 *.webp
 *.exr
 *.npz
+!workbench/ict/light.npz
 *.log

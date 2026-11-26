@@ -2,6 +2,7 @@
 
 import json
 import mimetypes
+import subprocess
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,6 +39,8 @@ def decide(root, gate, action, candidate, note, revision):
                 state["selected"] = selected
             elif candidate != state["selected"]:
                 raise ValueError("Select this candidate at Gate 2 first")
+            elif action == "approve" and state["candidates"][candidate].get("face_test", {}).get("geometry_pass") is False:
+                raise ValueError("Resolve reported facial intersections or mouth visibility before sign-off")
             elif action == "approve" and not state["candidates"][candidate]["pose"]:
                 raise ValueError("Capture a rig pose before signing off")
         decisions[gate] = {"action": action, "target": target, "note": note.strip()}
@@ -52,6 +55,8 @@ def media_paths(state):
         paths.update([turn["sheet"], *turn["views"].values()])
     for entry in state["candidates"].values():
         paths.update([entry["sheet"], entry["report"], entry["upper"], *entry["frames"]])
+        if face := entry.get("face_test"):
+            paths.update(face[k] for k in ("sheet", "report", "glb", "binding", "license", "bone_blink") if k in face)
         if entry["pose"]:
             paths.add(entry["pose"]["image"])
     return paths
@@ -105,15 +110,22 @@ def server(root, port):
             expected = f"http://127.0.0.1:{self.server.server_port}"
             if not self.local_host() or self.headers.get("Origin") != expected:
                 return self.send(403, {"error": "Local review origin required"})
-            if self.path != "/api/decision":
+            if self.path not in ("/api/decision", "/api/face-test"):
                 return self.send(404, {"error": "Unknown operation"})
             try:
                 size = int(self.headers.get("Content-Length", 0))
                 if not 0 < size <= 16384 or self.headers.get_content_type() != "application/json":
                     raise ValueError("Expected a small JSON decision")
                 body = json.loads(self.rfile.read(size))
+                if self.path == "/api/face-test":
+                    from .face_rig import face_test
+                    current = ws.read(root)
+                    if current["revision"] != body.get("revision") or not current["selected"] or current["selected"] != body.get("candidate"):
+                        raise ValueError("Reload Gate 3 and select the current candidate")
+                    face_test(root, current["selected"], revision=current["revision"])
+                    return self.send(200, ws.read(root))
                 self.send(200, decide(root, **body))
-            except (TypeError, AttributeError, OSError, ValueError) as exc:
+            except (TypeError, AttributeError, OSError, ValueError, subprocess.SubprocessError) as exc:
                 self.send(409, {"error": str(exc)})
 
         def log_message(self, *args):

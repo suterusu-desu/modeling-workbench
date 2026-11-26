@@ -67,6 +67,9 @@ def parser():
     project("inspect", "Read geometry, weights, materials and rig measurements").add_argument(
         "--candidate"
     )
+    p = project("face-test", "Fit facial bones and ARKit morphs and render six CPU expression panels")
+    p.add_argument("--candidate")
+    p.add_argument("--fit", type=Path, help="Optional Blender world-space registration overrides")
     p = project("pose", "Render a reversible, named local-axis bone rotation")
     p.add_argument("--candidate")
     p.add_argument("--rig", required=True)
@@ -128,6 +131,10 @@ def execute(args):
             return turnaround.register(args.root, args.source)
         case "ingest":
             return tripo.ingest(args.root, args.source, args.label)
+        case "face-test":
+            from .face_rig import face_test
+            fit = json.loads(args.fit.read_text(encoding="utf-8-sig")) if args.fit else None
+            return face_test(args.root, candidate(args.root, args.candidate), fit)
         case "inspect":
             return inspection(args.root, args.candidate)
         case "pose":
@@ -166,6 +173,8 @@ def main():
         result = execute(args)
         if result is not None:
             print(json.dumps(result, indent=2, ensure_ascii=True))
+            if args.cmd == "face-test" and not result["geometry_pass"]:
+                sys.exit(2)
     except httpx.HTTPError:
         sys.exit(
             "Tripo transport failed. Check account task history before repeating a submission."
