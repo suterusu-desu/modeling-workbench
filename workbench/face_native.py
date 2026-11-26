@@ -20,6 +20,12 @@ def material(name, color, rough=0.5, transmission=0):
     bs.inputs["Roughness"].default_value = rough
     bs.inputs["Transmission Weight"].default_value = transmission
     bs.inputs["IOR"].default_value = 1.376
+    if name == "Facial skin":
+        bs.inputs["Subsurface Weight"].default_value = 0.065
+        bs.inputs["Subsurface Scale"].default_value = 0.00085
+    if transmission:
+        bs.inputs["Alpha"].default_value = 0.12
+        mat.surface_render_method = "DITHERED"
     return mat
 
 
@@ -110,6 +116,14 @@ def bone_rig(body, pos, landmarks, scale, options):
             # Multi-PIE has two upper and two lower rim samples. Interpolate to three
             # per lid so Bureau can select a central lash point and measure aperture.
             upper, lower = lid[[1, 2]], lid[[5, 4]]
+            if options.get("front_landmarks"):
+                # The scanned eyelid aperture fixes the optical axis in the fitted
+                # head. An unconstrained internal RBF extrapolation can put the
+                # globe above or below both lids.
+                middle = (upper.mean(axis=0) + lower.mean(axis=0)) * 0.5
+                eye_width = np.linalg.norm(lid[0] - lid[3])
+                center = middle.copy()
+                center[1] += 0.39 * eye_width
             add("eye_" + side, center, head)
             anchors = {}
             for band, pair in (("upper", upper), ("lower", lower)):
@@ -185,7 +199,7 @@ def weights(obj, ids, pos, data, scale, eyes, head, interior=False):
     }
 
 
-def eye_layers(side, center, radius, rig, head):
+def eye_layers(side, center, radius, rig, head, optical_axis=None):
     """Concentric, forward-facing latitudes define iris, pupil and wet corneal cap."""
     eye = "eye_" + side
     result = []
@@ -224,6 +238,11 @@ def eye_layers(side, center, radius, rig, head):
                     )
                 )
                 mat_ids.append(0)
+        if optical_axis is not None:
+            rotation = Vector((0, -1, 0)).rotation_difference(
+                Vector(optical_axis).normalized()
+            )
+            vs = [rotation @ Vector(v) for v in vs]
         name = ("Cornea." if cap else "Globe.") + side
         mesh = bpy.data.meshes.new(name)
         mesh.from_pydata(vs, [], faces)
@@ -302,18 +321,15 @@ def author(out, options):
     pos, jac, scale, report = fit.fit(data, source, objects, options)
     report.update(parts)
     lm = data["landmarks"]
-    z = float(options.get("neck_z", pos[lm[8], 2] - 0.024 * scale))
-    fit.fit_neck(source, pos, data, z, scale)
     rig, head, eyes = bone_rig(source, pos, lm, scale, options)
     facial, ids = make_part(
         "Wrapped skin",
         data,
         pos,
         jac,
-        [(0, 9230, 0), (9230, 11144, 1)],
+        [(0, 9230, 0)],
         [
             material("Facial skin", (0.48, 0.31, 0.24)),
-            material("Scalp and neck", (0.43, 0.27, 0.21)),
         ],
     )
     inside, oral_ids = make_part(
@@ -332,38 +348,54 @@ def author(out, options):
     bind(
         inside, rig, head, weights(inside, oral_ids, pos, data, scale, eyes, head, True)
     )
-    optical = {s: eye_layers(s, *eyes[s][:2], rig, head) for s in eyes}
+    optical = {}
+    for side, (center, radius, _) in eyes.items():
+        start = 42 if side == "L" else 36
+        axis = (
+            pos[lm[start : start + 6]].mean(axis=0) - center
+            if options.get("front_landmarks")
+            else None
+        )
+        optical[side] = eye_layers(side, center, radius, rig, head, axis)
     # Bake against the intact imported skin before removing its original head.
     if source.data.uv_layers.active:
         facial.data.uv_layers.active.name = source.data.uv_layers.active.name
-    report["maps"] = bake(source, facial, int(options.get("texture_size", 1024)))
-    body_xyz = fit.points(source)
-    if not body_xyz[:, 2].min() < z < body_xyz[:, 2].max():
-        raise ValueError(
-            "Neck cut plane misses source; specify neck_z in Blender world coordinates"
-        )
-    fit.cut(source, z, True)
-    fit.cut(facial, z, False)
-    # Keep per-vertex head influence on an unrigged source's cut edge. A static
-    # lower body remains static; a pre-existing body rig retains its vertex groups.
-    if not source.find_armature():
-        bind(
-            source,
-            rig,
-            head,
-            {
-                head: [
-                    (i, 1.0)
-                    for i, p in enumerate(fit.points(source))
-                    if abs(p[2] - z) < scale * 2e-5
-                ]
-            },
-        )
-    skin = fit.stitch(source, facial, z, scale)
-    report["animated_lid_clearance_m"] = fit_optics(skin, rig, eyes, optical, scale)
+    from .face_mask import graft, default_rows
+
+    xyz = fit.points(source)
+    h = float(np.ptp(xyz[:, 2]))
+    contour = options.get("mask_rows") or default_rows(xyz, pos[lm], scale)
+    graft_report = graft(
+        source,
+        facial,
+        pos,
+        lm,
+        h,
+        {**options, "mask_rows": contour, "head_bone": head},
+        bake,
+    )
+    report["maps"] = graft_report.pop("maps")
+    report["front_graft"] = graft_report
+    skin = facial
+    # A segmented hair object follows the head without remeshing or rebaking it.
+    for obj in objects:
+        if obj != source and (
+            "hair" in obj.name.lower() or obj.name in options.get("hair_objects", [])
+        ):
+            if obj.find_armature():
+                for mod in list(obj.modifiers):
+                    if mod.type == "ARMATURE":
+                        obj.modifiers.remove(mod)
+            world = obj.matrix_world.copy()
+            obj.parent = rig
+            obj.parent_type = "BONE"
+            obj.parent_bone = head
+            bpy.context.view_layer.update()
+            obj.matrix_world = world
+    report["animated_lid_clearance_m"] = fit_optics(skin, rig, eyes, optical, scale, calibrated=bool(options.get("front_landmarks")))
     report["blender_version"] = bpy.app.version_string
     report.update(
-        neck_z=z,
+        source_neck_preserved=True,
         head_bone=head,
         eyes={
             s: {"center": c.tolist(), "radius": float(r)}
@@ -454,9 +486,33 @@ def reset_lids(rig):
     bpy.context.view_layer.update()
 
 
-def fit_optics(skin, rig, eyes, optical, scale):
+def fit_optics(skin, rig, eyes, optical, scale, *, calibrated=False):
     """Fit the optical envelope inside the animated eyelid triangle surfaces."""
     tris = {s: eyelid_triangles(skin, c, r) for s, (c, r, _) in eyes.items()}
+    if calibrated:
+        neutral = fit.points(skin).tolist()
+        moves = {}
+        for side, (center, radius, anchors) in eyes.items():
+            lids = BVHTree.FromPolygons(neutral, tris[side], all_triangles=True)
+            distances = np.linspace(0, radius * 0.70, 22)
+            shift = next((d for d in distances if lids.find_nearest(center + (0, d, 0))[3] >= radius * 0.98), distances[-1])
+            if shift:
+                delta = Vector((0, shift, 0))
+                center[1] += shift
+                moves["eye_" + side] = delta
+                for obj in optical[side]:
+                    mat = obj.matrix_world.copy()
+                    mat.translation += delta
+                    obj.matrix_world = mat
+        if moves:
+            fit.activate(rig)
+            bpy.ops.object.mode_set(mode="EDIT")
+            try:
+                for name, delta in moves.items():
+                    rig.data.edit_bones[name].translate(rig.matrix_world.to_3x3().inverted() @ delta)
+            finally:
+                bpy.ops.object.mode_set(mode="OBJECT")
+            bpy.context.view_layer.update()
     clearance = {s: eyes[s][1] * 1.026 for s in eyes}
 
     def sample():
@@ -488,6 +544,21 @@ def fit_optics(skin, rig, eyes, optical, scale):
     return clearance
 
 
+REVIEW_EXPRESSIONS = [
+    {},
+    {"eyeBlinkLeft": 1, "eyeBlinkRight": 1},
+    {"eyeLookOutLeft": 1, "eyeLookInRight": 1},
+    {"jawOpen": 0.78, "mouthFunnel": 0.60},
+    {
+        "browDownLeft": 0.7,
+        "browDownRight": 0.7,
+        "eyeSquintLeft": 0.5,
+        "eyeSquintRight": 0.5,
+    },
+    {"mouthSmileLeft": 0.42, "mouthSmileRight": 0.42},
+]
+
+
 def check_expressions(out, skin, inside, rig, eyes, optical, scale):
     from . import inspect
 
@@ -511,19 +582,7 @@ def check_expressions(out, skin, inside, rig, eyes, optical, scale):
                 counts[obj.name] = len(lids.overlap(globe))
         return counts
 
-    expressions = [
-        {},
-        {"eyeBlinkLeft": 1, "eyeBlinkRight": 1},
-        {"eyeLookOutLeft": 1, "eyeLookInRight": 1},
-        {"jawOpen": 0.78, "mouthFunnel": 0.60},
-        {
-            "browDownLeft": 0.7,
-            "browDownRight": 0.7,
-            "eyeSquintLeft": 0.5,
-            "eyeSquintRight": 0.5,
-        },
-        {"mouthSmileLeft": 0.42, "mouthSmileRight": 0.42},
-    ]
+    expressions = REVIEW_EXPRESSIONS
     hits = {}
     visible = {}
 

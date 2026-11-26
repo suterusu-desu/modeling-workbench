@@ -122,11 +122,17 @@ def render(out, report, pose=None, guide=None, view=None, turntable=True):
     scene.world = bpy.data.worlds.new("Review background")
     scene.world.use_nodes = True
     scene.world.node_tree.nodes["Background"].inputs[0].default_value = (0.42, 0.46, 0.50, 1)
-    lamp = bpy.data.lights.new("Review key", "SUN")
-    lamp.energy = 2.5
-    sun = bpy.data.objects.new("Review key", lamp)
-    scene.collection.objects.link(sun)
-    sun.rotation_euler = (0.55, -0.55, -0.4)
+    if view and (view.get("studio") or bpy.data.objects.get("Wrapped skin")):
+        from .blender import studio_lighting
+        studio_lighting(scene, report["bounds"], view.get("target") or [(a+b)/2 for a,b in zip(*report["bounds"])])
+        scene.render.resolution_x = scene.render.resolution_y = 1024
+        scene.cycles.samples = 16
+    else:
+        lamp = bpy.data.lights.new("Review key", "SUN")
+        lamp.energy = 2.5
+        sun = bpy.data.objects.new("Review key", lamp)
+        scene.collection.objects.link(sun)
+        sun.rotation_euler = (0.55, -0.55, -0.4)
     data = bpy.data.cameras.new("Review camera")
     camera = bpy.data.objects.new("Review camera", data)
     scene.collection.objects.link(camera)

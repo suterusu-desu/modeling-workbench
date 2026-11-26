@@ -57,19 +57,58 @@ def parser():
 
     project("init", "Create or reopen a private project")
     project("status", "Read project state")
-    project("concept", "Prepare the reference and ImageGen prompt").add_argument("image", type=Path)
-    project("turnaround", "Register a generated 4×2 sheet or eight named PNGs").add_argument(
-        "source", type=Path
+    project("concept", "Prepare the reference and ImageGen prompt").add_argument(
+        "image", type=Path
     )
-    ingest = project("ingest", "Inspect a local Studio export and render its CPU turntable")
+    project(
+        "turnaround", "Register a generated 4×2 sheet or eight named PNGs"
+    ).add_argument("source", type=Path)
+    ingest = project(
+        "ingest", "Inspect a local Studio export and render its CPU turntable"
+    )
     ingest.add_argument("source", type=Path)
     ingest.add_argument("--label")
-    project("inspect", "Read geometry, weights, materials and rig measurements").add_argument(
-        "--candidate"
+    ingest.add_argument("--slot", choices=("body", "head", "garment"))
+    project(
+        "inspect", "Read geometry, weights, materials and rig measurements"
+    ).add_argument("--candidate")
+    p = project(
+        "face-test",
+        "Fit facial bones and ARKit morphs and render six CPU expression panels",
     )
-    p = project("face-test", "Fit facial bones and ARKit morphs and render six CPU expression panels")
     p.add_argument("--candidate")
-    p.add_argument("--fit", type=Path, help="Optional Blender world-space registration overrides")
+    p.add_argument(
+        "--fit", type=Path, help="Optional Blender world-space registration overrides"
+    )
+    p = project(
+        "derive-part",
+        "Build a runtime mesh from a segmented source and bake tangent normals",
+    )
+    p.add_argument("candidate")
+    p.add_argument("--triangles", type=int, required=True)
+    p = project("assemble", "Preview the selected parts with a tunable collar fit")
+    p.add_argument("fit", type=Path)
+    for part in ("body", "head", "garment"):
+        p.add_argument("--" + part)
+    p = project(
+        "face-motion",
+        "Drive facial morphs from timed coefficients or a tracked portrait video",
+    )
+    p.add_argument("input", type=Path)
+    p.add_argument("--candidate")
+    p.add_argument(
+        "--model", type=Path, help="MediaPipe Face Landmarker task for video inputs"
+    )
+    p.add_argument("--fps", type=int, default=30)
+    p = project(
+        "poncho",
+        "Fit a separate rain shell to a face-tested candidate and render both layers",
+    )
+    p.add_argument("--candidate")
+    p.add_argument(
+        "garment", type=Path, help="Isolated garment GLB exported from segmentation"
+    )
+    p.add_argument("--style", choices=("frosted", "matte"), required=True)
     p = project("pose", "Render a reversible, named local-axis bone rotation")
     p.add_argument("--candidate")
     p.add_argument("--rig", required=True)
@@ -88,7 +127,9 @@ def parser():
     p.add_argument("--elevation", type=float, default=0)
     p.add_argument("--target", nargs=3, type=float)
     p.add_argument("--width", type=float)
-    p = project("contact", "Measure evaluated triangle intersections between two objects")
+    p = project(
+        "contact", "Measure evaluated triangle intersections between two objects"
+    )
     p.add_argument("objects", nargs=2)
     p.add_argument("--candidate")
     p = project("review", "Open the private loopback review board")
@@ -96,13 +137,18 @@ def parser():
     p.add_argument("--no-browser", action="store_true")
     p = commands.add_parser("export-plan", help="Inspect upstream contract stubs")
     p.add_argument("kind", choices=export_bureau.CONTRACTS)
-    p = commands.add_parser("api", help="Optional separately billed Tripo OpenAPI operations")
+    p = commands.add_parser(
+        "api", help="Optional separately billed Tripo OpenAPI operations"
+    )
     p.add_argument(
-        "--key-file", type=Path, help="Read a secret from this local file instead of TRIPO_API_KEY"
+        "--key-file",
+        type=Path,
+        help="Read a secret from this local file instead of TRIPO_API_KEY",
     )
     ops = p.add_subparsers(dest="api_op", required=True)
     submit = ops.add_parser(
-        "submit", help="Upload the four approved cardinal views and create one paid task"
+        "submit",
+        help="Upload the four approved cardinal views and create one paid task",
     )
     submit.add_argument("root", type=Path)
     submit.add_argument("--model", required=True, help="Exact API model ID from Tripo")
@@ -130,35 +176,87 @@ def execute(args):
         case "turnaround":
             return turnaround.register(args.root, args.source)
         case "ingest":
-            return tripo.ingest(args.root, args.source, args.label)
+            return tripo.ingest(args.root, args.source, args.label, args.slot)
         case "face-test":
             from .face_rig import face_test
-            fit = json.loads(args.fit.read_text(encoding="utf-8-sig")) if args.fit else None
+
+            fit = (
+                json.loads(args.fit.read_text(encoding="utf-8-sig"))
+                if args.fit
+                else None
+            )
             return face_test(args.root, candidate(args.root, args.candidate), fit)
         case "inspect":
             return inspection(args.root, args.candidate)
+        case "derive-part":
+            from .assembly import derive_part
+
+            return derive_part(args.root, args.candidate, args.triangles)
+        case "assemble":
+            from .assembly import trial
+
+            parts = dict(ws.read(args.root)["selected_parts"])
+            parts.update(
+                {
+                    s: getattr(args, s)
+                    for s in ("body", "head", "garment")
+                    if getattr(args, s)
+                }
+            )
+            return trial(
+                args.root, parts, json.loads(args.fit.read_text(encoding="utf-8-sig"))
+            )
+        case "face-motion":
+            from .face_motion import publish
+
+            return publish(
+                args.root,
+                candidate(args.root, args.candidate),
+                args.input,
+                args.model,
+                args.fps,
+            )
+        case "poncho":
+            from .layer_trial import build
+
+            return build(
+                args.root,
+                candidate(args.root, args.candidate),
+                args.garment,
+                translucent=args.style == "frosted",
+            )
         case "pose":
-            pose = {key: getattr(args, key) for key in ("rig", "bone", "axis", "degrees")}
-            return tripo.trial(args.root, candidate(args.root, args.candidate), pose=pose)
+            pose = {
+                key: getattr(args, key) for key in ("rig", "bone", "axis", "degrees")
+            }
+            return tripo.trial(
+                args.root, candidate(args.root, args.candidate), pose=pose
+            )
         case "edit":
             spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
-            return tripo.trial(args.root, candidate(args.root, args.candidate), edit=spec)
+            return tripo.trial(
+                args.root, candidate(args.root, args.candidate), edit=spec
+            )
         case "overlay":
-            return tripo.trial(args.root, candidate(args.root, args.candidate), guide=args.guide)
+            return tripo.trial(
+                args.root, candidate(args.root, args.candidate), guide=args.guide
+            )
         case "view":
             view = {
                 k: v
                 for k in ("azimuth", "elevation", "target", "width")
                 if (v := getattr(args, k)) is not None
             }
-            return tripo.trial(args.root, candidate(args.root, args.candidate), view=view)
+            return tripo.trial(
+                args.root, candidate(args.root, args.candidate), view=view
+            )
         case "contact":
             result = tripo.trial(
                 args.root, candidate(args.root, args.candidate), contact=args.objects
             )
-            return json.loads(ws.local(args.root, result["report"]).read_text(encoding="utf-8"))[
-                "contact"
-            ]
+            return json.loads(
+                ws.local(args.root, result["report"]).read_text(encoding="utf-8")
+            )["contact"]
         case "review":
             return review_ui.serve(args.root, args.port, not args.no_browser)
         case "export-plan":

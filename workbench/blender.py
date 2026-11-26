@@ -16,7 +16,9 @@ def executable():
     found = shutil.which("blender")
     if found:
         return found
-    base = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation"
+    base = (
+        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation"
+    )
     paths = sorted(base.glob("Blender */blender.exe"), reverse=True)
     paths += [Path("/Applications/Blender.app/Contents/MacOS/Blender")]
     for path in paths:
@@ -74,6 +76,46 @@ def run(job, timeout=180):
         return json.loads((folder / "result.json").read_text(encoding="utf-8"))
 
 
+def studio_lighting(scene, bounds, target):
+    """Meter three neutral area lights in proportion to the subject's world scale."""
+    import bpy
+    from mathutils import Vector
+
+    lo, hi = map(Vector, bounds)
+    h = max(hi.z - lo.z, 0.001)
+    center = Vector(target)
+    for name, offset, width, height, power in (
+        ("Key softbox", (-0.64, -0.82, 0.66), 0.62, 0.82, 36),
+        ("Fill softbox", (0.68, -0.65, 0.15), 0.54, 0.70, 13),
+        ("Rim strip", (0.40, 0.44, 0.64), 0.24, 0.72, 32),
+    ):
+        data = bpy.data.lights.new(name, "AREA")
+        data.shape = "RECTANGLE"
+        data.size, data.size_y, data.energy = width*h, height*h, power*h*h
+        light = bpy.data.objects.new(name, data)
+        scene.collection.objects.link(light)
+        light.location = center + Vector(offset)*h
+        light.rotation_euler = (center - light.location).to_track_quat("-Z","Y").to_euler()
+    tree = scene.world.node_tree
+    ambient = tree.nodes.get("Background")
+    ambient.inputs[0].default_value = (0.30, 0.30, 0.30, 1)
+    ambient.inputs[1].default_value = 0.46
+    coordinates = tree.nodes.new("ShaderNodeTexCoord")
+    separate = tree.nodes.new("ShaderNodeSeparateXYZ")
+    ramp = tree.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].color = (0.075, 0.082, 0.087, 1)
+    ramp.color_ramp.elements[1].color = (0.30, 0.32, 0.33, 1)
+    background = tree.nodes.new("ShaderNodeBackground")
+    mix = tree.nodes.new("ShaderNodeMixShader")
+    tree.links.new(coordinates.outputs["Window"], separate.inputs[0])
+    tree.links.new(separate.outputs["Y"], ramp.inputs[0])
+    tree.links.new(ramp.outputs[0], background.inputs[0])
+    tree.links.new(tree.nodes.new("ShaderNodeLightPath").outputs["Is Camera Ray"], mix.inputs[0])
+    tree.links.new(ambient.outputs[0], mix.inputs[1])
+    tree.links.new(background.outputs[0], mix.inputs[2])
+    tree.links.new(mix.outputs[0], tree.nodes.get("World Output").inputs["Surface"])
+
+
 def load_asset(path):
     import bpy
 
@@ -96,12 +138,55 @@ def worker(config):
 
     job = json.loads(config.read_text(encoding="utf-8"))
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    load_asset(Path(job["source"]))
+    if job.get("deformation") and Path(job["source"]).suffix.lower() == ".blend":
+        bpy.ops.wm.open_mainfile(
+            filepath=str(job["source"]), load_ui=False, use_scripts=False
+        )
+    else:
+        load_asset(Path(job["source"]))
     out = Path(job["output"])
+    if "hero_triangles" in job or "ultra_rig_donor" in job:
+        from workbench import hero
+
+        result = (
+            hero.derive(out, job["hero_triangles"])
+            if "hero_triangles" in job
+            else hero.bind_donor(job["ultra_rig_donor"], out)
+        )
+        (config.parent / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        return
+    if "assembly" in job:
+        result = edit.assemble(job["assembly"], out)
+        (config.parent / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        return
+    if job.get("deformation"):
+        from workbench.deformation import capture
+
+        result = capture(out)
+        (config.parent / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        return
+    if "motion" in job:
+        from workbench.face_motion import animate
+
+        result = animate(job["motion"], out)
+        (config.parent / "result.json").write_text(json.dumps(result), encoding="utf-8")
+        return
+    if "poncho" in job:
+        from workbench.garment import construct, review
+
+        result = construct(job["poncho"], out)
+        review(out, result)
+        (config.parent / "result.json").write_text(
+            json.dumps(result, allow_nan=False), encoding="utf-8"
+        )
+        return
     if "face_rig" in job:
         from workbench.face_native import author
+
         result = author(out, job["face_rig"])
-        (config.parent / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+        (config.parent / "result.json").write_text(
+            json.dumps(result, allow_nan=False), encoding="utf-8"
+        )
         return
     if job.get("edit"):
         edit.apply(job["edit"], out)

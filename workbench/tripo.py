@@ -19,7 +19,9 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def ingest(root, source, label=None):
+def ingest(root, source, label=None, slot=None):
+    if slot not in (None, "body", "head", "garment", "assembly"):
+        raise ValueError("Unknown candidate slot")
     source = Path(source).resolve(strict=True)
     ext = source.suffix.lower()
     if ext not in {".glb", ".fbx"}:
@@ -27,6 +29,12 @@ def ingest(root, source, label=None):
     key = digest(source)
     existing = ws.read(root)["candidates"].get(key)
     if existing:
+        if slot and existing.get("slot") not in (None, slot):
+            raise ValueError("Candidate already occupies another slot")
+        if slot and not existing.get("slot"):
+            with ws.change(root) as state:
+                state["candidates"][key]["slot"] = slot
+            existing = ws.read(root)["candidates"][key]
         if digest(ws.local(root, existing["source"])) != key:
             raise ValueError("Stored candidate differs from its reviewed source")
         return existing
@@ -36,6 +44,9 @@ def ingest(root, source, label=None):
         if digest(asset) != key:
             raise ValueError("Source changed during import")
         report = blender.run({"source": str(asset), "output": str(folder)})
+        if ext == ".glb":
+            from .skin_maps import inspect as inspect_maps
+            report["primitive_textures"] = inspect_maps(asset)
         report["source_sha256"] = key
         record = publish_report(root, folder, report)
         record.update(
@@ -44,6 +55,7 @@ def ingest(root, source, label=None):
             source=ws.relative(root, asset),
             sha256=key,
             pose=None,
+            slot=slot,
         )
         with ws.change(root) as state:
             if key in state["candidates"]:
@@ -55,7 +67,9 @@ def ingest(root, source, label=None):
 
 
 def publish_report(root, folder, report):
-    (folder / "inspection.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    (folder / "inspection.json").write_text(
+        json.dumps(report, indent=2), encoding="utf-8"
+    )
     result = {"report": ws.relative(root, folder / "inspection.json")}
     if report.get("frames"):
         frames = [folder / name for name in report["frames"]]
@@ -96,7 +110,13 @@ def trial(root, candidate, edit=None, pose=None, guide=None, view=None, contact=
         if guide:
             report["guide_sha256"] = digest(guide)
         result = publish_report(root, folder, report)
-        for name in ("overlay.png", "edited.blend", "pose.png", "view.png", "diffuse.png"):
+        for name in (
+            "overlay.png",
+            "edited.blend",
+            "pose.png",
+            "view.png",
+            "diffuse.png",
+        ):
             if (folder / name).is_file():
                 result[name] = ws.relative(root, folder / name)
         if pose and not edit:
@@ -141,7 +161,9 @@ class OpenAPI:
             raise ValueError(f"Tripo returned HTTP {response.status_code}")
         body = response.json()
         if body.get("code") != 0 or not isinstance(body.get("data"), dict):
-            raise ValueError("Tripo rejected the request or returned an invalid envelope")
+            raise ValueError(
+                "Tripo rejected the request or returned an invalid envelope"
+            )
         return body["data"]
 
     async def multiview(self, root, model, quad=False):
@@ -152,7 +174,8 @@ class OpenAPI:
             raise ValueError("Supply the exact provider model ID")
         inputs = []
         for angle in ("front", "left", "back", "right"):
-            path = ws.local(root, state["turnaround"]["views"][angle])
+            views = state["turnaround"]["views"]
+            path = ws.local(root, views.get("body-" + angle) or views[angle])
             if path.stat().st_size > 20_000_000:
                 raise ValueError("Tripo image exceeds its 20 MB upload limit")
             with path.open("rb") as f:
@@ -163,7 +186,13 @@ class OpenAPI:
         data = await self._request(
             "POST",
             "generation/multiview-to-model",
-            json={"inputs": inputs, "model": model, "texture": True, "pbr": True, "quad": quad},
+            json={
+                "inputs": inputs,
+                "model": model,
+                "texture": True,
+                "pbr": True,
+                "quad": quad,
+            },
         )
         return {"task_id": data["task_id"], "model": model}
 
@@ -190,7 +219,11 @@ class OpenAPI:
 
     async def status(self, task_id):
         result = await self._request("GET", "tasks/" + str(UUID(task_id)))
-        return {key: result[key] for key in ("task_id", "status", "progress") if key in result}
+        return {
+            key: result[key]
+            for key in ("task_id", "status", "progress")
+            if key in result
+        }
 
     async def collect(self, root, task_id, label=None):
         """Download directly into a temporary file, never forwarding API credentials to storage."""
@@ -210,7 +243,9 @@ class OpenAPI:
             async with httpx.AsyncClient(timeout=60, trust_env=False) as cdn:
                 async with cdn.stream("GET", url) as response:
                     if not response.is_success:
-                        raise ValueError(f"Model download returned HTTP {response.status_code}")
+                        raise ValueError(
+                            f"Model download returned HTTP {response.status_code}"
+                        )
                     with path.open("wb") as out:
                         async for chunk in response.aiter_bytes():
                             out.write(chunk)

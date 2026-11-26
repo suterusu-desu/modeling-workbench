@@ -32,9 +32,11 @@ def build(root):
         return turnaround.register(root, source)
 
     @mcp.tool()
-    def ingest_studio(source: str, label: str | None = None) -> dict:
+    def ingest_studio(
+        source: str, label: str | None = None, slot: str | None = None
+    ) -> dict:
         """Import a local GLB/FBX and render the eight candidate views."""
-        return tripo.ingest(root, source, label)
+        return tripo.ingest(root, source, label, slot)
 
     @mcp.tool()
     def inspect_candidate(candidate: str | None = None) -> dict:
@@ -42,7 +44,9 @@ def build(root):
         return inspection(root, candidate)
 
     @mcp.tool()
-    def pose_preview(candidate: str, rig: str, bone: str, axis: str, degrees: float) -> dict:
+    def pose_preview(
+        candidate: str, rig: str, bone: str, axis: str, degrees: float
+    ) -> dict:
         """Capture a trial pose on the named candidate."""
         return tripo.trial(
             root, candidate, pose=dict(rig=rig, bone=bone, axis=axis, degrees=degrees)
@@ -60,7 +64,11 @@ def build(root):
 
     @mcp.tool()
     def camera_view(
-        candidate: str, azimuth: float, elevation: float, target: list[float], width: float
+        candidate: str,
+        azimuth: float,
+        elevation: float,
+        target: list[float],
+        width: float,
     ) -> dict:
         """Render a specified world-space orthographic camera."""
         return tripo.trial(
@@ -79,6 +87,7 @@ def build(root):
         """Fit and export a facial rig and run the CPU Gate 3 expression check."""
         from .cli import candidate as resolve
         from .face_rig import face_test as run
+
         return run(root, resolve(root, candidate), fit)
 
     @mcp.tool()

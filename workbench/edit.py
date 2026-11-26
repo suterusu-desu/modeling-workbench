@@ -5,6 +5,12 @@ import math
 from . import materials
 
 
+def assemble(spec, out):
+    from .assemble_native import assemble as build
+
+    return build(spec, out)
+
+
 def apply(spec, out):
     import bpy
     from mathutils import Matrix, Vector
@@ -58,7 +64,9 @@ def apply(spec, out):
             if g.name in rig.data.bones and rig.data.bones[g.name].use_deform
         }
         for vertex in obj.data.vertices:
-            weights = [(groups[w.group], w.weight) for w in vertex.groups if w.group in groups]
+            weights = [
+                (groups[w.group], w.weight) for w in vertex.groups if w.group in groups
+            ]
             total = sum(v for _, v in weights)
             if total:
                 for group, weight in weights:
@@ -94,12 +102,16 @@ def apply(spec, out):
             ids = set(item["vertices"])
             if any(i < 0 or i >= len(bm.verts) for i in ids):
                 raise ValueError("Weld vertex outside mesh")
-            bmesh.ops.remove_doubles(bm, verts=[bm.verts[i] for i in ids], dist=distance)
+            bmesh.ops.remove_doubles(
+                bm, verts=[bm.verts[i] for i in ids], dist=distance
+            )
             bm.to_mesh(obj.data)
         finally:
             bm.free()
     if bake := spec.get("bake_color"):
-        materials.bake_color(bpy.data.objects[bake["object"]], bake["size"], out / "diffuse.png")
+        materials.bake_color(
+            bpy.data.objects[bake["object"]], bake["size"], out / "diffuse.png"
+        )
     bpy.context.view_layer.update()
     if spec.get("floor"):
         low, _ = bounds()

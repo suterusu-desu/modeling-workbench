@@ -188,3 +188,30 @@ def test_facial_blender_round_trip(tmp_path):
     assert_skin_textures(ws.local(root, result["glb"]))
     assert report["visible_eye_samples"]["bone_blink"] == {"L": 0, "R": 0}
     assert digest(source) == key
+    graft = report["front_graft"]
+    assert 0 < graft["removed_front_faces"] < graft["source_faces"]
+    assert graft["stationary_rim_vertices"] >= 3
+    from workbench import face_motion
+
+    take = tmp_path / "offline-take.json"
+    take.write_text(
+        json.dumps(
+            {
+                "exportFps": 6,
+                "facsNames": ["jawOpen", "mouthFunnel"],
+                "weightMat": [[0, 0], [0.8, 0.55], [0, 0]],
+            }
+        )
+    )
+    clip = face_motion.publish(root, key, take, fps=6)
+    animated, _ = face_rig.read_glb(ws.local(root, clip["glb"]))
+    assert any(
+        c["target"]["path"] == "weights"
+        for anim in animated["animations"]
+        for c in anim["channels"]
+    )
+    import av
+
+    with av.open(str(ws.local(root, clip["video"]))) as movie:
+        frames = [f.to_image().tobytes() for f in movie.decode(video=0)]
+    assert len(frames) == 3 and frames[0] != frames[1]

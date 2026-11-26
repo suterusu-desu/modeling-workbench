@@ -206,7 +206,17 @@ def fit(data, obj, objects, options):
             spacing, np.linalg.norm(front[candidates] - front[vertex], axis=1)
         )
     anchors = p[ids]
-    override = options.get("landmarks", {})
+    override = dict(options.get("landmarks", {}))
+    for key, pixel in options.get("front_landmarks", {}).items():
+        # Frontal orthographic calibration stores offsets as fractions of body height.
+        x = (scene[:, 0].max() + scene[:, 0].min()) * 0.5 + pixel[0] * height
+        z = scene[:, 2].min() + pixel[1] * height
+        hit = surface.ray_cast(
+            Vector((x, xyz[:, 1].min() - height, z)), Vector((0, 1, 0))
+        )[0]
+        if hit is None:
+            raise ValueError("Frontal landmark does not hit the scan: " + key)
+        override[key] = tuple(hit)
     if not isinstance(override, dict) or not set(override) <= {
         str(i) for i in range(70)
     }:

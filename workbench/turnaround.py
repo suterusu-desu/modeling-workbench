@@ -6,7 +6,9 @@ from PIL import Image, ImageDraw, ImageOps
 
 from . import workspace as ws
 
-VIEWS = (
+CARDINALS = ("front", "left", "back", "right")
+VIEWS = tuple(f"{slot}-{side}" for slot in ("body", "head") for side in CARDINALS)
+LEGACY_VIEWS = (
     "front",
     "left",
     "back",
@@ -20,12 +22,15 @@ VIEWS = (
 
 def prompt():
     return (
-        "Use the supplied concept as the identity, proportion, costume and palette reference. "
-        "Produce one unlabeled 4-column by 2-row sheet of equal square cells, ordered left to "
-        "right, top to bottom: " + ", ".join(VIEWS) + ". Left and right name the subject's side. "
-        "Use the same relaxed rest pose, orthographic scale, neutral lighting and background. "
-        "Keep feet and head inside every full-body cell. Fill the final cell with the face. "
-        "No borders, gutters, captions or extra views."
+        "Generate a separate native square photograph for each requested view. "
+        "Use the approved concept for identity, proportions, clothing and palette. "
+        "Create four orthographic full-body cardinals in a relaxed A-pose with the outer garment removed. "
+        "For the four head-and-collar cardinals, anchor the front to the approved facial portrait. "
+        "Use native images of at least 1024 pixels per side, consistent framing and dry neutral studio light. "
+        "Expose the ears, eyelids, cheeks and forehead, retain intentional facial hair, "
+        "and keep scalp hair tightly pulled back or the head bald. "
+        "Save individual sources as " + ", ".join(view + ".png" for view in VIEWS) + ". "
+        "Inspect originals at 1:1 and resolve visible defects before using their views downstream."
     )
 
 
@@ -36,20 +41,29 @@ def prepare(root, concept):
             ImageOps.exif_transpose(im).convert("RGBA").save(path)
         with ws.change(root) as state:
             state.update(
-                concept=ws.relative(root, path), turnaround=None, selected=None, decisions={}
+                concept=ws.relative(root, path),
+                turnaround=None,
+                selected=None,
+                selected_parts={},
+                assembly=None,
+                decisions={},
             )
     return {"reference": str(path), "prompt": prompt()}
 
 
 def sheet(paths, labels, output, size=240):
-    canvas = Image.new("RGB", (size * 4, (size + 26) * ((len(paths) + 3) // 4)), "#eff3ef")
+    canvas = Image.new(
+        "RGB", (size * 4, (size + 26) * ((len(paths) + 3) // 4)), "#eff3ef"
+    )
     draw = ImageDraw.Draw(canvas)
     for index, (path, label) in enumerate(zip(paths, labels, strict=True)):
         x, y = index % 4 * size, index // 4 * (size + 26)
         with Image.open(path) as im:
             thumb = ImageOps.contain(im.convert("RGBA"), (size, size))
             canvas.paste(
-                thumb, (x + (size - thumb.width) // 2, y + (size - thumb.height) // 2), thumb
+                thumb,
+                (x + (size - thumb.width) // 2, y + (size - thumb.height) // 2),
+                thumb,
             )
         draw.text((x + 8, y + size + 5), label, fill="#203b37")
     canvas.save(output)
@@ -62,7 +76,14 @@ def register(root, source):
         raise ValueError("Prepare a concept first")
     source = Path(source)
     with ws.artifact(root, "turnaround") as folder:
-        paths = [folder / (view + ".png") for view in VIEWS]
+        names = (
+            LEGACY_VIEWS
+            if source.is_dir()
+            and all((source / (v + ".png")).is_file() for v in LEGACY_VIEWS)
+            and not (source / "body-front.png").exists()
+            else VIEWS
+        )
+        paths = [folder / (view + ".png") for view in names]
         if source.is_dir():
             for path in paths:
                 with Image.open(source / path.name) as im:
@@ -77,12 +98,38 @@ def register(root, source):
                 for i, path in enumerate(paths):
                     x, y = i % 4 * n, i // 4 * n
                     im.crop((x, y, x + n, y + n)).save(path)
-        sheet(paths, VIEWS, folder / "sheet.png")
+        sheet(paths, names, folder / "sheet.png")
         record = {
             "concept": state["concept"],
             "sheet": ws.relative(root, folder / "sheet.png"),
-            "views": {view: ws.relative(root, path) for view, path in zip(VIEWS, paths)},
+            "views": {
+                view: ws.relative(root, path) for view, path in zip(names, paths)
+            },
         }
+        if source.is_dir():
+            garment = {}
+            for angle in CARDINALS:
+                name = f"garment-{angle}.png"
+                if (source / name).exists():
+                    with Image.open(source / name) as im:
+                        im.save(folder / name)
+                    garment[angle] = ws.relative(root, folder / name)
+            if garment:
+                if len(garment) != 4:
+                    raise ValueError("Supply all four optional outer garment views")
+                record["garment_views"] = garment
+                sheet(
+                    [ws.local(root, p) for p in garment.values()],
+                    CARDINALS,
+                    folder / "garment.png",
+                )
+                record["garment_sheet"] = ws.relative(root, folder / "garment.png")
         with ws.change(root, state["revision"]) as updated:
-            updated.update(turnaround=record, decisions={}, selected=None)
+            updated.update(
+                turnaround=record,
+                decisions={},
+                selected=None,
+                selected_parts={},
+                assembly=None,
+            )
         return record

@@ -48,7 +48,7 @@ def correspondence(source, target):
     return material_ids[face_tri], tris[face], loops[face], weights
 
 
-def bake(source, target, size):
+def bake(source, target, size, project_surface=False):
     if size not in (64, 128, 256, 512, 1024, 2048, 4096):
         raise ValueError("Unsupported facial bake size")
     if not source.data.materials:
@@ -133,11 +133,34 @@ def bake(source, target, size):
         if kind == "DIFFUSE":
             args["pass_filter"] = {"COLOR"}
         bpy.ops.object.bake(**args)
+        if project_surface:
+            # The interpolated proxy fills occluded texels. Ray-bake the intact
+            # source per texel to preserve details across fragmented atlas charts.
+            for material, image in zip(slots, maps, strict=True):
+                node = material.node_tree.nodes.new("ShaderNodeTexImage")
+                node.image = image
+                material.node_tree.nodes.active = node
+            activate(target)
+            source.select_set(True)
+            reach = float(np.ptp(points(target)[:, 2]) * 0.16)
+            bpy.ops.object.bake(
+                **{**args, "uv_layer": target.data.uv_layers.active.name},
+                use_selected_to_active=True,
+                cage_extrusion=reach,
+                max_ray_distance=reach * 2.5,
+                use_clear=False,
+            )
+            activate(proxy)
+            scene.render.bake.use_selected_to_active = False
         for im in maps:
             im.pack()
         images[kind] = maps
     bpy.data.objects.remove(proxy, do_unlink=True)
     bpy.data.meshes.remove(mesh)
+    if project_surface:
+        from .face_projection import projected_albedo
+
+        projected_albedo(source, target, images["DIFFUSE"])
     for i, mat in enumerate(slots):
         tree = mat.node_tree
         shader = tree.nodes.get("Principled BSDF")
@@ -151,6 +174,8 @@ def bake(source, target, size):
             output = tex.outputs["Color"]
             if kind == "NORMAL":
                 normal = tree.nodes.new("ShaderNodeNormalMap")
+                if project_surface:
+                    normal.inputs["Strength"].default_value = 0.18
                 tree.links.new(output, normal.inputs["Color"])
                 output = normal.outputs["Normal"]
             tree.links.new(output, shader.inputs[socket])

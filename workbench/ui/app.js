@@ -13,7 +13,8 @@ const media = (path) =>
 let state,
   gate,
   chosen,
-  angle = 0;
+  angle = 0,
+  partFilter = "body";
 async function request(path, body) {
   const response = await fetch(
     path,
@@ -42,11 +43,16 @@ function panel(path, label) {
     '"></a></figure>'
   );
 }
+const previewId = new URLSearchParams(location.search).get("candidate");
 function draw() {
   const entries = Object.values(state.candidates);
-  const row = state.candidates[state.selected];
+  const multipart = entries.some(c => ["body","head","garment"].includes(c.slot));
+  const row = state.candidates[previewId] || state.candidates[state.selected] || state.candidates[state.assembly?.rig_candidate];
   if (!state.candidates[chosen]) chosen = state.selected || entries[0]?.id;
-  const decision = state.decisions[gate];
+  const candidates = multipart ? entries.filter(c => c.slot === partFilter) : entries;
+  if (gate === "2" && multipart && !candidates.some(c=>c.id===chosen)) chosen = candidates[0]?.id;
+  const part = state.candidates[chosen]?.slot;
+  const decision = state.decisions[gate === "2" && ["body","head","garment"].includes(part) ? "2-" + part : gate];
   const selected = gate === "2" && decision?.target !== chosen ? null : decision;
   const work = $("work");
   $("name").textContent = state.name;
@@ -72,9 +78,30 @@ function draw() {
     work.innerHTML =
       '<div class="panels">' +
       panel(state.concept, "Original concept") +
-      panel(state.turnaround.sheet, "Eight generated views") +
+      Object.entries(state.turnaround.views).map(([name,path]) => panel(path,name)).join("") +
+      panel(state.turnaround.sheet, state.turnaround.views["head-front"] ? "Body and head · four cardinal views each" : "Eight generated views") +
+      (state.turnaround.garment_sheet ? panel(state.turnaround.garment_sheet,"Outer garment guides") : "") +
       "</div>";
     $("approve").textContent = "Approve turnaround";
+  } else if (gate === "assembly") {
+    const a=state.assembly;
+    if (!a) {work.textContent="Select the body, head and outerwear at Gate 2, then run workbench assemble to preview the collar fit.";return;}
+    work.innerHTML='<div class="panels">'+panel(a.seam,"Collar seam")+panel(a.silhouette,"Front silhouette")+panel(a.back,"Back silhouette")+'</div>';
+    const form=document.createElement("form");
+    const fields=[["Head scale",a.fit.head_scale ?? 1],...["X","Y","Z"].map((axis,i)=>["Neck "+axis+" (m)",a.fit.neck_offset?.[i] ?? 0])];
+    const inputs=fields.map(([name,value])=>{
+      const label=document.createElement("label"), input=document.createElement("input");
+      input.type="number";input.step="any";input.required=true;input.value=value;
+      label.append(name+" ",input);form.append(label);return input;
+    });
+    const rebuild=document.createElement("button");
+    rebuild.textContent="Render adjusted fit";form.append(rebuild);work.append(form);
+    form.onsubmit=async event=>{
+      event.preventDefault();rebuild.disabled=true;
+      try {state=await request("/api/assembly",{revision:state.revision,head_scale:inputs[0].valueAsNumber,neck_offset:inputs.slice(1).map(i=>i.valueAsNumber)});draw();}
+      catch(error){$("message").textContent=error.message;rebuild.disabled=false;}
+    };
+    return;
   } else if (gate === "2") {
     if (!entries.length) {
       work.textContent =
@@ -87,8 +114,15 @@ function draw() {
       '"></label><output>' +
       angle * 45 +
       '°</output></div><div class="panels" id="orbits"></div><p><label>Review candidate <select id="choice"></select></label></p>';
+    if (multipart) {
+      const label=document.createElement("label"), filter=document.createElement("select");
+      for (const s of ["body","head","garment"]) if(entries.some(c=>c.slot===s)) filter.add(new Option(s,s));
+      if(!candidates.length){partFilter=filter.value;draw();return;}
+      filter.value=partFilter;filter.onchange=()=>{partFilter=filter.value;draw();};
+      label.append("Compare ",filter);work.prepend(label);
+    }
     const update = () => {
-      $("orbits").innerHTML = entries
+      $("orbits").innerHTML = candidates
         .map((c) => panel(c.frames[angle], c.label + " · " + c.id.slice(0, 8)))
         .join("");
       work.querySelector("output").textContent = angle * 45 + "°";
@@ -98,15 +132,21 @@ function draw() {
       angle = Number(e.target.value);
       update();
     };
-    entries.forEach((c) =>
-      $("choice").add(new Option(c.label + " · " + c.id.slice(0, 8), c.id)),
+    candidates.forEach((c) =>
+      $("choice").add(new Option((c.slot ? c.slot + " · " : "") + c.label + " · " + c.id.slice(0, 8), c.id)),
     );
     $("choice").value = chosen;
     $("choice").onchange = (e) => {
       chosen = e.target.value;
       draw();
     };
-    $("approve").textContent = "Select candidate";
+    const slot = state.candidates[chosen]?.slot;
+    if (entries.some(c=>c.slot)) {
+      const summary=document.createElement("p");
+      summary.textContent=["body","head","garment"].map(s=>s+" · "+(state.candidates[state.selected_parts?.[s]]?.label || "Awaiting selection")).join(" / ");
+      work.append(summary);
+    }
+    $("approve").textContent = slot ? "Select "+slot : "Select candidate";
   } else {
     if (!row) {
       work.textContent =
@@ -117,9 +157,14 @@ function draw() {
       "<h2>" +
       esc(row.label) +
       '</h2><div class="panels">' +
+      (row.layers ? panel(row.layers.bare_turntable, "Poncho off · eight views") +
+        panel(row.layers.dressed_turntable, "Poncho on · eight views") +
+        panel(row.layers.bare_expressions, "Poncho off · expressions") +
+        panel(row.layers.dressed_expressions, "Poncho on · expressions") : "") +
       panel(row.frames[0], "Imported pose") +
       panel(row.upper, "Upper-region detail") +
       (row.face_test ? panel(row.face_test.sheet, "Facial expressions") : "") +
+      Object.entries(row.face_test?.views || {}).map(([name,path]) => panel(path,name)).join("") +
       (row.pose
         ? panel(row.pose.image, "Pose · " + row.pose.parameters.bone)
         : "") +
@@ -133,6 +178,30 @@ function draw() {
       link.textContent = row.face_test.geometry_pass ? "Face geometry check passed" : "Face geometry needs revision";
       summary.append(link);
       work.append(summary);
+    }
+    if(row.layers?.deformation){const clip=document.createElement("video");clip.controls=true;clip.src=media(row.layers.deformation);clip.setAttribute("aria-label","Walk and arms-up deformation");work.append(clip);}
+    if (row.motion) {
+      const clip = document.createElement("video");
+      clip.controls = true;
+      clip.src = media(row.motion.video);
+      clip.setAttribute("aria-label", "Facial performance");
+      const players = document.createElement("div");
+      players.className = "panels";
+      if (row.motion.reference) {
+        const reference = document.createElement("video");
+        reference.src = media(row.motion.reference);
+        reference.preload = "metadata";
+        reference.setAttribute("aria-label", "Source performance");
+        clip.addEventListener("play", () => {
+          reference.currentTime = clip.currentTime;
+          reference.play().catch(() => clip.pause());
+        });
+        clip.addEventListener("pause", () => reference.pause());
+        clip.addEventListener("seeked", () => {reference.currentTime = clip.currentTime;});
+        players.append(reference);
+      }
+      players.append(clip);
+      work.append(players);
     }
     const runFace = document.createElement("button");
     runFace.type = "button";
@@ -148,7 +217,14 @@ function draw() {
         runFace.disabled = false;
       }
     };
-    work.append(runFace);
+    if (row.id === state.selected) work.append(runFace);
+    if (row.layers) {
+      const link = document.createElement("a");
+      link.href = media(row.layers.blend);
+      link.textContent = "Download layered Blender scene";
+      link.download = "layered.blend";
+      work.append(link);
+    }
     if (row.face_test) {
       for (const [key, title] of [["bone_blink", "Bone-driven blink"], ["glb", "Facial GLB"], ["binding", "Blink binding"], ["license", "Template license"]]) {
         const link = document.createElement("a");
@@ -206,7 +282,7 @@ function draw() {
       .catch((e) => {
         facts.textContent = e.message;
       });
-    if (!row.pose) {
+    if (!row.pose && !(row.assembled_parts && row.face_test?.geometry_pass && row.layers?.deformation)) {
       work.insertAdjacentHTML(
         "beforeend",
         "<p>Capture a named bone with <code>workbench pose</code> before sign-off, or record the missing rig as a requested change.</p>",
@@ -215,14 +291,21 @@ function draw() {
     }
     $("approve").textContent = "Sign off rig, pose & material";
   }
-  $("decision").hidden = false;
+  const subject = gate === "1" ? state.turnaround : gate === "2" ? state.candidates[chosen] : row;
+  if (subject?.art_hold) {
+    $("message").textContent = "Art review hold · " + subject.art_hold;
+    $("approve").disabled = true;
+  }
+  $("decision").hidden = gate === "3" && row?.id !== state.selected;
 }
 async function reload() {
   state = await request("/api/project");
   if (!gate) {
     gate = Object.keys(state.candidates).length ? "2" : "1";
     if (state.concept && state.decisions["1"]?.action !== "approve") gate = "1";
-    if (state.selected) gate = "3";
+    if (state.selected || (location.hash === "#gate3" && (state.candidates[previewId] || state.assembly?.rig_candidate))) gate = "3";
+    if (location.hash === "#assembly" && state.assembly) gate = "assembly";
+    if (location.hash === "#gate2") gate = "2";
   }
   draw();
 }
@@ -250,7 +333,7 @@ $("decision").onsubmit = async (e) => {
       note: $("note").value,
       revision: state.revision,
     });
-    if (action === "approve" && gate !== "3") gate = String(Number(gate) + 1);
+    if (action === "approve" && gate !== "3" && !(gate === "2" && state.candidates[chosen]?.slot && !state.selected)) gate = String(Number(gate) + 1);
     draw();
   } catch (err) {
     $("message").textContent = err.message;

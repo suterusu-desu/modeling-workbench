@@ -183,14 +183,22 @@ def contact_sheet(folder):
     for i, label in enumerate(PANELS):
         x, y = i % 3 * 320, i // 3 * 348
         with Image.open(folder / f"face-{i}.png") as frame:
-            canvas.paste(frame.convert("RGB"), (x, y))
+            canvas.paste(
+                frame.convert("RGB").resize((320, 320), Image.Resampling.LANCZOS),
+                (x, y),
+            )
         if i == 2:
             with Image.open(folder / "gaze-right.png") as right:
                 # Both gaze directions in one panel, each showing both eyes.
                 left = canvas.crop((x, y + 77, x + 320, y + 233))
                 canvas.paste(left, (x, y))
                 draw.rectangle((x, y + 156, x + 319, y + 163), fill="#e9eae8")
-                canvas.paste(right.convert("RGB").crop((0, 77, 320, 233)), (x, y + 164))
+                canvas.paste(
+                    right.convert("RGB")
+                    .resize((320, 320), Image.Resampling.LANCZOS)
+                    .crop((0, 77, 320, 233)),
+                    (x, y + 164),
+                )
         draw.text((x + 8, y + 326), label, fill="#202624")
     canvas.save(folder / "expressions.png")
 
@@ -206,6 +214,11 @@ def face_test(root, key, fit=None, *, revision=None):
     if revision is not None and revision != state["revision"]:
         raise ValueError("Project changed before face fitting")
     entry = state["candidates"][key]
+    if entry.get("art_hold"):
+        raise ValueError("Art review hold: " + entry["art_hold"])
+    if fit is None and entry.get("face_test"):
+        old_report = ws.local(root, entry["face_test"]["report"])
+        fit = json.loads(old_report.read_text(encoding="utf-8")).get("fit_options", {})
     source = ws.local(root, entry["source"])
     if digest(source) != key:
         raise ValueError("Candidate source bytes have changed")
@@ -232,9 +245,16 @@ def face_test(root, key, fit=None, *, revision=None):
             "bone_blink": "bone-blink.png",
         }
         result = {k: ws.relative(root, folder / name) for k, name in files.items()}
+        result["views"] = {
+            label: ws.relative(root, folder / f"face-{i}.png")
+            for i, label in enumerate(PANELS)
+        }
+        result["views"]["Gaze right"] = ws.relative(root, folder / "gaze-right.png")
         result["geometry_pass"] = report["geometry_pass"]
         with ws.change(root, state["revision"]) as updated:
             updated["candidates"][key]["face_test"] = result
+            updated["candidates"][key].pop("layers", None)
+            updated["candidates"][key].pop("motion", None)
             if updated["selected"] == key:
                 updated["decisions"].pop("3", None)
         return result
