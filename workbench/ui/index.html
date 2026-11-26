@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Modeling Workbench · Visual review</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div>
+        <span class="eyebrow">MODELING WORKBENCH</span>
+        <h1 id="name">Visual review</h1>
+      </div>
+      <button id="reload">Refresh evidence</button>
+    </header>
+    <main>
+      <nav aria-label="Visual checkpoints">
+        <button data-gate="1">1 · Turnaround</button
+        ><button data-gate="2">2 · Candidate selection</button
+        ><button data-gate="3">3 · Rig, pose &amp; material</button>
+      </nav>
+      <p id="message" role="status" aria-live="polite"></p>
+      <section id="work"></section>
+      <form id="decision" hidden>
+        <label for="note">Review notes</label
+        ><textarea
+          id="note"
+          rows="2"
+          placeholder="Where does the model need work?"
+        ></textarea>
+        <button id="approve" value="approve">Approve</button
+        ><button value="revise">Request changes</button>
+      </form>
+    </main>
+  </body>
+</html>

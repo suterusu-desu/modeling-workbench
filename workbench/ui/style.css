@@ -1,0 +1,157 @@
+/* The loopback feedback board's panel, caption and paired-view layout. */
+:root {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  color: #263c40;
+  background: #f3f5f1;
+  line-height: 1.5;
+  --accent: #245e57;
+  --line: #d7dfd7;
+  --muted: #607574;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+}
+header {
+  background: #123d39;
+  color: #fff;
+  padding: 22px 5%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+h1 {
+  font-size: 30px;
+  letter-spacing: -0.7px;
+  margin: 6px 0;
+}
+.eyebrow {
+  font-size: 11px;
+  letter-spacing: 2px;
+}
+main {
+  max-width: 1360px;
+  margin: auto;
+  padding: 24px 5% 64px;
+}
+nav,
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+button,
+select {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: white;
+  padding: 8px 13px;
+  color: var(--accent);
+}
+button {
+  cursor: pointer;
+  font-weight: 600;
+}
+button[aria-current="true"],
+#approve {
+  background: var(--accent);
+  color: white;
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.panels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr));
+  gap: 16px;
+}
+.panel {
+  margin: 0;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  min-width: 0;
+}
+.panel-title {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+  background: #e8eeea;
+  font-weight: 600;
+}
+.panel img {
+  width: 100%;
+  display: block;
+  object-fit: contain;
+}
+.sheet {
+  max-width: 950px;
+}
+textarea {
+  width: 100%;
+  padding: 8px;
+  margin: 5px 0;
+}
+form,
+details {
+  margin-top: 18px;
+}
+form button {
+  margin-right: 8px;
+}
+pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #fff;
+  padding: 16px;
+  max-height: 40vh;
+  overflow: auto;
+}
+#message {
+  color: #724421;
+}
+label {
+  font-weight: 600;
+}
+a {
+  color: var(--accent);
+}
+[hidden] {
+  display: none !important;
+}
+button:focus-visible,
+a:focus-visible {
+  outline: 3px solid #bb814d;
+}
+#facts {
+  overflow: auto;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
+  background: white;
+}
+th,
+td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  font-size: 14px;
+}
+#orbits .panel img {
+  max-height: 48vh;
+}
+.panel img {
+  max-height: 60vh;
+}

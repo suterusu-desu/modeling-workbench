@@ -1,0 +1,88 @@
+"""Stdio tools for one explicitly bound project. Native work uses isolated Blender."""
+
+import argparse
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+from . import blender, export_bureau, tripo, turnaround
+from . import workspace as ws
+from .cli import inspection
+
+
+def build(root):
+    root = Path(root).resolve()
+    ws.read(root)
+    mcp = FastMCP("Modeling Workbench")
+    mcp.tool()(blender.doctor)
+
+    @mcp.tool()
+    def project_status() -> dict:
+        """Read candidates, review decisions and current selection."""
+        return ws.read(root)
+
+    @mcp.tool()
+    def prepare_concept(image: str) -> dict:
+        """Pin a concept and get its ImageGen turnaround prompt."""
+        return turnaround.prepare(root, image)
+
+    @mcp.tool()
+    def register_turnaround(source: str) -> dict:
+        """Publish generated views for human review."""
+        return turnaround.register(root, source)
+
+    @mcp.tool()
+    def ingest_studio(source: str, label: str | None = None) -> dict:
+        """Import a local GLB/FBX and render the eight candidate views."""
+        return tripo.ingest(root, source, label)
+
+    @mcp.tool()
+    def inspect_candidate(candidate: str | None = None) -> dict:
+        """Read measured geometry, materials and rest rig from the import."""
+        return inspection(root, candidate)
+
+    @mcp.tool()
+    def pose_preview(candidate: str, rig: str, bone: str, axis: str, degrees: float) -> dict:
+        """Capture a trial pose on the named candidate."""
+        return tripo.trial(
+            root, candidate, pose=dict(rig=rig, bone=bone, axis=axis, degrees=degrees)
+        )
+
+    @mcp.tool()
+    def edit_copy(candidate: str, spec: dict) -> dict:
+        """Apply an explicit edit specification to an isolated copy."""
+        return tripo.trial(root, candidate, edit=spec)
+
+    @mcp.tool()
+    def guide_overlay(candidate: str, guide: str) -> dict:
+        """Capture the registered local guide as a wire overlay."""
+        return tripo.trial(root, candidate, guide=guide)
+
+    @mcp.tool()
+    def camera_view(
+        candidate: str, azimuth: float, elevation: float, target: list[float], width: float
+    ) -> dict:
+        """Render a specified world-space orthographic camera."""
+        return tripo.trial(
+            root,
+            candidate,
+            view=dict(azimuth=azimuth, elevation=elevation, target=target, width=width),
+        )
+
+    @mcp.tool()
+    def check_contact(candidate: str, first: str, second: str) -> dict:
+        """Measure evaluated triangle intersections and return the saved report path."""
+        return tripo.trial(root, candidate, contact=[first, second])
+
+    @mcp.tool()
+    def export_contract(kind: str) -> dict:
+        """Read the character, anymachine or anyscene export plan."""
+        return export_bureau.plan(kind)
+
+    return mcp
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workspace", type=Path)
+    build(parser.parse_args().workspace).run(transport="stdio")

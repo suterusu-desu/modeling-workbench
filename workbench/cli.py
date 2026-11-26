@@ -1,0 +1,180 @@
+"""Offline modeling workbench command line."""
+
+import argparse
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import httpx
+
+from . import blender, export_bureau, review_ui, tripo, turnaround
+from . import workspace as ws
+
+
+def candidate(root, key=None):
+    state = ws.read(root)
+    choices = state["candidates"]
+    if key in choices:
+        return key
+    if key is None:
+        if state["selected"]:
+            return state["selected"]
+        if len(choices) == 1:
+            return next(iter(choices))
+    raise ValueError("Select a candidate in review or supply its full --candidate ID")
+
+
+def inspection(root, key=None):
+    state = ws.read(root)
+    path = ws.local(root, state["candidates"][candidate(root, key)]["report"])
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+async def api(args):
+    async with tripo.OpenAPI(args.key_file) as client:
+        if args.api_op == "submit":
+            return await client.multiview(args.root, args.model, args.quad)
+        if args.api_op == "status":
+            return await client.status(args.task_id)
+        if args.api_op == "collect":
+            return await client.collect(args.root, args.task_id)
+        return await client.postprocess(
+            args.api_op, args.task_id, getattr(args, "face_limit", 5000)
+        )
+
+
+def parser():
+    app = argparse.ArgumentParser(description=__doc__)
+    commands = app.add_subparsers(dest="cmd", required=True)
+    commands.add_parser("doctor", help="Locate and execute Blender")
+
+    def project(name, help_text):
+        p = commands.add_parser(name, help=help_text)
+        p.add_argument("root", type=Path, help="Private workspace folder")
+        return p
+
+    project("init", "Create or reopen a private project")
+    project("status", "Read project state")
+    project("concept", "Prepare the reference and ImageGen prompt").add_argument("image", type=Path)
+    project("turnaround", "Register a generated 4×2 sheet or eight named PNGs").add_argument(
+        "source", type=Path
+    )
+    ingest = project("ingest", "Inspect a local Studio export and render its CPU turntable")
+    ingest.add_argument("source", type=Path)
+    ingest.add_argument("--label")
+    project("inspect", "Read geometry, weights, materials and rig measurements").add_argument(
+        "--candidate"
+    )
+    p = project("pose", "Render a reversible, named local-axis bone rotation")
+    p.add_argument("--candidate")
+    p.add_argument("--rig", required=True)
+    p.add_argument("--bone", required=True)
+    p.add_argument("--axis", choices=list("XYZ"), required=True)
+    p.add_argument("--degrees", type=float, required=True)
+    p = project("edit", "Apply explicit edits to an isolated Blender copy")
+    p.add_argument("spec", type=Path, help="JSON edit specification")
+    p.add_argument("--candidate")
+    p = project("overlay", "Compare a registered guide wire with the candidate")
+    p.add_argument("guide", type=Path)
+    p.add_argument("--candidate")
+    p = project("view", "Render an orthographic view in Blender world coordinates")
+    p.add_argument("--candidate")
+    p.add_argument("--azimuth", type=float, required=True)
+    p.add_argument("--elevation", type=float, default=0)
+    p.add_argument("--target", nargs=3, type=float)
+    p.add_argument("--width", type=float)
+    p = project("contact", "Measure evaluated triangle intersections between two objects")
+    p.add_argument("objects", nargs=2)
+    p.add_argument("--candidate")
+    p = project("review", "Open the private loopback review board")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--no-browser", action="store_true")
+    p = commands.add_parser("export-plan", help="Inspect upstream contract stubs")
+    p.add_argument("kind", choices=export_bureau.CONTRACTS)
+    p = commands.add_parser("api", help="Optional separately billed Tripo OpenAPI operations")
+    p.add_argument(
+        "--key-file", type=Path, help="Read a secret from this local file instead of TRIPO_API_KEY"
+    )
+    ops = p.add_subparsers(dest="api_op", required=True)
+    submit = ops.add_parser(
+        "submit", help="Upload the four approved cardinal views and create one paid task"
+    )
+    submit.add_argument("root", type=Path)
+    submit.add_argument("--model", required=True, help="Exact API model ID from Tripo")
+    submit.add_argument("--quad", action="store_true")
+    for name in ("status", "collect", "rig", "segment", "texture", "retopo"):
+        op = ops.add_parser(name)
+        if name == "collect":
+            op.add_argument("root", type=Path)
+        op.add_argument("task_id")
+        if name == "retopo":
+            op.add_argument("--face-limit", type=int, default=5000)
+    return app
+
+
+def execute(args):
+    match args.cmd:
+        case "doctor":
+            return blender.doctor()
+        case "init":
+            return ws.init(args.root)
+        case "status":
+            return ws.read(args.root)
+        case "concept":
+            return turnaround.prepare(args.root, args.image)
+        case "turnaround":
+            return turnaround.register(args.root, args.source)
+        case "ingest":
+            return tripo.ingest(args.root, args.source, args.label)
+        case "inspect":
+            return inspection(args.root, args.candidate)
+        case "pose":
+            pose = {key: getattr(args, key) for key in ("rig", "bone", "axis", "degrees")}
+            return tripo.trial(args.root, candidate(args.root, args.candidate), pose=pose)
+        case "edit":
+            spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+            return tripo.trial(args.root, candidate(args.root, args.candidate), edit=spec)
+        case "overlay":
+            return tripo.trial(args.root, candidate(args.root, args.candidate), guide=args.guide)
+        case "view":
+            view = {
+                k: v
+                for k in ("azimuth", "elevation", "target", "width")
+                if (v := getattr(args, k)) is not None
+            }
+            return tripo.trial(args.root, candidate(args.root, args.candidate), view=view)
+        case "contact":
+            result = tripo.trial(
+                args.root, candidate(args.root, args.candidate), contact=args.objects
+            )
+            return json.loads(ws.local(args.root, result["report"]).read_text(encoding="utf-8"))[
+                "contact"
+            ]
+        case "review":
+            return review_ui.serve(args.root, args.port, not args.no_browser)
+        case "export-plan":
+            return export_bureau.plan(args.kind)
+        case "api":
+            return asyncio.run(api(args))
+
+
+def main():
+    args = parser().parse_args()
+    try:
+        result = execute(args)
+        if result is not None:
+            print(json.dumps(result, indent=2, ensure_ascii=True))
+    except httpx.HTTPError:
+        sys.exit(
+            "Tripo transport failed. Check account task history before repeating a submission."
+        )
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        sys.exit(str(exc))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
