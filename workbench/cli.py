@@ -123,6 +123,8 @@ def parser():
     option = p.add_mutually_exclusive_group()
     option.add_argument("--candidate")
     option.add_argument("--cage-fit", type=Path, help="Native whole-head fit directory for registered four-view verification")
+    option.add_argument("--expression-fit", nargs=2, type=Path, metavar=("REGISTRATION", "POSE"),
+                        help="Registered expression JSON and evaluated actor pose NPZ")
     p = project("view", "Render an orthographic view in Blender world coordinates")
     p.add_argument("--candidate")
     p.add_argument("--azimuth", type=float, required=True)
@@ -240,6 +242,9 @@ def execute(args):
                 args.root, candidate(args.root, args.candidate), edit=spec
             )
         case "overlay":
+            if args.expression_fit:
+                from .cage_review import expression_overlay
+                return expression_overlay(args.root, args.guide, *args.expression_fit)
             if args.cage_fit:
                 from .cage_review import review
                 return review(args.root, args.guide, args.cage_fit)

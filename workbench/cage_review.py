@@ -174,3 +174,45 @@ def review(root, guide_path, folder):
     result["evidence_sha256"] = {p.name: digest(p) for p in out.glob("*.png")}
     (out / "measurement.json").write_text(json.dumps(result, indent=2, allow_nan=False))
     return result
+
+def expression_overlay(root, guide_path, registration, pose):
+    """Draw original registered expression triangles over a rig-evaluated actor pose."""
+    from .fitting.registration import apply_registration
+
+    root = Path(root).resolve()
+    guide_path, registration, pose = (Path(p).resolve() for p in (guide_path, registration, pose))
+    if not all(p.is_relative_to(root) for p in (guide_path, registration, pose)):
+        raise ValueError("Expression geometry and pose must belong to this character project")
+    cfg = json.loads(registration.read_text(encoding="utf-8"))
+    neutral = (Path(cfg["fit_directory"]) / "seamless.blend").resolve()
+    if not neutral.is_relative_to(root) or digest(neutral) != cfg["clean_scene_sha256"]:
+        raise ValueError("The approved neutral scene has changed since registration")
+    guide = cfg["guide"]
+    if Path(guide["path"]).resolve() != guide_path or cfg["export_sha256"] != digest(guide_path):
+        raise ValueError("Registration belongs to a different expression export")
+    with np.load(pose, allow_pickle=False) as data:
+        actor = data["vertices"]
+        faces = data["triangles"]
+        center = data["camera_center"]
+        width = float(data["camera_width"])
+        if str(data["neutral_sha256"]) != cfg["clean_scene_sha256"] or str(data["guide_sha256"]) != cfg["export_sha256"]:
+            raise ValueError("The evaluated pose and registration use different input geometry")
+    if (
+        actor.ndim != 2 or actor.shape[1] != 3 or not len(actor)
+        or faces.ndim != 2 or faces.shape[1] != 3 or not len(faces)
+        or faces.dtype.kind not in "iu" or faces.min() < 0 or faces.max() >= len(actor)
+        or center.shape != (3,) or not np.isfinite(center).all()
+        or not np.isfinite(actor).all() or not np.isfinite(width) or width <= 0
+    ):
+        raise ValueError("Invalid evaluated pose topology or review camera")
+
+    source, _, source_faces, _, textures = scanned_surface(guide)
+    del textures
+    cage = apply_registration(source, cfg)
+    scene, receiver = EmbreeScene(), EmbreeScene()
+    meshes = TriangleMesh(scene, cage.astype("f4"), source_faces), TriangleMesh(receiver, actor.astype("f4"), faces)
+    output = pose.parent / "overlay"
+    output.mkdir(exist_ok=True)
+    for label, angle in (("front", 0), ("three-quarter", 45), ("profile", 90)):
+        wire_pixels(cage, source_faces, scene, actor, faces, receiver, center, width, angle, 1024).save(output / (label + ".png"))
+    return {"directory": str(output), "pose_sha256": digest(pose), "registered_guide_sha256": cfg["export_sha256"]}
