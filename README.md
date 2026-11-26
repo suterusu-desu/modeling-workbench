@@ -2,6 +2,12 @@
 
 A small offline authoring kit for Blender. Import a self-contained Studio GLB or FBX, measure the geometry Blender actually imported, and review eight CPU-rendered views. Each character has one private project folder. The toolkit and its synthetic fixtures are MIT licensed. Art, Studio exports and credentials stay outside this checkout.
 
+## Hero Character Authoring Workflow (Tripo Studio Agentic Canvas + H3.5)
+
+For protagonist production, start in **Tripo Studio → Agentic Canvas**. The reusable node template covers the multipart base body, a dedicated dry bare-head bust and independent sculpted hair, and an independently generated outer garment. Each uses H3.5 Preview at Ultra detail with 4K PBR, with Detailed Part Segmentation reserved for body, hair sources and outerwear. Inspect the unsegmented bare face’s material for 4096² base color and at least 2048² normals. Preserve the full-detail segmented GLBs before building an 80k–150k-triangle runtime character. If Studio simplifies for auto-rigging, transfer only the skeleton and weights to the hero. [Reusable Canvas node template](workbench/templates/hero-character-canvas.md)
+
+Join the replacement bust inside the turtleneck collar, keep 3D hair separate, and fit the front facial mask on the bare head. Skin the garment exported from Canvas over the body. Gate 3 includes real poncho-off and poncho-on turntables, expression checks and timed playback. The import commands below also support standalone inspection of existing assets.
+
 ## Start with a Studio export
 
 Use Python 3.12+ and Blender 5.x. From this checkout on Windows:
@@ -30,7 +36,11 @@ Refresh the board to compare imported and posed images and record feedback. Miss
 
 ## Start with a concept
 
-`workbench concept PROJECT IMAGE` copies the concept and returns a prompt plus the exact reference path for Codex ImageGen. Supply both to ImageGen. Save the generated 4×2 sheet locally and run `workbench turnaround PROJECT SHEET.png`. Alternatively supply a directory containing eight named PNGs: `front`, `left`, `back`, `right`, `front-left`, `front-right`, `back-three-quarter`, `face`. The board pairs the concept and turnaround for Gate 1. Review for identity drift, swapped sides, pose and framing. Request changes and register the replacement, or approve the sheet. A Studio-only project begins at candidate selection.
+`workbench concept PROJECT IMAGE` copies the concept and returns a prompt plus the exact reference path for Codex ImageGen. Supply both to ImageGen. Generate each view separately at native resolution and run `workbench turnaround PROJECT VIEWS_DIRECTORY`. Supply four cardinal PNGs for each slot, named `body-front` through `body-right` and `head-front` through `head-right` in front, left, back, right order. Add four optional `garment-*` files to show the outerwear separately. Existing legacy view directories remain readable. The board pairs the concept and turnaround for Gate 1. Review for identity drift, swapped sides, pose and framing. Request changes and register the replacement, or approve the sheet. A Studio-only project begins at candidate selection.
+
+## Independent candidates and collar fitting
+
+Import with `workbench ingest PROJECT FILE --slot body`, `--slot head` or `--slot garment`. Gate 2 records a choice for each slot. For a proportion trial run `workbench assemble PROJECT fit.json`. The fit file names the body head and hair to replace in `body_head_parts`, the bust’s `bare_head` and its `hair` objects. Adjust `head_scale`, `neck_offset` (Blender XYZ metres), `collar_z` and `bust_join_z` to seat the neck inside the standing collar. Optional `--body`, `--head` and `--garment` candidate hashes preview alternatives. Inspect the collar crop and both silhouettes on the **Assembly & proportion** tab before binding. Keep each source and trial for comparison.
 
 ## Facial rig and Gate 3
 
@@ -41,14 +51,14 @@ workbench face-test PROJECT
 workbench face-test PROJECT --candidate FULL_SHA256 --fit fit.json
 ```
 
-The command copies no private character data into the tool repository. It fits the MIT-licensed USC ICT Face Model Light in a disposable Blender process, projects facial and ear landmarks onto the source skin, shrinkwraps additional surface controls and transfers expression displacements through the local deformation field. It joins the fitted skin to the source neck, preserves existing body weights, and bakes albedo, tangent normal and roughness into the fitted UVs. The jaw, paired eyes and three upper and three lower lid controls per eye bind to the source head. A source without an armature receives a facial skeleton only.
+The command grafts an expressive USC ICT Face Model Light front mask onto the selected skin. The original ears, cranium, neck and collar survive the graft, and the separate 3D hair follows the head joint. The fit bakes source skin albedo, tangent normal and roughness onto the expressive region. Jaw, dual-layer eyes and the upper and lower lid controls bind to the head. Inspect both the neutral pose and the open mouth at the graft perimeter.
 
-The default fit expects an upright neutral humanoid facing Blender −Y, with an accessible neck and identifiable skin. Use the original base body before adding a poncho. Separate hair and garments can retain their original geometry. Hair fused into a single skin material can project into the skin texture and lose its silhouette. Inspect the likeness, ears, mouth and hairline against the original views. The fit file accepts these optional fields in Blender world coordinates:
+Supply a fit JSON for the upright neutral body facing Blender −Y.
 
 | Field | Meaning |
 | --- | --- |
 | `mesh`, `head_bone` | Exact source skin object and head joint names |
-| `head_height`, `neck_z` | Crown-to-chin distance and horizontal neck cut height in metres |
+| `head_height`, `hair_objects` | Crown-to-chin distance in metres and the names of the separate hair meshes to bind to the head |
 | `landmarks` | World XYZ triples keyed by zero-based Multi-PIE 68-point index. Indices 68/69 are the negative/positive X ear extrema. Unspecified points are fitted automatically. |
 | `keep_materials` | Named source slots to preserve as separate geometry, for example a beard |
 | `replace_objects`, `replace_materials` | Original eye or mouth components to remove when replacing their geometry |
@@ -59,6 +69,10 @@ Each run records a source-hashed trial under `edits/`. Keep `face.glb`, `clean-f
 Gate 3 shows a six-panel CPU contact sheet. Its report checks exported displacement data, intersections against the globe and wet cornea in each sampled pose, eye visibility at neutral and full blink, and sight lines into the open mouth. The bone-driven blink is available as a separate render. A failed fit retains the original candidate. A completed trial with failed geometric checks retains its evidence and the CLI exits with status 2. Check facial likeness and material quality visually before sign-off.
 
 For Bureau's existing procedural blink, set `CLEAN_FACE` to the fitted character's `clean-face.json` when loading its GLB. The binding describes the head, eye joints, lid prefixes and glTF anatomical axes. The current `clean_face.rs` animates the lids. Eye bones and ARKit gaze targets are available to a gaze driver. Apply each eyelid or gaze motion through one driver at a time to avoid double deformation. The exported names can be bound to ARKit coefficient sources such as Audio2Face. Runtime compute skinning and provider integration require separate execution in their consumers.
+
+### Moving face preview
+
+Install the optional tracking and video dependencies with `uv pip install -e ".[motion]"`. Import an Audio2Face wide CSV with time in seconds or JSON with `facsNames`, `weightMat` and `exportFps` using `workbench face-motion PROJECT performance.csv --candidate SHA`. To track a synthetic portrait video on CPU, supply the video and `--model face_landmarker.task`. The driver uses frame presentation timestamps. MediaPipe supplies a neutral category and 51 facial coefficients; tongue protrusion remains at rest unless an input supplies it. The trial publishes an animated GLB, a coefficient track and a Gate 3 video. The optional `generate_portrait_video` function explicitly submits a fal image-to-video job and records a resumable request ID.
 
 ## Optional Tripo OpenAPI
 
