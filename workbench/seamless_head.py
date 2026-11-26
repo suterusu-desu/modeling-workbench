@@ -724,7 +724,7 @@ def iris_material(mesh, vertices, radius, material, iris_tone, center, upper_lid
         )
 
 
-def fit_hair(obj, scan, pos, landmarks, scale, taper=False):
+def fit_hair(obj, scan, pos, landmarks, scale, taper=False, ear_charts=None):
     """Seat the lower temporal locks on skin while retaining the crown silhouette."""
     xyz = face_fit.points(obj)
     eye = pos[landmarks[36:48]].mean(axis=0)
@@ -732,7 +732,19 @@ def fit_hair(obj, scan, pos, landmarks, scale, taper=False):
     height = 0.22 * scale
     side = np.abs(xyz[:, 0] - eye[0]) / height
     down = (eye[2] - xyz[:, 2]) / height
-    forward = (ear[1] - xyz[:, 1]) / height
+    # Jaw landmark 0/16 can sit centimetres in front of the sideburn.
+    # Bound the brush by the traced pinna on its own side of the head.
+    ear_front = np.full(len(xyz), ear[1])
+    traced = {}
+    if taper and ear_charts:
+        for key, sign in (("L", 1), ("R", -1)):
+            if key in ear_charts:
+                contour = np.asarray(ear_charts[key])[:, 1, :]
+                front = contour[:, 0].min()
+                bottom, top = contour[:, 1].min(), contour[:, 1].max()
+                traced[sign] = (front, bottom, top)
+                ear_front[sign * (xyz[:, 0] - eye[0]) > 0] = front
+    forward = (ear_front - xyz[:, 1]) / height
 
     def ramp(x):
         v = np.clip(x, 0, 1)
@@ -762,8 +774,14 @@ def fit_hair(obj, scan, pos, landmarks, scale, taper=False):
             if not local.any():
                 continue
             lo, hi = np.quantile(unique[local, 2], [0.02, 0.48])
-            tip[local] = ramp((hi - unique[local, 2]) / (hi - lo)) * um[local]
-            median_y = np.median(unique[local & (unique[:, 2] < hi), 1])
+            if sign in traced:
+                front, bottom, top = traced[sign]
+                span = top - bottom
+                lo, hi = bottom + 0.16 * span, bottom + 0.70 * span
+                median_y = front - 0.37 * span
+            else:
+                median_y = np.median(unique[local & (unique[:, 2] < hi), 1])
+            tip[local] = ramp((hi - unique[local, 2]) / max(hi - lo, 1e-7)) * um[local]
             smoothed[local, 1] += 0.77 * tip[local] * (median_y - unique[local, 1])
     for _ in range(3):
         near = np.column_stack(

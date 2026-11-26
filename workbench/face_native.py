@@ -539,7 +539,13 @@ def author(out, options):
         for part in objects:
             if part != source and "hair" in part.name.lower():
                 report["temporal_hair_vertices"] = seamless_head.fit_hair(
-                    part, scan, pos, lm, scale, options.get("taper_sideburns", False)
+                    part,
+                    scan,
+                    pos,
+                    lm,
+                    scale,
+                    options.get("taper_sideburns", False),
+                    options.get("ear_charts"),
                 )
                 seamless_head.hair_material(part)
         if options.get("collar_mesh"):
