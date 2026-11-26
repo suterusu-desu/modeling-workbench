@@ -391,9 +391,13 @@ def fit(folder):
     if any(im.shape[:2] != (4096, 4096) for im in images[:2]):
         raise ValueError("Master color/normal dimensions changed")
     del images
+    from .skin_target import filtered_skin
+
+    arrays = np.load(folder / "seed.npz")
+    src, filter_report = filtered_skin(src, faces, arrays["landmarks"], config)
+    np.save(folder / "skin-target.npy", src)
     scene = EmbreeScene()
     _master = TriangleMesh(scene, src, faces)
-    arrays = np.load(folder / "seed.npz")
     rest, start, q = arrays["rest"], arrays["start"], arrays["quads"]
     target = arrays["closest"].copy()
     lm = arrays["landmarks"]
@@ -543,6 +547,8 @@ def fit(folder):
     receipt = dict(
         master_sha256=config["sha256"],
         master_triangles=len(faces),
+        source_layer_filter=filter_report,
+        filtered_target_sha256=digest(folder / "skin-target.npy"),
         section_anchors=len(locks),
         ear_profile_locks=len(ear_ids),
         nasal_disk_quads=chart_size,

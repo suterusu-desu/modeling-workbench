@@ -317,7 +317,7 @@ def eye_layers(
         else:
             obj["iris_diameter_to_globe"] = 11.5 / 24
         for mat in (
-            [material("Wet cornea", (0.99, 0.99, 0.99), 0.085, 1)]
+            [material("Wet cornea", (0.99, 0.99, 0.99), 0.03, 1)]
             if cap
             else [
                 material("Sclera", (0.59, 0.54, 0.49), 0.36),

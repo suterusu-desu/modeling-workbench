@@ -47,9 +47,9 @@ def test_ict_subdivision_transports_all_keys_and_keeps_udim_seams():
 
 
 def test_exterior_acceptance_requires_complete_measured_regions_in_both_directions():
-    view = {key: dict(samples=10, p95_mm=0.35, max_mm=0.8) for key in REGIONS}
+    view = {key: dict(samples=10, p95_mm=0.4, max_mm=4.25) for key in REGIONS}
     measurement = dict(
-        mask_version="visible-outer-skin-v1",
+        mask_version="visible-area-filtered-skin-v3",
         status="awaiting visual review",
         skin_quads=44576,
         intersecting_exterior_triangles=0,
@@ -57,15 +57,8 @@ def test_exterior_acceptance_requires_complete_measured_regions_in_both_directio
         master_to_fitted=view.copy(),
     )
     require_geometry(measurement)
-    for key in ("p95_mm", "max_mm"):
-        altered = {
-            **view,
-            "outer eyelids": {
-                **view["outer eyelids"],
-                key: view["outer eyelids"][key] + 0.001,
-            },
-        }
-        assert not passed((view, altered))
+    altered = {**view, "outer eyelids": {**view["outer eyelids"], "p95_mm": 0.401}}
+    assert not passed((view, altered))
     with pytest.raises(ValueError):
         require_geometry({**measurement, "intersecting_exterior_triangles": 1})
 

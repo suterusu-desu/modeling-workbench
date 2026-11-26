@@ -117,6 +117,9 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
                 "sha256": options["master_sha256"],
                 "apertures": options.get("apertures", {}),
                 "ear_charts": options.get("ear_charts", {}),
+                "beard_fringe": bool(
+                    options.get("beard_fringe", options.get("beard", False))
+                ),
             }
         )
     )
@@ -136,26 +139,57 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
         corner_uv=data["uv"][data["texcoords"][: faces.size]].reshape(-1, 4, 2),
         subdivision_level=1,
     )
-    if int(options.get("texture_size", 4096)) == 4096:
+    full_bake = int(options.get("texture_size", 4096)) == 4096
+    checkpoint = options.get("reviewed_cage" if full_bake else "diagnostic_checkpoint")
+    if full_bake or checkpoint:
         from .skin_gate import require_geometry
         import hashlib, shutil
 
-        previous = options.get("reviewed_cage")
-        if not previous:
+        def digest(path):
+            with Path(path).open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
+
+        if not checkpoint:
             raise ValueError("A passing diagnostic cage is required for the 4K bake")
-        previous = Path(previous)
+        previous = Path(checkpoint)
         prior = previous / "master-cage"
-        review = json.loads((previous / "overlay/measurement.json").read_text())
-        require_geometry(review)
-        for path, key in (
-            (Path(guide["path"]), "master_sha256"),
-            (prior / "fitted.npy", "fitted_sha256"),
-            (prior / "seed.npz", "seed_sha256"),
-            (previous / "seamless.blend", "native_fitted_scene"),
-        ):
-            with path.open("rb") as source:
-                if hashlib.file_digest(source, "sha256").hexdigest() != review[key]:
-                    raise ValueError("Approved diagnostic cage evidence changed")
+        if full_bake:
+            review = json.loads((previous / "overlay/measurement.json").read_text())
+            require_geometry(review)
+            approval = json.loads((previous / "overlay/visual-review.json").read_text())
+
+            if (
+                approval.get("status") != "accepted"
+                or approval.get("defects") != []
+                or approval.get("measurement_sha256")
+                != digest(previous / "overlay/measurement.json")
+            ):
+                raise ValueError("Diagnostic portrait still needs a 1:1 visual pass")
+            for path, key in (
+                (Path(guide["path"]), "master_sha256"),
+                (prior / "fitted.npy", "fitted_sha256"),
+                (prior / "seed.npz", "seed_sha256"),
+                (prior / "skin-target.npy", "filtered_target_sha256"),
+                (previous / "seamless.blend", "native_fitted_scene"),
+            ):
+                with path.open("rb") as source:
+                    if hashlib.file_digest(source, "sha256").hexdigest() != review[key]:
+                        raise ValueError("Approved diagnostic cage evidence changed")
+        else:
+            # Resume an interrupted diagnostic bake only when its receiver
+            # records the exact previously realized surface and input master.
+            stamp = json.loads((prior / "constraints.json").read_text())
+            if stamp["master_sha256"] != digest(guide["path"]) or stamp[
+                "filtered_target_sha256"
+            ] != digest(prior / "skin-target.npy"):
+                raise ValueError("Diagnostic source has changed")
+            with (
+                np.load(prior / "seed.npz") as seed,
+                np.load(previous / "skin-maps/receiver.npz") as receiver,
+            ):
+                expected = np.load(prior / "fitted.npy")[seed["quads"].ravel()]
+                if not np.allclose(receiver["pos"], expected, atol=1e-7, rtol=0):
+                    raise ValueError("Diagnostic receiver differs from saved fit")
         if json.loads((prior / "master.json").read_text()) != json.loads(
             (cage / "master.json").read_text()
         ):
@@ -172,11 +206,14 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
                 )
         for name in (
             "fitted.npy",
+            "skin-target.npy",
             "constraints.json",
             "contact.json",
             "section-locks.npz",
         ):
             shutil.copyfile(prior / name, cage / name)
+        if (prior / "pre-orbital.npy").is_file():
+            shutil.copyfile(prior / "pre-orbital.npy", cage / "pre-orbital.npy")
         registered = np.load(cage / "fitted.npy")
     else:
         subprocess.run(
@@ -239,9 +276,60 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
             timeout=420,
         )
         registered = advance(feasible, np.load(cage / "exterior-target.npy"), indices)
+        np.save(cage / "fitted.npy", registered)
+        subprocess.run(
+            [
+                os.environ["MODELING_HOST_PYTHON"],
+                "-m",
+                "workbench.exterior_fit",
+                str(cage),
+                "--refine",
+            ],
+            cwd=Path(__file__).resolve().parent.parent,
+            check=True,
+            timeout=180,
+        )
+        registered = advance(registered, np.load(cage / "relief-target.npy"), indices)
+        np.save(cage / "fitted.npy", registered)
+        (cage / "contact.json").write_text(json.dumps(log, indent=2))
+
+    log = json.loads((cage / "contact.json").read_text())
+    lid_strength = float(options.get("lid_chart_strength", 1.0))
+    changed = (
+        log.get("orbital_chart") and log.get("lid_chart_strength", 1.0) != lid_strength
+    )
+    if not full_bake and (not log.get("orbital_chart") or changed):
+        if changed:
+            before = cage / "pre-orbital.npy"
+            if not before.is_file():
+                raise ValueError(
+                    "This checkpoint predates the saved pre-orbital surface. Use its parent diagnostic."
+                )
+            registered = np.load(before)
+            np.save(cage / "fitted.npy", registered)
+        else:
+            np.save(cage / "pre-orbital.npy", registered)
+        from .contact_fit import advance, contacts
+
+        subprocess.run(
+            [
+                os.environ["MODELING_HOST_PYTHON"],
+                "-m",
+                "workbench.exterior_fit",
+                str(cage),
+                "--orbits",
+                str(lid_strength),
+            ],
+            cwd=Path(__file__).resolve().parent.parent,
+            check=True,
+            timeout=120,
+        )
+        registered = advance(registered, np.load(cage / "orbital-target.npy"), indices)
         log["final_intersecting_vertices"] = len(contacts(registered, indices))
         if log["final_intersecting_vertices"]:
             raise ValueError("Cage contains crossing skin sheets")
+        log["orbital_chart"] = True
+        log["lid_chart_strength"] = lid_strength
         (cage / "contact.json").write_text(json.dumps(log, indent=2))
         np.save(cage / "fitted.npy", registered)
     pos = pos.copy()
@@ -507,6 +595,11 @@ def iris_material(mesh, vertices, radius, material, iris_tone, center, upper_lid
         73 * a - 6 * r
     )
     spokes = 0.5 + 0.5 * np.sin(213 * a + np.sin(15 * a) + np.cos(9 * r))
+    collarette = 0.47 + 0.025 * np.sin(29 * a + np.sin(6 * a))
+    crypt = np.exp(-(((r - collarette) / 0.047) ** 2)) * (
+        0.4 + 0.6 * np.cos(41 * a + 3 * r) ** 2
+    )
+    fibers *= 0.65 + 0.35 * np.cos(28 * a + 6 * r + np.sin(4 * a)) ** 2
     ring = np.clip((1 - r) / 0.16, 0, 1) * np.clip((r - 0.27) / 0.14, 0, 1)
     limbus = 0.17 + 0.83 * np.clip((1 - r) / 0.095, 0, 1)
     value = (0.38 + 0.38 * fibers + 0.24 * spokes) * (0.66 + 0.34 * ring) * limbus
@@ -518,13 +611,37 @@ def iris_material(mesh, vertices, radius, material, iris_tone, center, upper_lid
         height = np.interp(center[0] + x * extent, line[:, 0], line[:, 1])
         clearance = (height - center[2] - y * extent) / radius
         t = np.clip((clearance + 0.08) / 0.38, 0, 1)
-        return 0.28 + 0.72 * t * t * (3 - 2 * t)
+        return 0.16 + 0.84 * t * t * (3 - 2 * t)
 
+    # Resolve pigment bundles at the projected 40--50 px iris diameter.
+    # Finer filaments supply the second scale in a closer portrait.
+    rng = np.random.default_rng(332 if iris_tone == "hazel" else 701)
+
+    def sector_noise(angle, count):
+        samples = rng.uniform(-1, 1, count)
+        phase = np.mod(angle / (2 * np.pi), 1) * count
+        k = phase.astype(int)
+        f = phase - k
+        blend = f * f * (3 - 2 * f)
+        return samples[k] * (1 - blend) + samples[(k + 1) % count] * blend
+
+    # Collagen bundles branch outward from an irregular collarette. Their
+    # widths and directions vary at scales resolved by the native portrait.
+    direction = (
+        a + 0.044 * sector_noise(a, 11) * (1 - r) + 0.016 * np.sin(4 * r + 5 * a)
+    )
+    stroma = sector_noise(direction, 39) + 0.60 * sector_noise(
+        direction + 0.032 * r, 81
+    )
+    clouds = sector_noise(a + 0.22 * r, 12)
+    value *= np.clip(0.88 + 0.33 * stroma + 0.20 * clouds, 0.30, 1.65) * (
+        1 - 0.5 * crypt
+    )
     value *= lid_transmission(radius * 11.5 / 24)
     value *= 0.77 + 0.23 * np.sin(18 * a + 0.8 * np.sin(4 * a) + 3 * r) ** 2
     color = np.ones((side, side, 4), dtype="f4")
     pigment = np.array(
-        [0.089, 0.075, 0.026] if iris_tone == "hazel" else [0.037, 0.014, 0.006]
+        [0.072, 0.055, 0.027] if iris_tone == "hazel" else [0.052, 0.020, 0.009]
     )
     color[:, :, :3] = 1.055 * (value[:, :, None] * pigment) ** (1 / 2.4) - 0.055
     im = bpy.data.images.new("Brown iris fibers", side, side, alpha=False)
@@ -559,7 +676,36 @@ def iris_material(mesh, vertices, radius, material, iris_tone, center, upper_lid
             "vector", atlas[[l.vertex_index for l in mesh.loops]].astype("f4").ravel()
         )
         shadow = lid_transmission(radius)
-        shade = np.array([0.60, 0.54, 0.48]) * shadow[:, :, None]
+        # Carry the limbus across the material boundary and warm the medial
+        # corner. The upper-lid falloff follows the measured aperture.
+        limbal = np.clip((r - 11.5 / 24) / 0.092, 0, 1)
+        limbal = limbal * limbal * (3 - 2 * limbal)
+        corner = np.exp(
+            -(((x + np.sign(np.mean(np.asarray(upper_lid)[:, 0])) * 0.90) / 0.30) ** 2)
+            - (y / 0.26) ** 2
+        )
+        shade = (
+            np.array([0.36, 0.305, 0.265]) * (1 - corner[:, :, None])
+            + np.array([0.49, 0.23, 0.19]) * corner[:, :, None]
+        )
+        shade = shade * limbal[:, :, None] + pigment * 0.13 * (1 - limbal[:, :, None])
+        # Faint branching vessels fade into the warm limbus. Keep the central
+        # sclera clearer than the medial and lateral conjunctiva.
+        medial = -np.sign(center[0]) * x
+        veins = np.zeros_like(x)
+        for k in range(13):
+            extent = rng.uniform(0.52, 0.88)
+            height = rng.uniform(-0.58, 0.58)
+            slope = rng.uniform(-0.32, 0.32)
+            t = np.clip((abs(x) - extent) / (0.99 - extent), 0, 1)
+            course = height + slope * (1 - abs(x)) + 0.032 * np.sin(12 * abs(x) + k)
+            veins = np.maximum(
+                veins, t * np.exp(-(((y - course) / (0.004 + 0.004 * t)) ** 2))
+            )
+        shade *= (1 - 0.13 * np.clip(r, 0, 1) ** 2)[:, :, None]
+        shade[:, :, 1:] *= 1 - 0.13 * veins[:, :, None]
+        shade[:, :, 1:] *= 1 - 0.08 * np.clip(medial, 0, 1)[:, :, None]
+        shade *= shadow[:, :, None]
         color[:, :, :3] = 1.055 * shade ** (1 / 2.4) - 0.055
         shell = bpy.data.images.new(
             "Sclera and superior lid occlusion", side, side, alpha=False
@@ -618,7 +764,7 @@ def fit_hair(obj, scan, pos, landmarks, scale, taper=False):
             lo, hi = np.quantile(unique[local, 2], [0.02, 0.48])
             tip[local] = ramp((hi - unique[local, 2]) / (hi - lo)) * um[local]
             median_y = np.median(unique[local & (unique[:, 2] < hi), 1])
-            smoothed[local, 1] += 0.45 * tip[local] * (median_y - unique[local, 1])
+            smoothed[local, 1] += 0.77 * tip[local] * (median_y - unique[local, 1])
     for _ in range(3):
         near = np.column_stack(
             [
@@ -739,7 +885,7 @@ def hair_material(obj):
             rgba = np.empty((im.size[1], im.size[0], 4), "f4")
             im.pixels.foreach_get(rgba.ravel())
             peak = rgba[:, :, :3].max(2)
-            compressed = 0.19 * (-np.expm1(-peak / 0.19))
+            compressed = 0.105 * (-np.expm1(-peak / 0.105))
             rgba[:, :, :3] *= (compressed / np.maximum(peak, 1e-8))[:, :, None]
             im.pixels.foreach_set(rgba.ravel())
             im.update()
@@ -750,7 +896,7 @@ def hair_material(obj):
             tree.links.remove(edge)
         metallic.default_value = 0.0
         bs.inputs["IOR"].default_value = 1.42
-        bs.inputs["Specular IOR Level"].default_value = 0.08
+        bs.inputs["Specular IOR Level"].default_value = 0.25
         bs.inputs["Sheen Tint"].default_value = (0.035, 0.030, 0.028, 1)
         bs.inputs["Sheen Weight"].default_value = 0.055
         bs.inputs["Sheen Roughness"].default_value = 0.60

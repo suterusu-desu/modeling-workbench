@@ -77,6 +77,20 @@ def review(root, guide_path, folder):
     ):
         raise ValueError("Requested guide differs from the fitted master cage")
     src, _, faces, source_uv, images = scanned_surface(guide)
+    target = cage / "skin-target.npy"
+    filtered = target.is_file()
+    if filtered:
+        stamp = json.loads((cage / "constraints.json").read_text())
+        if stamp.get("master_sha256") != config["sha256"] or digest(
+            target
+        ) != stamp.get("filtered_target_sha256"):
+            raise ValueError(
+                "Filtered target differs from the one used by the cage fit"
+            )
+        src = np.load(target)
+    elif "beard_fringe" in config:
+        raise ValueError("Filtered skin target is missing")
+
     geo = np.load(folder / "skin-maps/receiver.npz")
     fitted, tri = geo["pos"], geo["tri"]
     with np.load(cage / "seed.npz") as seed:
@@ -102,7 +116,9 @@ def review(root, guide_path, folder):
     from .skin_gate import prepare
 
     with np.load(cage / "seed.npz") as seed:
-        exclusions = prepare(out, src, faces, source_uv, images[0], config, seed, tri)
+        exclusions = prepare(
+            out, src, faces, source_uv, images[0], config, seed, tri, filtered=filtered
+        )
     del images
     for label, angle in (
         ("front", 0),
@@ -121,6 +137,7 @@ def review(root, guide_path, folder):
                 "guide": guide,
                 "cage": str(cage),
                 "target": center.tolist(),
+                "filtered": filtered,
                 "width": width,
             },
         ),
@@ -129,11 +146,14 @@ def review(root, guide_path, folder):
     result.update(
         excluded_samples=exclusions,
         master_sha256=config["sha256"],
+        filtered_target_sha256=digest(target) if filtered else None,
         native_fitted_scene=digest(folder / "seamless.blend"),
         fitted_sha256=digest(cage / "fitted.npy"),
         seed_sha256=digest(cage / "seed.npz"),
         color_key={
-            "blue": "original master triangle edges",
+            "blue": "spike-filtered master triangle edges"
+            if filtered
+            else "original master triangle edges",
             "orange": "fitted ICT skin",
         },
     )

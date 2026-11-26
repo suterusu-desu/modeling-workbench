@@ -76,16 +76,43 @@ def chart(vertices, faces, stations, side, boundary_loops, extent=1.42):
     return xyz, tri, uv, ring
 
 
-def sample_stations(xyz, tri, uv, stations, side):
+def sample_stations(xyz, tri, uv, stations, side, reference_normal=None):
     scene = EmbreeScene()
     _registered_mesh = TriangleMesh(scene, xyz.astype("f4"), tri.astype("i4"))
     origins = np.column_stack((np.full(len(stations), side), stations))
-    faces, weights, _ = cast(
-        scene, origins, np.broadcast_to([-side, 0.0, 0.0], origins.shape)
+    direction = np.broadcast_to([-side, 0.0, 0.0], origins.shape)
+    from .skin_transfer import unit
+
+    xyz_tri = xyz[tri]
+    normals = unit(
+        np.cross(xyz_tri[:, 1] - xyz_tri[:, 0], xyz_tri[:, 2] - xyz_tri[:, 0])
     )
-    if (faces < 0).any():
-        raise ValueError("Profile feature misses the ear disk")
-    return np.einsum("ij,ijk->ik", weights, uv[tri[faces]])
+    result = np.empty((len(stations), 2))
+    directions = np.full((len(stations), 3), np.nan)
+    remaining = np.arange(len(stations))
+    for _ in range(12):
+        face, bary, depth = cast(scene, origins[remaining], direction[remaining])
+        valid = face >= 0
+        hit_normal = normals[np.maximum(face, 0)]
+        sel = (
+            valid
+            if reference_normal is None
+            else valid
+            & (np.sum(hit_normal * reference_normal[remaining], axis=1) > 0.35)
+        )
+        directions[remaining[sel]] = hit_normal[sel]
+        result[remaining[sel]] = np.einsum("ij,ijk->ik", bary[sel], uv[tri[face[sel]]])
+        # Skip folds facing into the crease. An unsupported station cannot
+        # constrain this chart and remains absent from both matching lists.
+        result[remaining[~valid]] = np.nan
+        pending = valid & ~sel
+        remaining = remaining[pending]
+        if not len(remaining):
+            break
+        origins[remaining] += (depth[pending, None] + 1e-6) * direction[remaining]
+    else:
+        result[remaining] = np.nan
+    return result, directions
 
 
 def transfer(
@@ -106,8 +133,14 @@ def transfer(
     interior = pairs[(radius < extent * 0.97).all(1)]
     if len(interior) < 3:
         raise ValueError("Too few interior chart correspondences")
-    src = sample_stations(skin, tri, uv, interior[:, 0], side)
-    dst = sample_stations(raw, raw_faces, raw_uv, interior[:, 1], side)
+    src, reference_normal = sample_stations(skin, tri, uv, interior[:, 0], side)
+    dst, _ = sample_stations(
+        raw, raw_faces, raw_uv, interior[:, 1], side, reference_normal
+    )
+    paired = np.isfinite(src).all(1) & np.isfinite(dst).all(1)
+    src, dst = src[paired], dst[paired]
+    if len(src) < 3:
+        raise ValueError("Insufficient outward-facing pinna landmarks")
     fixed = uv[ring]
     points = np.vstack((src, fixed))
     motion = np.vstack((dst - src, np.zeros_like(fixed)))

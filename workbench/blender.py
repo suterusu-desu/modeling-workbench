@@ -85,15 +85,22 @@ def studio_lighting(scene, bounds, target):
     lo, hi = map(Vector, bounds)
     h = max(hi.z - lo.z, 0.001)
     center = Vector(target)
+    scene.cycles.caustics_refractive = False
+    scene.cycles.caustics_reflective = False
+    scene.cycles.sample_clamp_indirect = 2.0
     for name, offset, width, height, power in (
-        ("Key softbox", (-0.64, -0.82, 0.66), 0.62, 0.82, 36),
+        ("Key softbox", (-0.43, -1.06, 0.34), 0.18, 0.18, 31),
         ("Fill softbox", (0.68, -0.65, 0.15), 0.54, 0.70, 13),
         ("Rim strip", (0.40, 0.44, 0.64), 0.24, 0.72, 32),
     ):
         data = bpy.data.lights.new(name, "AREA")
-        data.shape = "RECTANGLE"
+        data.shape = "DISK" if name == "Key softbox" else "RECTANGLE"
         data.size, data.size_y, data.energy = width*h, height*h, power*h*h
+        data.specular_factor = .85 if name == "Key softbox" else 0.
+        data.transmission_factor = 1. if name == "Key softbox" else 0.
         light = bpy.data.objects.new(name, data)
+        light.visible_glossy = name == "Key softbox"
+        light.visible_transmission = name == "Key softbox"
         scene.collection.objects.link(light)
         light.location = center + Vector(offset)*h
         light.rotation_euler = (center - light.location).to_track_quat("-Z","Y").to_euler()

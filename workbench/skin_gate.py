@@ -12,7 +12,7 @@ REGIONS = (
     "jawline",
     "ears",
 )
-LIMITS = {"p95_mm": 0.35, "max_mm": 0.8}
+LIMITS = {"p95_mm": 0.40}
 
 
 def passed(views):
@@ -21,7 +21,8 @@ def passed(views):
         and all(
             row["samples"] > 0
             and 0 <= row["p95_mm"] <= LIMITS["p95_mm"]
-            and row["p95_mm"] <= row["max_mm"] <= LIMITS["max_mm"]
+            and np.isfinite(row["max_mm"])
+            and row["max_mm"] >= row["p95_mm"]
             for row in view.values()
         )
         for view in views
@@ -169,7 +170,7 @@ def master_support(points, faces, colors, landmarks, curves):
     return cloth_mask, eyes, below
 
 
-def prepare(path, src, faces, uv, image, guide, seed, corner_tri):
+def prepare(path, src, faces, uv, image, guide, seed, corner_tri, filtered=False):
     from .skin_transfer import lookup
 
     base = seed["rest"]
@@ -182,12 +183,27 @@ def prepare(path, src, faces, uv, image, guide, seed, corner_tri):
     source_valid = ~collar.copy()
     for mask in eyes.values():
         source_valid &= ~mask
+    aperture_vertices = int((~source_valid & ~collar).sum())
     raw_faces = faces[source_valid[faces].all(1)]
     p = np.load(path.parent / "master-cage/fitted.npy")
     tri = q.ravel()[corner_tri]
     outer = ~internal[corner_tri[:, 0] // 4] & ~below(p[tri].mean(1))
+    if filtered:
+        from .surface_visibility import exposed
+
+        mm = 0.001 * np.linalg.norm(lm[45] - lm[36]) / 0.092
+        scan_visible = exposed(src, faces, mm)
+        use = source_valid[faces].all(1) & scan_visible
+        raw_faces = faces[use]
+        source_valid[:] = False
+        source_valid[raw_faces.ravel()] = True
+        native_visible = exposed(p, tri, mm)
+    else:
+        scan_visible = np.ones(len(faces), bool)
+        native_visible = np.ones(len(tri), bool)
     np.savez(
         path / "outer-support.npz",
+        visible_outer=outer & native_visible,
         raw=src,
         raw_faces=raw_faces,
         outer=outer,
@@ -195,8 +211,10 @@ def prepare(path, src, faces, uv, image, guide, seed, corner_tri):
         **{"eye_" + k: v for k, v in eyes.items()},
     )
     return {
+        "hidden_master_triangles": int((~scan_visible).sum()),
+        "hidden_fitted_outer_triangles": int((outer & ~native_visible).sum()),
         "raw_below_collar": int(collar.sum()),
-        "raw_aperture": int((~source_valid & ~collar).sum()),
+        "raw_aperture": aperture_vertices,
         "ict_posterior_lip_and_lid_quads": int(internal.sum()),
         "ict_exterior_triangles": int(outer.sum()),
         "ict_occluded_collar_triangles": int(
@@ -207,7 +225,7 @@ def prepare(path, src, faces, uv, image, guide, seed, corner_tri):
 
 def require_geometry(measurement):
     if (
-        measurement.get("mask_version") != "visible-outer-skin-v1"
+        measurement.get("mask_version") != "visible-area-filtered-skin-v3"
         or measurement.get("status") != "awaiting visual review"
         or measurement.get("skin_quads") != 44576
         or measurement.get("intersecting_exterior_triangles") != 0

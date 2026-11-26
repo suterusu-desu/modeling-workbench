@@ -156,6 +156,13 @@ def bake(folder):
         raise ValueError(
             "Native base color and normal maps must be 4096 square for this authoring stage"
         )
+    target_path = folder.parent / "master-cage" / "skin-target.npy"
+    displaced = None
+    if target_path.is_file():
+        target = np.load(target_path, mmap_mode="r")
+        if target.shape != p.shape:
+            raise ValueError("Filtered scan topology differs from texture source")
+        displaced = np.linalg.norm(target - p, axis=1)
     geo = np.load(folder / "receiver.npz")
     dst, atlas, tri = geo["pos"], geo["uv"], geo["tri"]
     normal, tangent, sign = geo["normal"], geo["tangent"], geo["sign"]
@@ -232,25 +239,37 @@ def bake(folder):
         if orbital.any():
             origins = pos[orbital].copy()
             origins[:, 1] = front_y
-            hits, bary, depth = cast(
-                source, origins, np.broadcast_to(-front, origins.shape)
-            )
-            # The lash surface can sit several millimetres in front of the
-            # eyelid. Use a frontal source only when it meets the receiving
-            # skin and faces the same way, otherwise retain the closest skin.
-            receiver = np.flatnonzero(orbital)
-            valid = (hits >= 0) & (
-                abs(front_y + depth - pos[receiver, 1]) < 0.0035 * head_height
-            )
-            candidates = np.flatnonzero(valid)
-            source_n = unit(
-                np.einsum("ij,ijk->ik", bary[candidates], n[faces[hits[candidates]]])
-            )
-            valid[candidates] &= (source_n * dn[receiver[candidates]]).sum(
-                axis=1
-            ) > 0.55
-            at = receiver[valid]
-            fi[at], w[at] = hits[valid], bary[valid]
+            # Test successive physical layers. A correct eyelash albedo on a
+            # projecting bristle does not belong on the lower lid beneath it.
+            receivers = np.flatnonzero(orbital)
+            best = np.full(len(pos), np.inf)
+            for _ in range(8):
+                hits, bary, depth = cast(
+                    source, origins, np.broadcast_to(-front, origins.shape)
+                )
+                valid = hits >= 0
+                ray = np.flatnonzero(valid)
+                if not len(ray):
+                    break
+                at = receivers[ray]
+                yy = origins[ray, 1] + depth[ray]
+                diff = np.abs(yy - pos[at, 1])
+                source_n = unit(np.einsum("ij,ijk->ik", bary[ray], n[faces[hits[ray]]]))
+                select = (diff < np.minimum(best[at], 0.015 * head_height)) & (
+                    (source_n * dn[at]).sum(1) > 0.35
+                )
+                chosen, pick = at[select], ray[select]
+                fi[chosen], w[chosen], best[chosen] = (
+                    hits[pick],
+                    bary[pick],
+                    diff[select],
+                )
+                further = yy < pos[at, 1] + 0.015 * head_height
+                if not further.any():
+                    break
+                receivers = at[further]
+                origins = origins[ray[further]].copy()
+                origins[:, 1] = yy[further] + 0.00012 * head_height
         pi = pix
         corners = faces[fi]
         ok = np.ones(len(pos), dtype=bool)
@@ -295,6 +314,26 @@ def bake(folder):
                 )
             )
         )
+        if displaced is not None:
+            # A removed whisker can carry a surface normal parallel to the
+            # cheek. Transport its intrinsic PBR detail into the fitted skin
+            # frame without embossing the removed whisker's geometric normal.
+            removed = np.einsum("ij,ij->i", w, displaced[corners])
+            amount = np.clip(removed / (0.0018 * head_height), 0, 1)[:, None]
+            amount *= np.clip((1 - (sn * dn).sum(axis=1)[:, None]) * 2, 0, 1)
+            aligned = unit(sta - dn * (dn * sta).sum(axis=1)[:, None])
+            cross = unit(np.cross(dn, aligned)) * (-handed)
+            transported = unit(
+                aligned * detail[:, :1] + cross * detail[:, 1:2] + dn * detail[:, 2:]
+            )
+            local_normal = np.column_stack(
+                (
+                    (transported * target_t).sum(1),
+                    (transported * target_b).sum(1),
+                    (transported * target_n).sum(1),
+                )
+            )
+            nt = unit(nt * (1 - amount) + local_normal * amount)
         local = out[row:last].reshape(-1, 7)
         local[pi, :3] = color.clip(0, 255).astype("u1")
         local[pi, 3:6] = np.rint((nt + 1) * 127.5).clip(0, 255).astype("u1")

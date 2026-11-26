@@ -239,6 +239,8 @@ def fit_actor_guide(subject, companion, feature_ids, feature_targets, family, **
         master = json.loads((folder / "master-cage/master.json").read_text())
         if (
             digest(master["guide"]["path"]) != measurement["master_sha256"]
+            or digest(folder / "master-cage/skin-target.npy")
+            != measurement["filtered_target_sha256"]
             or digest(folder / "seamless.blend") != measurement["native_fitted_scene"]
             or digest(folder / "master-cage/fitted.npy") != measurement["fitted_sha256"]
             or digest(folder / "master-cage/seed.npz") != measurement["seed_sha256"]

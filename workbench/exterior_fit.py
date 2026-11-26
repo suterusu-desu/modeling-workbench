@@ -5,7 +5,7 @@ from scipy.sparse import coo_matrix, diags
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
 
-from .skin_transfer import nearest_triangle
+from .skin_transfer import nearest_triangle, unit
 
 
 def relax(
@@ -27,11 +27,26 @@ def relax(
     raw_tree = cKDTree(master[raw_faces].mean(1))
     raw = master[valid_raw]
 
+    def normals(vertices, faces):
+        t = vertices[faces]
+        area = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+        normal = np.zeros_like(vertices, dtype=float)
+        for corner in faces.T:
+            np.add.at(normal, corner, area)
+        return unit(area), unit(normal)
+
+    source_face_normals, source_normals = normals(master, raw_faces)
+    source_normals = source_normals[valid_raw]
+    ears = (abs(rest[ids, 0]) > 0.062) & (rest[ids, 1] > -0.040)
     fixed = np.isin(ids, rims)
     for step in range(iterations):
         v = points[ids]
         nearest, bc = nearest_triangle(v, master, raw_faces, raw_tree)
         direct = np.einsum("ij,ijk->ik", bc, master[raw_faces[nearest]]) - v
+        faces_n, vertex_n = normals(v, corners)
+        direct[
+            ears & (np.sum(vertex_n * source_face_normals[nearest], axis=1) <= 0.35)
+        ] = 0
         # Stratify the originals across iterations and retain barycentric
         # support instead of assigning several raw folds to one vertex.
         sample = raw[step % 5 :: 5]
@@ -39,7 +54,8 @@ def relax(
         owner = corners[hi]
         delta = sample - np.einsum("ij,ijk->ik", bc, v[owner])
         dist = np.linalg.norm(delta, axis=1)
-        good = dist < 0.011 * scale
+        agree = np.sum(faces_n[hi] * source_normals[step % 5 :: 5], axis=1) > 0.35
+        good = (dist < 0.011 * scale) & (~ears[owner].any(1) | agree)
         owner, bc, delta, dist = owner[good], bc[good], delta[good], dist[good]
         P = coo_matrix(
             (bc.ravel(), (np.repeat(np.arange(len(bc)), 3), owner.ravel())),
@@ -58,7 +74,7 @@ def relax(
     return points
 
 
-def fit_directory(folder):
+def fit_directory(folder, *, refinement=False):
     from pathlib import Path
     import json
     from .skin_transfer import scanned_surface, lookup
@@ -69,6 +85,7 @@ def fit_directory(folder):
     q, rest, lm = seed["quads"], seed["rest"], seed["landmarks"]
     master = json.loads((folder / "master.json").read_text())
     raw, _, faces, uv, images = scanned_surface(master["guide"])
+    raw = np.load(folder / "skin-target.npy")
     collar, eyes, below = master_support(
         raw, faces, lookup(images[0], uv), lm, master["apertures"]
     )
@@ -76,29 +93,75 @@ def fit_directory(folder):
     for eye in eyes.values():
         valid &= ~eye
     raw_faces = faces[valid[faces].all(1)]
-    current = np.load(folder / "contact-start.npy")
+    if refinement:
+        from .surface_visibility import exposed
+
+        vis = exposed(raw, faces, 0.001 * np.linalg.norm(lm[45] - lm[36]) / 0.092)
+        raw_faces = faces[vis & valid[faces].all(1)]
+        valid[:] = False
+        valid[raw_faces.ravel()] = True
+    current = np.load(folder / ("fitted.npy" if refinement else "contact-start.npy"))
     lining = interior_quads(rest, q, int(seed["subdivision_level"]))
     outside = ~lining & ~below(current[q].mean(1))
     scale = np.linalg.norm(lm[45] - lm[36]) / np.linalg.norm(
         seed["landmark_rest"][45] - seed["landmark_rest"][36]
     )
-    np.save(
-        folder / "exterior-target.npy",
-        relax(
-            current,
-            rest,
-            q,
-            raw,
-            raw_faces,
-            valid,
-            outside,
-            np.unique(q[lining]),
-            scale,
-        ),
+    from .skin_fairing import fair_chart_joins
+
+    target = relax(
+        current.copy(),
+        rest,
+        q,
+        raw,
+        raw_faces,
+        valid,
+        outside,
+        np.unique(q[lining]),
+        scale,
+        iterations=11 if refinement else 25,
     )
+    if refinement:
+        # Restore measured relief after chart regularization. Retain part of
+        # the fair surface under very dense scanned eyebrow and moustache hair.
+        target = current + 0.84 * (target - current)
+    else:
+        target = fair_chart_joins(target, rest, q, raw, raw_faces, lining, scale)
+    np.save(
+        folder / ("relief-target.npy" if refinement else "exterior-target.npy"), target
+    )
+
+
+def fit_orbits(folder, lid_strength):
+    from pathlib import Path
+    import json
+    from .orbital_chart import fair_orbits
+    from .skin_gate import interior_quads
+    from .skin_transfer import scanned_surface
+
+    folder = Path(folder)
+    master = json.loads((folder / "master.json").read_text())
+    faces = scanned_surface(master["guide"])[2]
+    with np.load(folder / "seed.npz") as seed:
+        rest, quads = seed["rest"], seed["quads"]
+        lining = interior_quads(rest, quads, int(seed["subdivision_level"]))
+        goal = fair_orbits(
+            np.load(folder / "fitted.npy"),
+            rest,
+            quads,
+            np.load(folder / "skin-target.npy"),
+            faces,
+            seed["landmarks"],
+            master["apertures"],
+            lining,
+            lid_strength,
+        )
+    np.save(folder / "orbital-target.npy", goal)
 
 
 if __name__ == "__main__":
     import sys
 
-    fit_directory(sys.argv[1])
+    if "--orbits" in sys.argv[2:]:
+        fit_orbits(sys.argv[1], float(sys.argv[3]))
+    else:
+        fit_directory(sys.argv[1], refinement="--refine" in sys.argv[2:])

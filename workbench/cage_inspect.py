@@ -12,9 +12,10 @@ from . import face_fit, inspect, seamless_head
 
 
 from .skin_gate import regions, passed, LIMITS
+from .surface_visibility import areas, weighted_percentile
 
 
-def stats(distances, mask, mm, points=None):
+def stats(distances, mask, mm, points=None, weights=None):
     d = distances[mask] * mm
     if not len(d):
         raise ValueError("Empty anatomical evidence region")
@@ -25,9 +26,12 @@ def stats(distances, mask, mm, points=None):
             else {}
         ),
         samples=len(d),
-        p95_mm=float(np.percentile(d, 95)),
+        sample_p95_mm=float(np.percentile(d, 95)),
+        p95_mm=float(np.percentile(d, 95))
+        if weights is None
+        else weighted_percentile(d, weights[mask], 0.95),
         max_mm=float(d.max()),
-        over_maximum=int(np.count_nonzero(d > LIMITS["max_mm"])),
+        over_p95_limit=int(np.count_nonzero(d > LIMITS["p95_mm"])),
     )
 
 
@@ -61,27 +65,38 @@ def measure(out, job):
         raw_faces = support["raw_faces"]
         raw_valid = support["raw_valid"]
         outer = support["outer"]
+        visible = support["visible_outer"]
     master = BVHTree.FromPolygons(src.tolist(), raw_faces.tolist(), all_triangles=True)
     with np.load(folder.parent / "skin-maps/receiver.npz") as receiver:
-        tris = quads.ravel()[receiver["tri"]][outer]
+        all_tri = quads.ravel()[receiver["tri"]]
+        tris = all_tri[visible]
     tree = BVHTree.FromPolygons(fitted.tolist(), tris.tolist(), all_triangles=True)
     vertices = np.unique(tris)
     samples = np.vstack((fitted[vertices], fitted[tris].mean(1)))
     ref = np.vstack((rest[vertices], rest[tris].mean(1)))
+    area, mass = areas(fitted, tris)
+    measure = np.r_[mass[vertices], area] * 0.5
     distances = np.array([master.find_nearest(Vector(p))[3] for p in samples])
     lm = arrays["landmark_rest"]
     forward = {
-        name: stats(distances, m, mm, samples) for name, m in regions(ref, lm).items()
+        name: stats(distances, m, mm, samples, measure)
+        for name, m in regions(ref, lm).items()
     }
-    raw_outer = src[raw_valid]
+    raw_area, raw_mass = areas(src, raw_faces)
+    raw_outer = np.vstack((src[raw_valid], src[raw_faces].mean(1)))
+    raw_weights = np.r_[raw_mass[raw_valid], raw_area] * 0.5
     hit = np.array([tree.find_nearest(Vector(p))[2:] for p in raw_outer])
     owner = hit[:, 0].astype(int)
     canon = rest[tris].mean(1)[owner]
     reverse = {
-        name: stats(hit[:, 1], m, mm, raw_outer)
+        name: stats(hit[:, 1], m, mm, raw_outer, raw_weights)
         for name, m in regions(canon, lm).items()
     }
-    overlaps = tree.overlap(tree)
+    tris = all_tri[outer]
+    contacts_tree = BVHTree.FromPolygons(
+        fitted.tolist(), tris.tolist(), all_triangles=True
+    )
+    overlaps = contacts_tree.overlap(contacts_tree)
     region_masks = regions(rest[tris].mean(1), lm)
     counts = {name: 0 for name in region_masks}
     intersecting = set()
@@ -155,13 +170,16 @@ def measure(out, job):
         threshold_mm=LIMITS,
         intersecting_exterior_triangles=len(intersecting),
         self_intersection_by_region=counts,
-        mask_version="visible-outer-skin-v1",
+        mask_version="visible-area-filtered-skin-v3"
+        if job["filtered"]
+        else "raw-master-legacy",
         skin_quads=len(quads),
         texture_size=[
             list(bpy.data.images[n.image.name].size)
             for n in skin.data.materials[0].node_tree.nodes
             if n.type == "TEX_IMAGE"
         ],
+        sampling="Visible exterior triangle area, half at centroids and half at vertices; 56 outward views",
         scale_basis="24 mm globe diameter, mean measured native globes",
         units_to_mm=float(mm),
         globe_diameters=diameters,
