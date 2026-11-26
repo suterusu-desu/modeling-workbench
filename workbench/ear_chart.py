@@ -16,12 +16,12 @@ def area(chart, faces):
     )
 
 
-def chart(vertices, faces, stations, side, boundary_loops):
+def chart(vertices, faces, stations, side, boundary_loops, extent=1.42):
     center = (stations.max(0) + stations.min(0)) / 2
     half = np.ptp(stations, axis=0) / 2
     profile = (vertices[:, 1:] - center) / half
     radius = np.linalg.norm(profile, axis=1)
-    keep = (radius < 1.42) & (side * vertices[:, 0] > 0.015)
+    keep = (radius < extent) & (side * vertices[:, 0] > 0.015)
     subset = faces[keep[faces].all(1)]
     xyz, ids = np.unique(vertices[subset].reshape(-1, 3), axis=0, return_inverse=True)
     xyz = xyz.astype(float)
@@ -88,16 +88,26 @@ def sample_stations(xyz, tri, uv, stations, side):
     return np.einsum("ij,ijk->ik", weights, uv[tri[faces]])
 
 
-def transfer(rest, quads, master, master_faces, side, pairs, boundary_loops):
+def transfer(
+    rest, quads, master, master_faces, side, pairs, boundary_loops, extent=1.42
+):
     from .fitting.ordered_fitting import _safe_fraction
 
     pairs = np.asarray(pairs)
-    skin, tri, uv, ring = chart(rest, quads, pairs[:, 0], side, boundary_loops)
+    skin, tri, uv, ring = chart(rest, quads, pairs[:, 0], side, boundary_loops, extent)
     raw, raw_faces, raw_uv, _ = chart(
-        master, master_faces, pairs[:, 1], side, boundary_loops
+        master, master_faces, pairs[:, 1], side, boundary_loops, extent
     )
-    src = sample_stations(skin, tri, uv, pairs[:, 0], side)
-    dst = sample_stations(raw, raw_faces, raw_uv, pairs[:, 1], side)
+    # A supporting outer landmark may lie outside the trimmed material disk.
+    # It defines the bounding ellipse; only homologues inside both disks
+    # constrain its interior. The surrounding facial chart owns the rest.
+    center = (pairs.max(0) + pairs.min(0)) * 0.5
+    radius = np.linalg.norm((pairs - center) / (np.ptp(pairs, axis=0) * 0.5), axis=2)
+    interior = pairs[(radius < extent * 0.97).all(1)]
+    if len(interior) < 3:
+        raise ValueError("Too few interior chart correspondences")
+    src = sample_stations(skin, tri, uv, interior[:, 0], side)
+    dst = sample_stations(raw, raw_faces, raw_uv, interior[:, 1], side)
     fixed = uv[ring]
     points = np.vstack((src, fixed))
     motion = np.vstack((dst - src, np.zeros_like(fixed)))
@@ -111,6 +121,22 @@ def transfer(rest, quads, master, master_faces, side, pairs, boundary_loops):
     quadratic = 2 * (delta - 2 * half)
     scale = _safe_fraction(quadratic, delta - quadratic, np.full(len(tri), 0.98))
     uv += scale * move
+    # Redistribute the pinna in its intrinsic material chart; the posterior
+    # helix and concha remain on their own sheets when lifted to the master.
+    neighbors = np.unique(
+        np.sort(tri[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1), axis=0
+    )
+    i, j = np.vstack((neighbors, neighbors[:, ::-1])).T
+    weights = 1 / np.maximum(np.linalg.norm(skin[i] - skin[j], axis=1), 1e-12)
+    adj = coo_matrix((weights, (i, j)), shape=(len(skin), len(skin))).tocsr()
+    for _ in range(3):
+        drift = 0.16 * ((adj @ uv) / np.asarray(adj.sum(1)) - uv)
+        drift[ring] = 0
+        before = area(uv, tri)
+        end = area(uv + drift, tri) / before - 1
+        half = area(uv + 0.5 * drift, tri) / before - 1
+        quad = 2 * (end - 2 * half)
+        uv += _safe_fraction(quad, end - quad, np.full(len(tri), 0.96)) * drift
     scene = EmbreeScene()
     _registered_mesh = TriangleMesh(
         scene,

@@ -76,7 +76,7 @@ def review(root, guide_path, folder):
         or digest(guide_path) != config["sha256"]
     ):
         raise ValueError("Requested guide differs from the fitted master cage")
-    src, _, faces, _, _ = scanned_surface(guide)
+    src, _, faces, source_uv, images = scanned_surface(guide)
     geo = np.load(folder / "skin-maps/receiver.npz")
     fitted, tri = geo["pos"], geo["tri"]
     with np.load(cage / "seed.npz") as seed:
@@ -99,6 +99,11 @@ def review(root, guide_path, folder):
     width = 0.71 * guide["scale"]
     out = folder / "overlay"
     out.mkdir(exist_ok=True)
+    from .skin_gate import prepare
+
+    with np.load(cage / "seed.npz") as seed:
+        exclusions = prepare(out, src, faces, source_uv, images[0], config, seed, tri)
+    del images
     for label, angle in (
         ("front", 0),
         ("three-quarter", 45),
@@ -122,6 +127,7 @@ def review(root, guide_path, folder):
         timeout=450,
     )
     result.update(
+        excluded_samples=exclusions,
         master_sha256=config["sha256"],
         native_fitted_scene=digest(folder / "seamless.blend"),
         fitted_sha256=digest(cage / "fitted.npy"),

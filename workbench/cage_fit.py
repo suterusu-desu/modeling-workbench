@@ -97,6 +97,24 @@ def aperture_constraints(loop, quads, rest, curves, scene, master, depth):
     hit, parents = front_hits(scene, coords, master[:, 1].min() - 0.02)
     if np.any(parents < 0):
         raise ValueError("Measured aperture misses the master")
+    if depth <= 4:
+        # Measure depth on the skin side of the traced aperture. A single
+        # anterior ray may stop on a projecting scan lash. Keep both traced
+        # image coordinates fixed, including their canthus positions.
+        width = np.ptp(coords[:, 0])
+        upper, lower = (np.asarray(curve) for curve in curves)
+        middle = (
+            np.interp(coords[:, 0], upper[:, 0], upper[:, 1])
+            + np.interp(coords[:, 0], lower[:, 0], lower[:, 1])
+        ) / 2
+        outward = np.where(coords[:, 1] >= middle, 1.0, -1.0)
+        depths = [hit[:, 1]]
+        for offset in (0.011, 0.022, 0.033, 0.044):
+            probes = coords.copy()
+            probes[:, 1] += outward * width * offset
+            samples, owners = front_hits(scene, probes, master[:, 1].min() - 0.02)
+            depths.append(np.where(owners >= 0, samples[:, 1], np.nan))
+        hit[:, 1] = np.nanmedian(depths, axis=0)
     # The posterior wet rim sits just behind the visible crest. Extrude the
     # actual material columns inward. Projecting every strip to photographed
     # skin folds the lining out over the eyeball or lips.
@@ -106,7 +124,7 @@ def aperture_constraints(loop, quads, rest, curves, scene, master, depth):
     for j, ring in enumerate(reversed(layers)):
         t = j / depth
         target = hit.copy()
-        target[:, 1] += t * width * (0.073 if depth == 2 else 0.13)
+        target[:, 1] += t * width * (0.073 if depth <= 4 else 0.13)
         target[:, 0] += t * (center[0] - coords[:, 0]) * 0.012
         # Leave the inner lining behind the exterior so only the rolled edge
         # is visible from the front.
@@ -155,7 +173,7 @@ def section_locks(vertices, triangles, landmarks, seed, rest):
     return locked
 
 
-def nasal_chart(rest, quads, seed, scene, source, canonical_lm, lm):
+def nasal_chart(rest, quads, seed, scene, source, canonical_lm, lm, corner_uv=None):
     """Flatten the connected nasal material disk before lifting it onto the scan.
 
     A frontal photograph of the donor is not a chart: the donor nostrils
@@ -164,14 +182,15 @@ def nasal_chart(rest, quads, seed, scene, source, canonical_lm, lm):
     """
     from .fitting.source_coverage import _edges
 
-    with np.load(Path(__file__).parent / "ict/light.npz") as template:
-        base = template["basis"]
-        corners = template["corners"][: len(quads) * 4]
-        if not np.array_equal(base[corners], rest[quads].reshape(-1, 3)):
-            raise ValueError("Chart corner identity differs from the ICT neutral")
-        corner_uv = template["uv"][template["texcoords"][: len(corners)]].reshape(
-            -1, 4, 2
-        )
+    if corner_uv is None:
+        with np.load(Path(__file__).parent / "ict/light.npz") as template:
+            base = template["basis"]
+            corners = template["corners"][: len(quads) * 4]
+            if not np.array_equal(base[corners], rest[quads].reshape(-1, 3)):
+                raise ValueError("Chart corner identity differs from the ICT neutral")
+            corner_uv = template["uv"][template["texcoords"][: len(corners)]].reshape(
+                -1, 4, 2
+            )
     chart = corner_uv.mean(1)
     half_width = 0.11 - 0.057 * smooth_ramp((chart[:, 1] - 0.64) / 0.055)
     selected = (
@@ -208,6 +227,21 @@ def nasal_chart(rest, quads, seed, scene, source, canonical_lm, lm):
         a, b = xy[:, 1] - xy[:, 0], xy[:, 2] - xy[:, 0]
         return a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
 
+    # Match the *existing surrounding face* at its full ring; an independent
+    # affine nasal boundary folds the glabella even if the nasal chart itself
+    # has positive area everywhere.
+    boundary_delta = seed[ids[ring]][:, [0, 2]] - uv[ring]
+    extension = np.zeros_like(uv)
+    extension[ring] = boundary_delta
+    extension[free] = spsolve(lap[free][:, free], -lap[free][:, ring] @ boundary_delta)
+    baseline = areas(uv)
+    full = areas(uv + extension)
+    half = areas(uv + 0.5 * extension)
+    quadratic = 2 * (full + baseline - 2 * half)
+    boundary_step = _safe_fraction(
+        quadratic, full - baseline - quadratic, 0.98 * baseline
+    )
+    uv += boundary_step * extension
     base_area = areas(uv)
     if np.min(base_area) <= 1e-15:
         raise ValueError("Nonpositive nose chart, measured outer boundary needs repair")
@@ -236,7 +270,9 @@ def smooth_ramp(x):
     return x * x * (3 - 2 * x)
 
 
-def chart_targets(rest, tri, p, scene, src, source_faces, canonical_lm, lm, ear_charts):
+def chart_targets(
+    rest, tri, p, scene, src, source_faces, canonical_lm, lm, ear_charts, eyelids
+):
     """Lift continuous frontal and lateral material charts onto their matching
     master charts. Preserve self-occluded depth inside nostrils and ear folds.
     """
@@ -244,19 +280,22 @@ def chart_targets(rest, tri, p, scene, src, source_faces, canonical_lm, lm, ear_
     _geometry = TriangleMesh(canonical, rest.astype("f4"), tri.astype("i4"))
     # Distinct front crests and outer lip borders determine an image-space
     # warp. Do not index an inner lid/bag vertex to a painted source eyeball.
-    chosen = np.r_[17:60]
+    chosen = np.r_[0:36, 48:60]
     xy = canonical_lm[chosen][:, [0, 2]]
+    destinations = lm[chosen][:, [0, 2]]
+    if eyelids:
+        src_ids = np.concatenate([ids[::4] for ids, xz in eyelids])
+        xy = np.vstack((xy, rest[src_ids][:, [0, 2]]))
+        destinations = np.vstack((destinations, *[xz[::4] for ids, xz in eyelids]))
     scale = np.linalg.norm(lm[45] - lm[36]) / np.linalg.norm(
         canonical_lm[45] - canonical_lm[36]
     )
-    warp = RBFInterpolator(
-        xy, lm[chosen][:, [0, 2]], kernel="thin_plate_spline", smoothing=2e-5
-    )
+    warp = RBFInterpolator(xy, destinations, kernel="thin_plate_spline", smoothing=1e-6)
     face_weight = (
-        smooth_ramp((-0.067 - rest[:, 1]) / 0.018)
-        * smooth_ramp((0.045 - abs(rest[:, 0])) / 0.018)
-        * smooth_ramp((rest[:, 2] + 0.027) / 0.016)
-        * smooth_ramp((0.052 - rest[:, 2]) / 0.016)
+        smooth_ramp((-0.037 - rest[:, 1]) / 0.022)
+        * smooth_ramp((0.083 - abs(rest[:, 0])) / 0.014)
+        * smooth_ramp((rest[:, 2] + 0.079) / 0.016)
+        * smooth_ramp((0.106 - rest[:, 2]) / 0.022)
     )
     ids = np.flatnonzero(face_weight > 0)
     refs, ok = front_hits(canonical, rest[ids][:, [0, 2]], rest[:, 1].min() - 0.02)
@@ -370,6 +409,15 @@ def fit(folder):
         (fem["stiffness_values"], (fem["stiffness_rows"], fem["stiffness_columns"])),
         shape=(len(rest), len(rest)),
     ).tocsr()
+    multiplier = 2 ** int(arrays.get("subdivision_level", 0))
+    loops = list(boundary_loops(fem["boundary_edges"]))
+    eyelids = []
+    for loop in loops:
+        if rest[loop, 2].mean() > 0:
+            side = "L" if rest[loop, 0].mean() > 0 else "R"
+            if curves := config.get("apertures", {}).get(side):
+                crest = aperture_rings(loop, q, 2 * multiplier)[-1]
+                eyelids.append(rim_coordinates(crest, rest, curves))
     p, ear_ids = chart_targets(
         rest,
         tri,
@@ -380,15 +428,16 @@ def fit(folder):
         arrays["landmark_rest"],
         lm,
         config.get("ear_charts", {}),
+        eyelids,
     )
     ids, lifted, chart_size, fraction, min_area = nasal_chart(
-        rest, q, p, scene, src, arrays["landmark_rest"], lm
+        rest, q, p, scene, src, arrays["landmark_rest"], lm, arrays.get("corner_uv")
     )
     p[ids] = lifted
     target = p.copy()
     locks = section_locks(src, faces, lm, p, rest)
     hard = {}
-    for loop in boundary_loops(fem["boundary_edges"]):
+    for loop in loops:
         if rest[loop, 2].mean() < -0.10:
             hard.update(zip(loop, start[loop], strict=True))
             continue
@@ -405,7 +454,38 @@ def fit(folder):
                 for j in ([60, 61, 62, 63, 64], [60, 67, 66, 65, 64])
             ]
         depth = 2 if rest[loop, 2].mean() > 0 else 7
-        hard.update(aperture_constraints(loop, q, rest, curves, scene, src, depth))
+        hard.update(
+            aperture_constraints(
+                loop,
+                q,
+                rest,
+                curves,
+                scene,
+                src,
+                depth * (2 ** int(arrays.get("subdivision_level", 0))),
+            )
+        )
+        if rest[loop, 2].mean() < 0:
+            rings = aperture_rings(loop, q, 13 * multiplier)
+            crest = 7 * multiplier
+            outer_curves = [
+                lm[j][:, [0, 2]]
+                for j in ([48, 49, 50, 51, 52, 53, 54], [48, 59, 58, 57, 56, 55, 54])
+            ]
+            inner_ids, inner_xz = rim_coordinates(rings[crest], rest, curves)
+            outer_ids, outer_xz = rim_coordinates(rings[-1], rest, outer_curves)
+            inner_table = dict(zip(inner_ids, inner_xz))
+            outer_table = dict(zip(outer_ids, outer_xz))
+            start_xz = np.array([inner_table[k] for k in rings[crest]])
+            end_xz = np.array([outer_table[k] for k in rings[-1]])
+            path = rest[np.asarray(rings[crest:])]
+            lens = np.linalg.norm(np.diff(path, axis=0), axis=2).cumsum(0)
+            for ring, t in zip(rings[crest + 1 :], lens / lens[-1]):
+                xz = start_xz + (end_xz - start_xz) * t[:, None]
+                lip_points, parents = front_hits(scene, xz, src[:, 1].min() - 0.02)
+                if np.any(parents < 0):
+                    raise ValueError("Outer vermilion misses the registered master")
+                hard.update(zip(ring, lip_points, strict=True))
     hard.update({i: v for i, (v, _) in locks.items() if i not in hard})
     hard.update(zip(ids, lifted, strict=True))
     hard.update(zip(ear_ids, p[ear_ids], strict=True))
@@ -427,6 +507,32 @@ def fit(folder):
     )
     # Preserve the ordered bridge disk through each global solve.
     p = refine_surface(rest, tri, p, src, faces, hard, ids, lm, reference_scale)
+    # Slide outer orbital and temporal skin along its scan tangent while
+    # preserving the measured aperture, cross-section and ear controls.
+    x, y, z = rest.T
+    visible = (
+        (abs(x) > 0.015) & (abs(x) < 0.077) & (y < -0.035) & (z > -0.042) & (z < 0.068)
+    )
+    moving = np.setdiff1d(np.flatnonzero(visible), held)
+    edges = np.unique(
+        np.sort(np.stack((q, np.roll(q, -1, axis=1)), axis=2).reshape(-1, 2), axis=1),
+        axis=0,
+    )
+    a, b = np.vstack((edges, edges[:, ::-1])).T
+    weights = 1 / np.linalg.norm(rest[a] - rest[b], axis=1)
+    adj = coo_matrix((weights, (a, b)), shape=(len(p), len(p))).tocsr()
+    degree = np.asarray(adj.sum(1))
+    tree = cKDTree(src[faces].mean(1))
+    for _ in range(8):
+        fi, bc = nearest_triangle(p[moving], src, faces, tree)
+        surface = src[faces[fi]]
+        n = np.cross(surface[:, 1] - surface[:, 0], surface[:, 2] - surface[:, 0])
+        n /= np.linalg.norm(n, axis=1).clip(1e-12)[:, None]
+        shift = ((adj @ p) / degree - p)[moving]
+        shift -= n * np.sum(n * shift, axis=1)[:, None]
+        p[moving] += 0.27 * shift
+        fi, bc = nearest_triangle(p[moving], src, faces, tree)
+        p[moving] = np.einsum("ij,ijk->ik", bc, src[faces[fi]])
     np.save(folder / "fitted.npy", p)
     np.savez(
         folder / "section-locks.npz",

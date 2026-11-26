@@ -232,11 +232,24 @@ def bake(folder):
         if orbital.any():
             origins = pos[orbital].copy()
             origins[:, 1] = front_y
-            hits, bary, _ = cast(
+            hits, bary, depth = cast(
                 source, origins, np.broadcast_to(-front, origins.shape)
             )
-            valid = hits >= 0
-            at = np.flatnonzero(orbital)[valid]
+            # The lash surface can sit several millimetres in front of the
+            # eyelid. Use a frontal source only when it meets the receiving
+            # skin and faces the same way, otherwise retain the closest skin.
+            receiver = np.flatnonzero(orbital)
+            valid = (hits >= 0) & (
+                abs(front_y + depth - pos[receiver, 1]) < 0.0035 * head_height
+            )
+            candidates = np.flatnonzero(valid)
+            source_n = unit(
+                np.einsum("ij,ijk->ik", bary[candidates], n[faces[hits[candidates]]])
+            )
+            valid[candidates] &= (source_n * dn[receiver[candidates]]).sum(
+                axis=1
+            ) > 0.55
+            at = receiver[valid]
             fi[at], w[at] = hits[valid], bary[valid]
         pi = pix
         corners = faces[fi]

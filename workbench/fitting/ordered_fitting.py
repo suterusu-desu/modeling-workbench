@@ -25,9 +25,13 @@ def _disk(tri, uv, name):
         raise ValueError(name + ' must be connected')
     boundary_vertices = set(v for e in boundary for v in e)
     # Edge manifoldness alone permits pinched vertex links.
+    incident = {v: [] for v in vertices}
+    for face in tri:
+        for v in face:
+            incident[v].append(face)
     for v in vertices:
         link = {}
-        for face in tri[np.any(tri == v, axis=1)]:
+        for face in incident[v]:
             a, b = face[face != v]
             link.setdefault(int(a), set()).add(int(b)); link.setdefault(int(b), set()).add(int(a))
         seen, queue = set(), [next(iter(link))]

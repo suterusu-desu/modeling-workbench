@@ -32,7 +32,7 @@ def registered_scan(guide):
 def wrap(data, pos, scale, scan, options, out, landmarks):
     """Keep a single neutral for both UV tiles, including their coincident vertices."""
     basis = data["basis"].astype(float)
-    faces = data["corners"][: 11144 * 4].reshape(-1, 4)
+    faces = data["corners"][: data["skin_faces"] * 4].reshape(-1, 4)
     unique, inv = np.unique(basis, axis=0, return_inverse=True)
     inv = inv.reshape(-1)
     representatives = np.full(len(unique), -1)
@@ -133,46 +133,116 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
         closest=target,
         landmarks=landmarks,
         landmark_rest=basis[data["landmarks"]],
+        corner_uv=data["uv"][data["texcoords"][: faces.size]].reshape(-1, 4, 2),
+        subdivision_level=1,
     )
-    subprocess.run(
-        [os.environ["MODELING_HOST_PYTHON"], "-m", "workbench.cage_fit", str(cage)],
-        cwd=Path(__file__).resolve().parent.parent,
-        check=True,
-        timeout=150,
-    )
-    registered = np.load(cage / "fitted.npy")
-    if options.get("collar_mesh"):
-        cloth = bpy.data.objects[options["collar_mesh"]]
-        rim = face_fit.points(cloth)
-        dx = rim[:, :2] - center
-        angle = np.arctan2(dx[:, 1], dx[:, 0])
-        radius = np.linalg.norm(dx, axis=1)
-        bands = np.linspace(-np.pi, np.pi, 73)[:-1]
-        rim_z, rim_r = [], []
-        for theta in bands:
-            selected = np.abs(np.angle(np.exp(1j * (angle - theta)))) < np.pi / 13
-            selected &= radius < width * 2
-            if not selected.any():
+    if int(options.get("texture_size", 4096)) == 4096:
+        from .skin_gate import require_geometry
+        import hashlib, shutil
+
+        previous = options.get("reviewed_cage")
+        if not previous:
+            raise ValueError("A passing diagnostic cage is required for the 4K bake")
+        previous = Path(previous)
+        prior = previous / "master-cage"
+        review = json.loads((previous / "overlay/measurement.json").read_text())
+        require_geometry(review)
+        for path, key in (
+            (Path(guide["path"]), "master_sha256"),
+            (prior / "fitted.npy", "fitted_sha256"),
+            (prior / "seed.npz", "seed_sha256"),
+            (previous / "seamless.blend", "native_fitted_scene"),
+        ):
+            with path.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() != review[key]:
+                    raise ValueError("Approved diagnostic cage evidence changed")
+        if json.loads((prior / "master.json").read_text()) != json.loads(
+            (cage / "master.json").read_text()
+        ):
+            raise ValueError("Different guide registration for the 4K bake")
+        with (
+            np.load(prior / "seed.npz") as old_seed,
+            np.load(cage / "seed.npz") as current_seed,
+        ):
+            if set(old_seed.files) != set(current_seed.files) or any(
+                not np.array_equal(old_seed[k], current_seed[k]) for k in old_seed.files
+            ):
                 raise ValueError(
-                    "Collar circumference has an unsupported angular sector"
+                    "Neutral topology, landmarks or initialization changed"
                 )
-            top = rim[selected, 2].max()
-            rim_z.append(top)
-            rim_r.append(
-                np.quantile(radius[selected & (rim[:, 2] > top - 0.005)], 0.85)
-            )
-        delta = registered[:, :2] - center
-        theta = np.arctan2(delta[:, 1], delta[:, 0])
-        top = np.interp(theta, bands, rim_z, period=2 * np.pi)
-        wall = np.interp(theta, bands, rim_r, period=2 * np.pi)
-        length = np.linalg.norm(delta, axis=1).clip(1e-9)
-        admit = np.clip((top + 0.007 - registered[:, 2]) / 0.006, 0, 1)
-        # The front of the chin may be lower than the back of a raised collar.
-        # Restrict clearance to actual neck material and cap radial corrections.
-        admit *= np.clip((-0.083 - reference[:, 2]) / 0.012, 0, 1)
-        admit *= np.clip((reference[:, 1] + 0.084) / 0.020, 0, 1)
-        inward = np.clip(length - (wall - 0.0010), 0, 0.0045)
-        registered[:, :2] -= delta * (admit * inward / length)[:, None]
+        for name in (
+            "fitted.npy",
+            "constraints.json",
+            "contact.json",
+            "section-locks.npz",
+        ):
+            shutil.copyfile(prior / name, cage / name)
+        registered = np.load(cage / "fitted.npy")
+    else:
+        subprocess.run(
+            [os.environ["MODELING_HOST_PYTHON"], "-m", "workbench.cage_fit", str(cage)],
+            cwd=Path(__file__).resolve().parent.parent,
+            check=True,
+            timeout=500,
+        )
+        registered = np.load(cage / "fitted.npy")
+        if options.get("collar_mesh"):
+            cloth = bpy.data.objects[options["collar_mesh"]]
+            rim = face_fit.points(cloth)
+            dx = rim[:, :2] - center
+            angle = np.arctan2(dx[:, 1], dx[:, 0])
+            radius = np.linalg.norm(dx, axis=1)
+            bands = np.linspace(-np.pi, np.pi, 73)[:-1]
+            rim_z, rim_r = [], []
+            for theta in bands:
+                selected = np.abs(np.angle(np.exp(1j * (angle - theta)))) < np.pi / 13
+                selected &= radius < width * 2
+                if not selected.any():
+                    raise ValueError(
+                        "Collar circumference has an unsupported angular sector"
+                    )
+                top = rim[selected, 2].max()
+                rim_z.append(top)
+                rim_r.append(
+                    np.quantile(radius[selected & (rim[:, 2] > top - 0.005)], 0.85)
+                )
+            delta = registered[:, :2] - center
+            theta = np.arctan2(delta[:, 1], delta[:, 0])
+            top = np.interp(theta, bands, rim_z, period=2 * np.pi)
+            wall = np.interp(theta, bands, rim_r, period=2 * np.pi)
+            length = np.linalg.norm(delta, axis=1).clip(1e-9)
+            admit = np.clip((top + 0.007 - registered[:, 2]) / 0.006, 0, 1)
+            # The front of the chin may be lower than the back of a raised collar.
+            # Restrict clearance to actual neck material and cap radial corrections.
+            admit *= np.clip((-0.083 - reference[:, 2]) / 0.012, 0, 1)
+            admit *= np.clip((reference[:, 1] + 0.084) / 0.020, 0, 1)
+            inward = np.clip(length - (wall - 0.0010), 0, 0.0045)
+            registered[:, :2] -= delta * (admit * inward / length)[:, None]
+            np.save(cage / "fitted.npy", registered)
+        from .contact_fit import fit_without_crossings, advance, contacts
+
+        # The open reference is used only to establish a disjoint embedding: the
+        # final position is driven by each character's traced neutral lip contours.
+        dense_begin = len(data["basis"]) - len(data["open_reference"])
+        open_reference = data["open_reference"][representatives[used] - dense_begin]
+        feasible, log = fit_without_crossings(open_reference, registered, indices)
+        np.save(cage / "contact-start.npy", feasible)
+        subprocess.run(
+            [
+                os.environ["MODELING_HOST_PYTHON"],
+                "-m",
+                "workbench.exterior_fit",
+                str(cage),
+            ],
+            cwd=Path(__file__).resolve().parent.parent,
+            check=True,
+            timeout=420,
+        )
+        registered = advance(feasible, np.load(cage / "exterior-target.npy"), indices)
+        log["final_intersecting_vertices"] = len(contacts(registered, indices))
+        if log["final_intersecting_vertices"]:
+            raise ValueError("Cage contains crossing skin sheets")
+        (cage / "contact.json").write_text(json.dumps(log, indent=2))
         np.save(cage / "fitted.npy", registered)
     pos = pos.copy()
     # Identical positions on both ICT UV tiles receive exactly the same adjustment.
@@ -185,7 +255,11 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
     mouth = np.unique(
         np.concatenate(
             [
-                data["corners"][offsets[a] : offsets[b]]
+                data["corners"][
+                    offsets[a + data["skin_faces"] - 11144] : offsets[
+                        b + data["skin_faces"] - 11144
+                    ]
+                ]
                 for a, b in ((11144, 13226), (14034, 21496))
             ]
         )
@@ -224,7 +298,7 @@ def bake(skin, data, ids, pos, options, out):
         raise ValueError("Unsupported bake resolution")
     mesh = skin.data
     uv = mesh.uv_layers.active
-    coords = data["uv"][data["texcoords"][: 11144 * 4]].copy()
+    coords = data["uv"][data["texcoords"][: data["skin_faces"] * 4]].copy()
     second = coords[:, 0] >= 1
     coords[:, 0] = np.where(
         second, 0.73 + (coords[:, 0] - 1) * 0.27, coords[:, 0] * 0.73
@@ -325,7 +399,12 @@ def wet_margins(skin, eyes):
     principled.inputs["Coat Weight"].default_value = 0.75
     principled.inputs["Coat Roughness"].default_value = 0.09
     skin.data.materials.append(wet)
+    from .face_native import material
+
+    lash = material("Upper lash root", (0.031, 0.019, 0.014), 0.52)
+    skin.data.materials.append(lash)
     edges = set()
+    upper_edges = set()
     for center, _, _ in eyes.values():
         loop = min(loops, key=lambda v: np.linalg.norm(xyz[v].mean(0) - center))
         loop = np.roll(loop, -np.argmin(xyz[loop, 0]))
@@ -335,14 +414,21 @@ def wet_margins(skin, eyes):
             key=lambda v: xyz[v, 2].mean(),
         )
         edges.update(tuple(sorted(pair)) for pair in zip(lower[:-1], lower[1:]))
+        upper_edges.update(
+            tuple(sorted(pair))
+            for pair in zip(loop, np.roll(loop, -1))
+            if tuple(sorted(pair)) not in edges
+        )
     for polygon in polygons:
         if any(edge in edges for edge in polygon.edge_keys):
+            polygon.material_index = len(skin.data.materials) - 2
+        elif any(edge in upper_edges for edge in polygon.edge_keys):
             polygon.material_index = len(skin.data.materials) - 1
 
 
 def polish_maps(skin, data, maps, size, beard):
     """Damp scan relief in the brow/beard and adjust lip roughness in the baked atlas."""
-    corners = data["corners"][: 11144 * 4].reshape(-1, 4)
+    corners = data["corners"][: data["skin_faces"] * 4].reshape(-1, 4)
     p = data["basis"].astype(float)
     x, y, z = p.T
     lm = p[data["landmarks"]]
@@ -409,7 +495,7 @@ def polish_maps(skin, data, maps, size, beard):
         im.pack()
 
 
-def iris_material(mesh, vertices, radius, material, iris_tone):
+def iris_material(mesh, vertices, radius, material, iris_tone, center, upper_lid=None):
     """Pack a polar iris texture so the sclera and iris retain their own surfaces."""
     side = 384
     y, x = np.mgrid[:side, :side]
@@ -422,10 +508,23 @@ def iris_material(mesh, vertices, radius, material, iris_tone):
     )
     spokes = 0.5 + 0.5 * np.sin(213 * a + np.sin(15 * a) + np.cos(9 * r))
     ring = np.clip((1 - r) / 0.16, 0, 1) * np.clip((r - 0.27) / 0.14, 0, 1)
-    value = (0.54 + 0.26 * fibers + 0.2 * spokes) * (0.48 + 0.52 * ring)
+    limbus = 0.17 + 0.83 * np.clip((1 - r) / 0.095, 0, 1)
+    value = (0.38 + 0.38 * fibers + 0.24 * spokes) * (0.66 + 0.34 * ring) * limbus
+
+    def lid_transmission(extent):
+        if upper_lid is None:
+            return 1.0
+        line = np.asarray(upper_lid)
+        height = np.interp(center[0] + x * extent, line[:, 0], line[:, 1])
+        clearance = (height - center[2] - y * extent) / radius
+        t = np.clip((clearance + 0.08) / 0.38, 0, 1)
+        return 0.28 + 0.72 * t * t * (3 - 2 * t)
+
+    value *= lid_transmission(radius * 11.5 / 24)
+    value *= 0.77 + 0.23 * np.sin(18 * a + 0.8 * np.sin(4 * a) + 3 * r) ** 2
     color = np.ones((side, side, 4), dtype="f4")
     pigment = np.array(
-        [0.16, 0.093, 0.038] if iris_tone == "hazel" else [0.052, 0.023, 0.011]
+        [0.089, 0.075, 0.026] if iris_tone == "hazel" else [0.037, 0.014, 0.006]
     )
     color[:, :, :3] = 1.055 * (value[:, :, None] * pigment) ** (1 / 2.4) - 0.055
     im = bpy.data.images.new("Brown iris fibers", side, side, alpha=False)
@@ -445,8 +544,41 @@ def iris_material(mesh, vertices, radius, material, iris_tone):
         "vector", atlas[[l.vertex_index for l in mesh.loops]].astype("f4").ravel()
     )
 
+    uv_node = tree.nodes.new("ShaderNodeUVMap")
+    uv_node.uv_map = uv.name
+    tree.links.new(uv_node.outputs["UV"], tex.inputs["Vector"])
+    for mat in mesh.materials:
+        shader = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        shader.inputs["Specular IOR Level"].default_value = 0.10
+    if upper_lid is not None:
+        sclera = mesh.materials[0]
+        nodes = sclera.node_tree
+        globe_uv = mesh.uv_layers.new(name="Scleral surface")
+        atlas = 0.5 + 0.5 * xyz[:, [0, 2]] / radius
+        globe_uv.uv.foreach_set(
+            "vector", atlas[[l.vertex_index for l in mesh.loops]].astype("f4").ravel()
+        )
+        shadow = lid_transmission(radius)
+        shade = np.array([0.60, 0.54, 0.48]) * shadow[:, :, None]
+        color[:, :, :3] = 1.055 * shade ** (1 / 2.4) - 0.055
+        shell = bpy.data.images.new(
+            "Sclera and superior lid occlusion", side, side, alpha=False
+        )
+        shell.pixels.foreach_set(color.ravel())
+        shell.pack()
+        tex = nodes.nodes.new("ShaderNodeTexImage")
+        tex.image = shell
+        tex.extension = "EXTEND"
+        coord = nodes.nodes.new("ShaderNodeUVMap")
+        coord.uv_map = globe_uv.name
+        nodes.links.new(coord.outputs["UV"], tex.inputs["Vector"])
+        nodes.links.new(
+            tex.outputs["Color"],
+            nodes.nodes.get("Principled BSDF").inputs["Base Color"],
+        )
 
-def fit_hair(obj, scan, pos, landmarks, scale):
+
+def fit_hair(obj, scan, pos, landmarks, scale, taper=False):
     """Seat the lower temporal locks on skin while retaining the crown silhouette."""
     xyz = face_fit.points(obj)
     eye = pos[landmarks[36:48]].mean(axis=0)
@@ -477,6 +609,16 @@ def fit_hair(obj, scan, pos, landmarks, scale):
     um = np.zeros(len(unique))
     np.maximum.at(um, inv, influence)
     smoothed = unique.copy()
+    tip = np.zeros(len(unique))
+    if taper:
+        for sign in (-1, 1):
+            local = (sign * (unique[:, 0] - eye[0]) > 0) & (um > 0.32)
+            if not local.any():
+                continue
+            lo, hi = np.quantile(unique[local, 2], [0.02, 0.48])
+            tip[local] = ramp((hi - unique[local, 2]) / (hi - lo)) * um[local]
+            median_y = np.median(unique[local & (unique[:, 2] < hi), 1])
+            smoothed[local, 1] += 0.45 * tip[local] * (median_y - unique[local, 1])
     for _ in range(3):
         near = np.column_stack(
             [
@@ -497,8 +639,8 @@ def fit_hair(obj, scan, pos, landmarks, scale):
         outward = np.array((nr @ normal).normalized())
         distance = np.linalg.norm(native - smoothed[i])
         if distance < 0.095 * height:
-            smoothed[i] += (
-                um[i] * 0.70 * (native + outward * 0.0035 * height - smoothed[i])
+            smoothed[i] += (um[i] * 0.70 + 0.27 * tip[i]) * (
+                native + outward * (0.0035 - 0.003 * tip[i]) * height - smoothed[i]
             )
     local = np.asarray(obj.matrix_world.inverted())
     coords = smoothed[inv] @ local[:3, :3].T + local[:3, 3]
@@ -578,7 +720,7 @@ def hair_material(obj):
             im.colorspace_settings.name = "Non-Color"
             rgba = np.empty((im.size[1], im.size[0], 4), "f4")
             im.pixels.foreach_get(rgba.ravel())
-            rgba[:, :, 1] = 0.52 + 0.08 * rgba[:, :, 1]
+            rgba[:, :, 1] = 0.57 + 0.08 * rgba[:, :, 1]
             rgba[:, :, 2] = 0
             im.pixels.foreach_set(rgba.ravel())
             im.update()
@@ -587,7 +729,7 @@ def hair_material(obj):
         else:
             for edge in list(rough.links):
                 tree.links.remove(edge)
-            rough.default_value = 0.53
+            rough.default_value = 0.60
         # The segmented photo material contains baked silver streaks in its
         # diffuse map. Compress those highlights on the hair-only material.
         base = bs.inputs["Base Color"]
@@ -607,8 +749,8 @@ def hair_material(obj):
         for edge in list(metallic.links):
             tree.links.remove(edge)
         metallic.default_value = 0.0
-        bs.inputs["IOR"].default_value = 1.45
-        bs.inputs["Specular IOR Level"].default_value = 0.10
+        bs.inputs["IOR"].default_value = 1.42
+        bs.inputs["Specular IOR Level"].default_value = 0.08
         bs.inputs["Sheen Tint"].default_value = (0.035, 0.030, 0.028, 1)
         bs.inputs["Sheen Weight"].default_value = 0.055
         bs.inputs["Sheen Roughness"].default_value = 0.60

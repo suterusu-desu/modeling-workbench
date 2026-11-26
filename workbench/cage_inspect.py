@@ -1,5 +1,7 @@
 """Native Blender nearest-surface measurements and registered portrait pair."""
 
+import json
+
 import bpy
 import numpy as np
 from mathutils import Vector
@@ -9,43 +11,23 @@ from pathlib import Path
 from . import face_fit, inspect, seamless_head
 
 
-def regions(p):
-    x, y, z = p.T
-    side = np.abs(x)
-    masks = {
-        "lid region": (side > 0.013)
-        & (side < 0.055)
-        & (z > 0.020)
-        & (z < 0.047)
-        & (y < -0.060),
-        "brows": (side > 0.012)
-        & (side < 0.060)
-        & (z >= 0.047)
-        & (z < 0.069)
-        & (y < -0.051),
-        "bridge and alae": (side < 0.026) & (z > -0.024) & (z < 0.041) & (y < -0.086),
-        "lips": (side < 0.037) & (z > -0.058) & (z < -0.019) & (y < -0.088),
-        "cheeks": (side > 0.031)
-        & (side < 0.070)
-        & (z > -0.039)
-        & (z < 0.017)
-        & (y < -0.041),
-        "jaw": (z > -0.090) & (z <= -0.049) & (y < 0.001),
-        "ears": (side > 0.068) & (y > -0.040) & (z > -0.041) & (z < 0.050),
-    }
-    masks["head above collar"] = z > -0.085
-    return masks
+from .skin_gate import regions, passed, LIMITS
 
 
-def stats(distances, mask, mm):
+def stats(distances, mask, mm, points=None):
     d = distances[mask] * mm
     if not len(d):
         raise ValueError("Empty anatomical evidence region")
     return dict(
+        **(
+            {"worst_world": points[np.flatnonzero(mask)[np.argmax(d)]].tolist()}
+            if points is not None
+            else {}
+        ),
         samples=len(d),
         p95_mm=float(np.percentile(d, 95)),
         max_mm=float(d.max()),
-        over_half_mm=int(np.count_nonzero(d >= 0.5)),
+        over_maximum=int(np.count_nonzero(d > LIMITS["max_mm"])),
     )
 
 
@@ -74,68 +56,72 @@ def measure(out, job):
         diameters.append(float(2 * np.median(np.linalg.norm(p - center, axis=1))))
     mm = 24 / np.mean(diameters)
     scan = seamless_head.registered_scan(job["guide"])
-    master = BVHTree.FromObject(scan, bpy.context.evaluated_depsgraph_get())
-    local, world = scan.matrix_world.inverted(), scan.matrix_world
-    # Use Blender's native tessellation: a nonplanar quad's two diagonals
-    # can give different surface distances around the ears and eyelids.
+    with np.load(out / "outer-support.npz") as support:
+        src = support["raw"]
+        raw_faces = support["raw_faces"]
+        raw_valid = support["raw_valid"]
+        outer = support["outer"]
+    master = BVHTree.FromPolygons(src.tolist(), raw_faces.tolist(), all_triangles=True)
     with np.load(folder.parent / "skin-maps/receiver.npz") as receiver:
-        tris = quads.ravel()[receiver["tri"]]
+        tris = quads.ravel()[receiver["tri"]][outer]
     tree = BVHTree.FromPolygons(fitted.tolist(), tris.tolist(), all_triangles=True)
-    samples = np.vstack((fitted, fitted[tris].mean(1)))
-    ref = np.vstack((rest, rest[tris].mean(1)))
-    distances = np.array(
-        [
-            (world @ master.find_nearest(local @ Vector(p))[0] - Vector(p)).length
-            for p in samples
-        ]
-    )
-    forward = {name: stats(distances, m, mm) for name, m in regions(ref).items()}
-    # All original vertices contribute, including source lash/beard relief.
-    # Report the collar separately from source points assigned to craniofacial
-    # triangles. An open ICT mouth/eye has no skin inside its aperture.
-    src = face_fit.points(scan)
-    hit = np.array([tree.find_nearest(Vector(p))[2:] for p in src])
+    vertices = np.unique(tris)
+    samples = np.vstack((fitted[vertices], fitted[tris].mean(1)))
+    ref = np.vstack((rest[vertices], rest[tris].mean(1)))
+    distances = np.array([master.find_nearest(Vector(p))[3] for p in samples])
+    lm = arrays["landmark_rest"]
+    forward = {
+        name: stats(distances, m, mm, samples) for name, m in regions(ref, lm).items()
+    }
+    raw_outer = src[raw_valid]
+    hit = np.array([tree.find_nearest(Vector(p))[2:] for p in raw_outer])
     owner = hit[:, 0].astype(int)
     canon = rest[tris].mean(1)[owner]
-    reverse = {name: stats(hit[:, 1], m, mm) for name, m in regions(canon).items()}
-    # The raw Tripo eye surface fills the photographed opening. Measure it
-    # separately against the real globe/cornea without discarding its samples
-    # from the conservative skin-only nearest-surface diagnostics above.
-    ocular = {}
-    import json
-
-    curves = json.loads((folder / "master.json").read_text()).get("apertures", {})
-    for side, pair in curves.items():
-        upper, lower = map(np.asarray, pair)
-        x, y, z = src.T
-        lo, hi = upper[0, 0], upper[-1, 0]
-        eye = bpy.data.objects["Globe." + side]
-        pole = eye.matrix_world.translation
-        visible = (
-            (x > lo)
-            & (x < hi)
-            & (y < pole.y)
-            & (z <= np.interp(x, upper[:, 0], upper[:, 1]))
-            & (z >= np.interp(x, lower[:, 0], lower[:, 1]))
+    reverse = {
+        name: stats(hit[:, 1], m, mm, raw_outer)
+        for name, m in regions(canon, lm).items()
+    }
+    overlaps = tree.overlap(tree)
+    region_masks = regions(rest[tris].mean(1), lm)
+    counts = {name: 0 for name in region_masks}
+    intersecting = set()
+    for i, j in overlaps:
+        if i >= j or np.isin(tris[i], tris[j]).any():
+            continue
+        intersecting.update((i, j))
+    for name, m in region_masks.items():
+        counts[name] = (
+            int(np.count_nonzero(m[list(intersecting)])) if intersecting else 0
         )
-        if not visible.any():
-            raise ValueError("Measured pupil aperture has no source surface")
+    # Compare front-visible original eye geometry to the actual optical surfaces
+    # separately. Recess walls and overlying lashes are present in the raw GLB.
+    ocular = {}
+    curves = json.loads((folder / "master.json").read_text())["apertures"]
+    local = scan.matrix_world.inverted()
+    world = scan.matrix_world
+    raw_tree = BVHTree.FromObject(scan, bpy.context.evaluated_depsgraph_get())
+    for side, (upper, lower) in curves.items():
+        upper, lower = map(np.asarray, (upper, lower))
+        points = []
+        for x in np.linspace(upper[0, 0], upper[-1, 0], 63)[1:-1]:
+            lo, hi = [np.interp(x, line[:, 0], line[:, 1]) for line in (lower, upper)]
+            for z in np.linspace(lo, hi, 17)[1:-1]:
+                location = raw_tree.ray_cast(
+                    local @ Vector((x, -1, z)), local.to_3x3() @ Vector((0, 1, 0))
+                )[0]
+                if location is not None:
+                    points.append(world @ location)
         distances = []
         for prefix in ("Globe.", "Cornea."):
             optic = bpy.data.objects[prefix + side]
-            xyz = face_fit.points(optic)
-            eye_tree = BVHTree.FromPolygons(
-                xyz.tolist(), [list(f.vertices) for f in optic.data.polygons]
+            ot = BVHTree.FromPolygons(
+                face_fit.points(optic).tolist(),
+                [list(f.vertices) for f in optic.data.polygons],
             )
-            distances.append(
-                np.array([eye_tree.find_nearest(Vector(v))[3] for v in src[visible]])
-            )
+            distances.append([ot.find_nearest(v)[3] for v in points])
         d = np.minimum(*distances)
         ocular[side] = stats(d, np.ones(len(d), dtype=bool), mm)
-    limit = 0.5
-    exceed = (
-        max(t["max_mm"] for view in (forward, reverse) for t in view.values()) >= limit
-    )
+    exceed = not passed((forward, reverse)) or bool(intersecting)
     # Native blend retains visibility properties that glTF does not encode.
     for obj in bpy.context.scene.objects:
         if obj.type == "MESH":
@@ -166,7 +152,16 @@ def measure(out, job):
     inspect.render(d, bounds, view=view, turntable=False)
     return dict(
         status="hold: distance exceeds limit" if exceed else "awaiting visual review",
-        threshold_mm=limit,
+        threshold_mm=LIMITS,
+        intersecting_exterior_triangles=len(intersecting),
+        self_intersection_by_region=counts,
+        mask_version="visible-outer-skin-v1",
+        skin_quads=len(quads),
+        texture_size=[
+            list(bpy.data.images[n.image.name].size)
+            for n in skin.data.materials[0].node_tree.nodes
+            if n.type == "TEX_IMAGE"
+        ],
         scale_basis="24 mm globe diameter, mean measured native globes",
         units_to_mm=float(mm),
         globe_diameters=diameters,

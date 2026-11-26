@@ -244,29 +244,11 @@ def fit_actor_guide(subject, companion, feature_ids, feature_targets, family, **
             or digest(folder / "master-cage/seed.npz") != measurement["seed_sha256"]
         ):
             raise ValueError("Neutral changed after cage measurement")
-        regions = {
-            "lid region",
-            "brows",
-            "bridge and alae",
-            "lips",
-            "cheeks",
-            "jaw",
-            "ears",
-            "head above collar",
-        }
-        if (
-            measurement.get("status") != "awaiting visual review"
-            or any(
-                not regions.issubset(measurement[key])
-                for key in ("fitted_to_master", "master_to_fitted")
-            )
-            or any(
-                not (0 <= region["max_mm"] < 0.5)
-                for key in ("fitted_to_master", "master_to_fitted")
-                for region in measurement[key].values()
-            )
-        ):
-            raise ValueError("Neutral exceeds the cage distance limit")
+        from .skin_gate import require_geometry
+
+        require_geometry(measurement)
+        if measurement.get("texture_size") != [[4096, 4096]] * 3:
+            raise ValueError("The pilot requires the registered 4K neutral skin")
         expected = (
             "front.png",
             "three-quarter.png",

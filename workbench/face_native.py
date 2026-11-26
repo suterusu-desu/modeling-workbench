@@ -209,7 +209,16 @@ def weights(obj, ids, pos, data, scale, eyes, head, interior=False):
     }
 
 
-def eye_layers(side, center, radius, rig, head, optical_axis=None, iris_tone="brown"):
+def eye_layers(
+    side,
+    center,
+    radius,
+    rig,
+    head,
+    optical_axis=None,
+    iris_tone="brown",
+    upper_lid=None,
+):
     """Concentric, forward-facing latitudes define iris, pupil and wet corneal cap."""
     eye = "eye_" + side
     result = []
@@ -217,7 +226,13 @@ def eye_layers(side, center, radius, rig, head, optical_axis=None, iris_tone="br
         vs, faces, mat_ids = [], [], []
         rings, steps = (8 if cap else 32), 48
         max_angle = math.asin(11.5 / 24) + 0.13 if cap else math.pi
-        vs.append((0, -radius * (1.026 if cap else 1), 0))
+        vs.append(
+            (
+                0,
+                -radius * (1.026 if cap else (0.865 if upper_lid is not None else 1.0)),
+                0,
+            )
+        )
         iris_angle = math.asin(11.5 / 24)
         pupil_angle = math.asin(3.7 / 24)
         angles = [max_angle * j / rings for j in range(1, rings + 1)]
@@ -231,10 +246,18 @@ def eye_layers(side, center, radius, rig, head, optical_axis=None, iris_tone="br
                 b = math.tau * i / steps
                 t = a / max_angle
                 bulge = 1.026 - 0.035 * t * t * (3 - 2 * t) if cap else 1.0
+                depth = math.cos(a) * bulge
+                if not cap and upper_lid is not None and a <= iris_angle:
+                    # A shallow iris dish behind the anterior corneal dome.
+                    depth = (
+                        0.865
+                        + (math.cos(iris_angle) - 0.865)
+                        * (math.sin(a) / math.sin(iris_angle)) ** 2
+                    )
                 vs.append(
                     (
                         radius * math.sin(a) * math.cos(b),
-                        -radius * math.cos(a) * bulge,
+                        -radius * depth,
                         radius * math.sin(a) * math.sin(b),
                     )
                 )
@@ -297,7 +320,7 @@ def eye_layers(side, center, radius, rig, head, optical_axis=None, iris_tone="br
             [material("Wet cornea", (0.99, 0.99, 0.99), 0.085, 1)]
             if cap
             else [
-                material("Sclera", (0.73, 0.69, 0.64), 0.37),
+                material("Sclera", (0.59, 0.54, 0.49), 0.36),
                 material("Iris", (0.082, 0.043, 0.023)),
                 material("Pupil", (0.0008, 0.0006, 0.0005), 0.40),
             ]
@@ -306,7 +329,15 @@ def eye_layers(side, center, radius, rig, head, optical_axis=None, iris_tone="br
         if not cap and optical_axis is not None:
             from .seamless_head import iris_material
 
-            iris_material(mesh, atlas_vertices, radius, mesh.materials[1], iris_tone)
+            iris_material(
+                mesh,
+                atlas_vertices,
+                radius,
+                mesh.materials[1],
+                iris_tone,
+                center,
+                upper_lid,
+            )
         for poly, idx in zip(mesh.polygons, mat_ids, strict=True):
             poly.material_index = idx
             poly.use_smooth = True
@@ -381,6 +412,21 @@ def author(out, options):
     if whole:
         from . import seamless_head
 
+        from .head_subdivision import subdivide_skin
+
+        data, pos, jac = subdivide_skin(data, pos, jac, SHAPES)
+        measured = np.asarray(report["landmarks"])
+        if not options.get("apertures"):
+            options = {
+                **options,
+                "apertures": {
+                    side: [
+                        measured[start + np.asarray(indices)][:, [0, 2]].tolist()
+                        for indices in ([0, 1, 2, 3], [0, 5, 4, 3])
+                    ]
+                    for side, start in (("R", 36), ("L", 42))
+                },
+            }
         scan = seamless_head.registered_scan(options["source_skin"])
         pos = seamless_head.wrap(
             data, pos, scale, scan, options, out, np.asarray(report["landmarks"])
@@ -395,13 +441,43 @@ def author(out, options):
             center = measured[i : i + 6].mean(0)
             if side in options.get("pupil_xz", {}):
                 center[[0, 2]] = options["pupil_xz"][side]
-            hit = surface.ray_cast(
-                local @ Vector((center[0], center[1] - 0.2, center[2])),
-                local.to_3x3() @ Vector((0, 1, 0)),
-            )[0]
-            if hit is None:
-                raise ValueError("Pupil location misses master eye surface")
-            optics[side] = {"pole": list(scan.matrix_world @ hit), "radius": radius}
+            upper, lower = map(np.asarray, options["apertures"][side])
+            iris_radius = radius * 11.5 / 24
+            top = np.interp(center[0], upper[:, 0], upper[:, 1])
+            if options.get("upper_iris_coverage") is not None:
+                center[2] = top - iris_radius * (1 - 2 * options["upper_iris_coverage"])
+            candidates = []
+            for x in np.linspace(
+                center[0] - 0.85 * iris_radius, center[0] + 0.85 * iris_radius, 17
+            ):
+                low, high = [np.interp(x, c[:, 0], c[:, 1]) for c in (lower, upper)]
+                for frac in np.linspace(0.2, 0.8, 7):
+                    z = low + frac * (high - low)
+                    radicand = radius**2 - (x - center[0]) ** 2 - (z - center[2]) ** 2
+                    if radicand <= 0:
+                        continue
+                    hit = surface.ray_cast(
+                        local @ Vector((x, center[1] - 0.2, z)),
+                        local.to_3x3() @ Vector((0, 1, 0)),
+                    )[0]
+                    if hit is not None:
+                        candidates.append(
+                            (scan.matrix_world @ hit).y + np.sqrt(radicand)
+                        )
+            if len(candidates) < 30:
+                raise ValueError(
+                    "Too little visible surface to register the optical shell"
+                )
+            center[1] = np.median(candidates)
+            optics[side] = {
+                "pole": (center - [0, 1.026 * radius, 0]).tolist(),
+                "radius": radius,
+                "upper_iris_coverage": float(
+                    (center[2] + iris_radius - top) / (2 * iris_radius)
+                ),
+                "depth_samples": len(candidates),
+            }
+        report["optical_registration"] = optics
         options = {**options, "measured_optics": optics}
     lm = data["landmarks"]
     rig, head, eyes = bone_rig(source, pos, lm, scale, options)
@@ -410,17 +486,21 @@ def author(out, options):
         data,
         pos,
         jac,
-        [(0, 11144 if whole else 9230, 0)],
+        [(0, data["skin_faces"] if whole else 9230, 0)],
         [
             material("Facial skin", (0.48, 0.31, 0.24)),
         ],
     )
+    offset = data.get("skin_faces", 11144) - 11144
     inside, oral_ids = make_part(
         "Mouth cavity and dentition",
         data,
         pos,
         jac,
-        [(11144, 13226, 0), (14034, 17006, 1), (17006, 21496, 2)],
+        [
+            (a + offset, b + offset, slot)
+            for a, b, slot in ((11144, 13226, 0), (14034, 17006, 1), (17006, 21496, 2))
+        ],
         [
             material("Oral cavity", (0.085, 0.012, 0.014)),
             material("Gums and tongue", (0.42, 0.084, 0.084)),
@@ -447,6 +527,7 @@ def author(out, options):
             head,
             [0, -1, 0] if whole else axis,
             options.get("iris_tone", "brown"),
+            options.get("apertures", {}).get(side, [None])[0] if whole else None,
         )
     # Bake against the intact imported skin before removing its original head.
     if whole:
@@ -458,7 +539,7 @@ def author(out, options):
         for part in objects:
             if part != source and "hair" in part.name.lower():
                 report["temporal_hair_vertices"] = seamless_head.fit_hair(
-                    part, scan, pos, lm, scale
+                    part, scan, pos, lm, scale, options.get("taper_sideburns", False)
                 )
                 seamless_head.hair_material(part)
         if options.get("collar_mesh"):
