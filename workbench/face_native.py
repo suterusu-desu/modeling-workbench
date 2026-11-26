@@ -24,7 +24,7 @@ def material(name, color, rough=0.5, transmission=0):
         bs.inputs["Subsurface Weight"].default_value = 0.065
         bs.inputs["Subsurface Scale"].default_value = 0.00085
     if transmission:
-        bs.inputs["Alpha"].default_value = 0.12
+        bs.inputs["Alpha"].default_value = 1.0
         mat.surface_render_method = "DITHERED"
     return mat
 
@@ -123,7 +123,11 @@ def bone_rig(body, pos, landmarks, scale, options):
                 middle = (upper.mean(axis=0) + lower.mean(axis=0)) * 0.5
                 eye_width = np.linalg.norm(lid[0] - lid[3])
                 center = middle.copy()
-                center[1] += 0.39 * eye_width
+                center[1] += 0.50 * eye_width
+            optics = options.get("measured_optics", {}).get(side)
+            if optics:
+                radius = float(optics["radius"])
+                center = np.array(optics["pole"]) + [0, radius * 1.026, 0]
             add("eye_" + side, center, head)
             anchors = {}
             for band, pair in (("upper", upper), ("lower", lower)):
@@ -138,7 +142,13 @@ def bone_rig(body, pos, landmarks, scale, options):
                     add(name, p, head)
                     anchors[name] = p
             # Size the optical shell from the neutral aperture, leaving room for lids.
-            radius = min(np.linalg.norm(p - center) for p in lid) * 0.94
+            radius = (
+                0.56 * eye_width
+                if options.get("front_landmarks")
+                else min(np.linalg.norm(p - center) for p in lid) * 0.94
+            )
+            if optics:
+                radius = float(optics["radius"])
             eyes[side] = (center, radius, anchors)
     finally:
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -199,22 +209,28 @@ def weights(obj, ids, pos, data, scale, eyes, head, interior=False):
     }
 
 
-def eye_layers(side, center, radius, rig, head, optical_axis=None):
+def eye_layers(side, center, radius, rig, head, optical_axis=None, iris_tone="brown"):
     """Concentric, forward-facing latitudes define iris, pupil and wet corneal cap."""
     eye = "eye_" + side
     result = []
     for cap in (False, True):
         vs, faces, mat_ids = [], [], []
         rings, steps = (8 if cap else 32), 48
-        max_angle = 0.84 if cap else math.pi
+        max_angle = math.asin(11.5 / 24) + 0.13 if cap else math.pi
         vs.append((0, -radius * (1.026 if cap else 1), 0))
-        for j in range(1, rings + 1):
-            a = max_angle * j / rings
+        iris_angle = math.asin(11.5 / 24)
+        pupil_angle = math.asin(3.7 / 24)
+        angles = [max_angle * j / rings for j in range(1, rings + 1)]
+        if not cap:
+            angles = sorted(set(angles + [iris_angle, pupil_angle]))
+            rings = len(angles)
+        for j, a in enumerate(angles, 1):
             if not cap and j == rings:
                 break
             for i in range(steps):
                 b = math.tau * i / steps
-                bulge = 1 + 0.026 * max(0, 1 - (a / max_angle) ** 2) if cap else 1.0
+                t = a / max_angle
+                bulge = 1.026 - 0.035 * t * t * (3 - 2 * t) if cap else 1.0
                 vs.append(
                     (
                         radius * math.sin(a) * math.cos(b),
@@ -226,7 +242,9 @@ def eye_layers(side, center, radius, rig, head, optical_axis=None):
                 k = 1 + (j - 1) * steps + i
                 l = 1 + (j - 1) * steps + (i + 1) % steps
                 faces.append((0, k, l) if j == 1 else (k - steps, k, l, l - steps))
-                mat_ids.append(0 if cap or a > 0.56 else 1 if a > 0.19 else 2)
+                mat_ids.append(
+                    0 if cap or a > iris_angle else 1 if a > pupil_angle else 2
+                )
         if not cap:
             vs.append((0, radius, 0))
             for i in range(steps):
@@ -238,6 +256,26 @@ def eye_layers(side, center, radius, rig, head, optical_axis=None):
                     )
                 )
                 mat_ids.append(0)
+        if cap:
+            # Return the ray through the posterior corneal interface. An open
+            # refractive dome bends the full view as if the entire orbit were glass.
+            count = len(vs)
+            front = vs
+            vs = front + [tuple(0.994 * x for x in v) for v in front]
+            back = [tuple(i + count for i in reversed(f)) for f in faces]
+            rim = range(count - steps, count)
+            edge = [
+                (
+                    i,
+                    count - steps + (i + 1 - (count - steps)) % steps,
+                    count + count - steps + (i + 1 - (count - steps)) % steps,
+                    count + i,
+                )
+                for i in rim
+            ]
+            faces += back + edge
+            mat_ids = [0] * len(faces)
+        atlas_vertices = vs
         if optical_axis is not None:
             rotation = Vector((0, -1, 0)).rotation_difference(
                 Vector(optical_axis).normalized()
@@ -250,16 +288,25 @@ def eye_layers(side, center, radius, rig, head, optical_axis=None):
         obj = bpy.data.objects.new(name, mesh)
         bpy.context.collection.objects.link(obj)
         obj.location = center
+        if cap:
+            obj.visible_shadow = False
+            obj["cast_shadow"] = False
+        else:
+            obj["iris_diameter_to_globe"] = 11.5 / 24
         for mat in (
-            [material("Wet cornea", (0.99, 0.99, 0.99), 0.035, 1)]
+            [material("Wet cornea", (0.99, 0.99, 0.99), 0.085, 1)]
             if cap
             else [
-                material("Sclera", (0.80, 0.77, 0.73)),
+                material("Sclera", (0.73, 0.69, 0.64), 0.37),
                 material("Iris", (0.082, 0.043, 0.023)),
-                material("Pupil", (0.003, 0.002, 0.002)),
+                material("Pupil", (0.0008, 0.0006, 0.0005), 0.40),
             ]
         ):
             mesh.materials.append(mat)
+        if not cap and optical_axis is not None:
+            from .seamless_head import iris_material
+
+            iris_material(mesh, atlas_vertices, radius, mesh.materials[1], iris_tone)
         for poly, idx in zip(mesh.polygons, mat_ids, strict=True):
             poly.material_index = idx
             poly.use_smooth = True
@@ -315,11 +362,47 @@ def author(out, options):
     ]
     source = fit.skin_source(objects, options)
     parts = fit.prepare_parts(source, objects, options)
+    if groom := options.get("source_groom"):
+        from .seamless_head import registered_scan
+
+        preview = bpy.data.objects[groom["replace"]]
+        if preview == source or preview.name not in options.get("hair_objects", []):
+            raise ValueError("Choose the registered runtime groom to replace")
+        high = registered_scan(groom)
+        retained_name = preview.name
+        bpy.data.objects.remove(preview, do_unlink=True)
+        high.name = retained_name
     objects = [
         o for o in bpy.context.scene.objects if o.type == "MESH" and o.data.vertices
     ]
     pos, jac, scale, report = fit.fit(data, source, objects, options)
     report.update(parts)
+    whole = options.get("whole_head", False)
+    if whole:
+        from . import seamless_head
+
+        scan = seamless_head.registered_scan(options["source_skin"])
+        pos = seamless_head.wrap(
+            data, pos, scale, scan, options, out, np.asarray(report["landmarks"])
+        )
+        measured = np.asarray(report["landmarks"])
+        width = np.mean([abs(measured[i, 0] - measured[i + 3, 0]) for i in (36, 42)])
+        radius = 0.405 * width
+        surface = BVHTree.FromObject(scan, bpy.context.evaluated_depsgraph_get())
+        local = scan.matrix_world.inverted()
+        optics = {}
+        for side, i in (("R", 36), ("L", 42)):
+            center = measured[i : i + 6].mean(0)
+            if side in options.get("pupil_xz", {}):
+                center[[0, 2]] = options["pupil_xz"][side]
+            hit = surface.ray_cast(
+                local @ Vector((center[0], center[1] - 0.2, center[2])),
+                local.to_3x3() @ Vector((0, 1, 0)),
+            )[0]
+            if hit is None:
+                raise ValueError("Pupil location misses master eye surface")
+            optics[side] = {"pole": list(scan.matrix_world @ hit), "radius": radius}
+        options = {**options, "measured_optics": optics}
     lm = data["landmarks"]
     rig, head, eyes = bone_rig(source, pos, lm, scale, options)
     facial, ids = make_part(
@@ -327,7 +410,7 @@ def author(out, options):
         data,
         pos,
         jac,
-        [(0, 9230, 0)],
+        [(0, 11144 if whole else 9230, 0)],
         [
             material("Facial skin", (0.48, 0.31, 0.24)),
         ],
@@ -356,26 +439,54 @@ def author(out, options):
             if options.get("front_landmarks")
             else None
         )
-        optical[side] = eye_layers(side, center, radius, rig, head, axis)
+        optical[side] = eye_layers(
+            side,
+            center,
+            radius,
+            rig,
+            head,
+            [0, -1, 0] if whole else axis,
+            options.get("iris_tone", "brown"),
+        )
     # Bake against the intact imported skin before removing its original head.
-    if source.data.uv_layers.active:
-        facial.data.uv_layers.active.name = source.data.uv_layers.active.name
-    from .face_mask import graft, default_rows
+    if whole:
+        report["maps"] = seamless_head.bake(facial, data, ids, pos, options, out)
+        report["seamless_head"] = {
+            "skin_quads": len(facial.data.polygons),
+            "collar_floor": options["collar_floor"],
+        }
+        for part in objects:
+            if part != source and "hair" in part.name.lower():
+                report["temporal_hair_vertices"] = seamless_head.fit_hair(
+                    part, scan, pos, lm, scale
+                )
+                seamless_head.hair_material(part)
+        if options.get("collar_mesh"):
+            report["collar_radial_adjustment"] = seamless_head.seat_collar(
+                bpy.data.objects[options["collar_mesh"]], facial, options
+            )
+        objects.remove(source)
+        bpy.data.objects.remove(source, do_unlink=True)
+        bpy.data.objects.remove(scan, do_unlink=True)
+    else:
+        if source.data.uv_layers.active:
+            facial.data.uv_layers.active.name = source.data.uv_layers.active.name
+        from .face_mask import graft, default_rows
 
-    xyz = fit.points(source)
-    h = float(np.ptp(xyz[:, 2]))
-    contour = options.get("mask_rows") or default_rows(xyz, pos[lm], scale)
-    graft_report = graft(
-        source,
-        facial,
-        pos,
-        lm,
-        h,
-        {**options, "mask_rows": contour, "head_bone": head},
-        bake,
-    )
-    report["maps"] = graft_report.pop("maps")
-    report["front_graft"] = graft_report
+        xyz = fit.points(source)
+        h = float(np.ptp(xyz[:, 2]))
+        contour = options.get("mask_rows") or default_rows(xyz, pos[lm], scale)
+        graft_report = graft(
+            source,
+            facial,
+            pos,
+            lm,
+            h,
+            {**options, "mask_rows": contour, "head_bone": head},
+            bake,
+        )
+        report["maps"] = graft_report.pop("maps")
+        report["front_graft"] = graft_report
     skin = facial
     # A segmented hair object follows the head without remeshing or rebaking it.
     for obj in objects:
@@ -392,10 +503,20 @@ def author(out, options):
             obj.parent_bone = head
             bpy.context.view_layer.update()
             obj.matrix_world = world
-    report["animated_lid_clearance_m"] = fit_optics(skin, rig, eyes, optical, scale, calibrated=bool(options.get("front_landmarks")))
+    report["animated_lid_clearance_m"] = fit_optics(
+        skin,
+        rig,
+        eyes,
+        optical,
+        scale,
+        calibrated=bool(options.get("front_landmarks")),
+        fixed_neutral=whole,
+    )
+    if whole:
+        seamless_head.wet_margins(skin, eyes)
     report["blender_version"] = bpy.app.version_string
     report.update(
-        source_neck_preserved=True,
+        source_neck_preserved=not whole,
         head_bone=head,
         eyes={
             s: {"center": c.tolist(), "radius": float(r)}
@@ -419,7 +540,35 @@ def author(out, options):
         export_yup=True,
         export_extras=True,
     )
-    report.update(check_expressions(out, skin, inside, rig, eyes, optical, scale))
+    if whole:
+        bpy.ops.file.pack_all()
+        bpy.ops.wm.save_as_mainfile(filepath=str(out / "seamless.blend"))
+    if whole and options.get("neutral_only"):
+        from . import inspect
+
+        center = np.mean([eye[0] for eye in eyes.values()], axis=0)
+        for angle in (0, 90, 180, 270):
+            folder = out / ("neutral-" + str(angle))
+            folder.mkdir(exist_ok=True)
+            inspect.render(
+                folder,
+                {
+                    "bounds": [
+                        (center - 0.13 * scale).tolist(),
+                        (center + 0.13 * scale).tolist(),
+                    ]
+                },
+                view={
+                    "target": (center + [0, 0, -0.012 * scale]).tolist(),
+                    "width": 0.28 * scale,
+                    "azimuth": angle,
+                    "elevation": 0,
+                    "studio": True,
+                },
+                turntable=False,
+            )
+    else:
+        report.update(check_expressions(out, skin, inside, rig, eyes, optical, scale))
     return report
 
 
@@ -486,16 +635,25 @@ def reset_lids(rig):
     bpy.context.view_layer.update()
 
 
-def fit_optics(skin, rig, eyes, optical, scale, *, calibrated=False):
+def fit_optics(
+    skin, rig, eyes, optical, scale, *, calibrated=False, fixed_neutral=False
+):
     """Fit the optical envelope inside the animated eyelid triangle surfaces."""
     tris = {s: eyelid_triangles(skin, c, r) for s, (c, r, _) in eyes.items()}
-    if calibrated:
+    if calibrated and not fixed_neutral:
         neutral = fit.points(skin).tolist()
         moves = {}
         for side, (center, radius, anchors) in eyes.items():
             lids = BVHTree.FromPolygons(neutral, tris[side], all_triangles=True)
             distances = np.linspace(0, radius * 0.70, 22)
-            shift = next((d for d in distances if lids.find_nearest(center + (0, d, 0))[3] >= radius * 0.98), distances[-1])
+            shift = next(
+                (
+                    d
+                    for d in distances
+                    if lids.find_nearest(center + (0, d, 0))[3] >= radius * 0.98
+                ),
+                distances[-1],
+            )
             if shift:
                 delta = Vector((0, shift, 0))
                 center[1] += shift
@@ -509,7 +667,9 @@ def fit_optics(skin, rig, eyes, optical, scale, *, calibrated=False):
             bpy.ops.object.mode_set(mode="EDIT")
             try:
                 for name, delta in moves.items():
-                    rig.data.edit_bones[name].translate(rig.matrix_world.to_3x3().inverted() @ delta)
+                    rig.data.edit_bones[name].translate(
+                        rig.matrix_world.to_3x3().inverted() @ delta
+                    )
             finally:
                 bpy.ops.object.mode_set(mode="OBJECT")
             bpy.context.view_layer.update()
@@ -533,6 +693,8 @@ def fit_optics(skin, rig, eyes, optical, scale, *, calibrated=False):
         bone_blink(rig, eyes, t)
         sample()
     reset_lids(rig)
+    if fixed_neutral:
+        return clearance
     for s, (_, radius, _) in eyes.items():
         factor = (clearance[s] - 0.00015 * scale) / (1.026 * radius)
         if factor < 0.78:

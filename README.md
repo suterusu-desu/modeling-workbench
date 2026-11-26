@@ -6,7 +6,7 @@ A small offline authoring kit for Blender. Import a self-contained Studio GLB or
 
 For protagonist production, start in **Tripo Studio → Agentic Canvas**. The reusable node template covers the multipart base body, a dedicated dry bare-head bust and independent sculpted hair, and an independently generated outer garment. Each uses H3.5 Preview at Ultra detail with 4K PBR, with Detailed Part Segmentation reserved for body, hair sources and outerwear. Inspect the unsegmented bare face’s material for 4096² base color and at least 2048² normals. Preserve the full-detail segmented GLBs before building an 80k–150k-triangle runtime character. If Studio simplifies for auto-rigging, transfer only the skeleton and weights to the hero. [Reusable Canvas node template](workbench/templates/hero-character-canvas.md)
 
-Join the replacement bust inside the turtleneck collar, keep 3D hair separate, and fit the front facial mask on the bare head. Skin the garment exported from Canvas over the body. Gate 3 includes real poncho-off and poncho-on turntables, expression checks and timed playback. The import commands below also support standalone inspection of existing assets.
+Join the replacement bust inside the turtleneck collar, keep 3D hair separate, and fit the seamless ICT neutral to the approved full-resolution bare-head cage. Skin the garment exported from Canvas over the body. Gate 3 includes real poncho-off and poncho-on turntables, expression checks and timed playback. The import commands below also support standalone inspection of existing assets.
 
 ## Start with a Studio export
 
@@ -51,7 +51,9 @@ workbench face-test PROJECT
 workbench face-test PROJECT --candidate FULL_SHA256 --fit fit.json
 ```
 
-The command grafts an expressive USC ICT Face Model Light front mask onto the selected skin. The original ears, cranium, neck and collar survive the graft, and the separate 3D hair follows the head joint. The fit bakes source skin albedo, tangent normal and roughness onto the expressive region. Jaw, dual-layer eyes and the upper and lower lid controls bind to the head. Inspect both the neutral pose and the open mouth at the graft perimeter.
+For a hero with an approved 4K bare head, install the `seamless` extra and use a fit specification with `whole_head`, `neutral_only`, `source_skin` (untouched GLB path, mesh, uniform scale and translation), its accepted `master_sha256`, and measured landmarks and collar. The neutral-only trial returns a directory for `workbench overlay PROJECT MASTER.glb --cage-fit TRIAL_DIRECTORY`. Inspect all four registered views and both native-resolution portraits. The measurement records both directions, the anatomical regions, and the physical scale assumption. Review a failed fit locally before allocating any expression generation. The untouched GLB is the measurement authority. A wireframe alone cannot establish appearance.
+
+For a legacy front-mask trial, the command grafts an expressive USC ICT Face Model Light front mask onto the selected skin. The original ears, cranium, neck and collar survive the graft, and the separate 3D hair follows the head joint. The fit bakes source skin albedo, tangent normal and roughness onto the expressive region. Jaw, dual-layer eyes and the upper and lower lid controls bind to the head. Inspect both the neutral pose and the open mouth at the graft perimeter.
 
 Supply a fit JSON for the upright neutral body facing Blender −Y.
 

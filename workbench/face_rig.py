@@ -231,6 +231,11 @@ def face_test(root, key, fit=None, *, revision=None):
         report["export_sha256"] = digest(folder / "face.glb")
         report["fit_options"] = fit or {}
         report["exported_targets"] = exported_targets(folder / "face.glb")
+        if fit and fit.get("whole_head") and fit.get("neutral_only"):
+            shutil.copyfile(ICT / "LICENSE", folder / "ICT-LICENSE.txt")
+            (folder / "face-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            return {"neutral": ws.relative(root, folder), "master_sha256": fit["master_sha256"],
+                    "status": "awaiting cage overlay and visual inspection"}
         contact_sheet(folder)
         shutil.copyfile(ICT / "LICENSE", folder / "ICT-LICENSE.txt")
         (folder / "face-report.json").write_text(

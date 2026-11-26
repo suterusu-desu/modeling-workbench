@@ -1,0 +1,150 @@
+"""Four registered views of the fitted neutral against the immutable master triangles."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+from . import blender
+from .tripo import digest
+from .skin_transfer import scanned_surface, cast, unit, EmbreeScene, TriangleMesh
+
+
+def wire_pixels(
+    vertices, faces, scene, fitted, fitted_faces, receiver, center, width, angle, size
+):
+    theta = np.deg2rad(angle)
+    right = np.array([np.cos(theta), np.sin(theta), 0])
+    forward = np.array([-np.sin(theta), np.cos(theta), 0])
+    up = np.array([0.0, 0.0, 1.0])
+    px = width / size
+    canvas = np.full((size, size, 3), [33, 36, 40], dtype=np.uint8)
+    normals = unit(
+        np.cross(
+            fitted[fitted_faces[:, 1]] - fitted[fitted_faces[:, 0]],
+            fitted[fitted_faces[:, 2]] - fitted[fitted_faces[:, 0]],
+        )
+    )
+    light = unit(right * 0.3 - forward * 0.8 + up * 0.5)
+    for start in range(0, size, 32):
+        rows = min(size - start, 32)
+        y, x = np.mgrid[start : start + rows, :size]
+        origins = (
+            center
+            - forward
+            + (x.ravel()[:, None] + 0.5 - size / 2) * px * right
+            + (size / 2 - y.ravel()[:, None] - 0.5) * px * up
+        )
+        rays = np.broadcast_to(forward, origins.shape)
+        fi, _, depth = cast(receiver, origins, rays)
+        mi, bary, md = cast(scene, origins, rays)
+        tile = canvas[start : start + rows].reshape(-1, 3)
+        on = fi >= 0
+        lambert = 0.5 + 0.5 * np.clip(normals[fi[on]] @ light, 0, 1)
+        tile[on] = lambert[:, None] * [244, 151, 62]
+        visible = mi >= 0
+        ids = np.flatnonzero(visible)
+        tri = vertices[faces[mi[visible]]]
+        world = tri - tri[:, 0:1, :]
+        uv = np.stack((world @ right, world @ up), axis=-1) / px
+        edge = np.roll(uv, -1, axis=1) - uv
+        area = np.abs(uv[:, 1, 0] * uv[:, 2, 1] - uv[:, 2, 0] * uv[:, 1, 1])
+        altitude = area[:, None] / np.maximum(
+            np.roll(np.linalg.norm(edge, axis=2), -1, axis=1), 1e-9
+        )
+        dist = np.min(bary[visible] * altitude, axis=1)
+        alpha = np.clip(1.0 - dist / 0.55, 0, 1) * np.where(
+            on[ids] & (md[ids] > depth[ids] + px), 0.36, 0.82
+        )
+        tile[ids] = (
+            tile[ids] * (1 - alpha[:, None]) + np.array([57, 141, 250]) * alpha[:, None]
+        )
+    return Image.fromarray(canvas)
+
+
+def review(root, guide_path, folder):
+    folder = Path(folder).resolve()
+    root = Path(root).resolve()
+    if not folder.is_relative_to(root):
+        raise ValueError("Choose a fitted head within this character project")
+    cage = folder / "master-cage"
+    config = json.loads((cage / "master.json").read_text())
+    guide = config["guide"]
+    if (
+        Path(guide["path"]).resolve() != Path(guide_path).resolve()
+        or digest(guide_path) != config["sha256"]
+    ):
+        raise ValueError("Requested guide differs from the fitted master cage")
+    src, _, faces, _, _ = scanned_surface(guide)
+    geo = np.load(folder / "skin-maps/receiver.npz")
+    fitted, tri = geo["pos"], geo["tri"]
+    with np.load(cage / "seed.npz") as seed:
+        corners = seed["quads"].ravel()
+        canonical = seed["rest"][corners]
+    native = np.load(cage / "fitted.npy")[corners]
+    if not np.array_equal(geo["canonical"], canonical) or not np.allclose(
+        fitted, native, rtol=0, atol=1e-6
+    ):
+        raise ValueError(
+            "Overlay input differs from the registered neutral or material order"
+        )
+    scene, receiver = EmbreeScene(), EmbreeScene()
+    _meshes = TriangleMesh(scene, src, faces), TriangleMesh(receiver, fitted, tri)
+    # The same registration and orthographic camera are shared by every
+    # surface. Match the original full-resolution portrait setup at the front.
+    center = (
+        np.array(guide["translation"]) + np.array([0.0, 0.0, 0.62]) * guide["scale"]
+    )
+    width = 0.71 * guide["scale"]
+    out = folder / "overlay"
+    out.mkdir(exist_ok=True)
+    for label, angle in (
+        ("front", 0),
+        ("three-quarter", 45),
+        ("left", 90),
+        ("right", -90),
+    ):
+        wire_pixels(
+            src, faces, scene, fitted, tri, receiver, center, width, angle, 1024
+        ).save(out / (label + ".png"))
+    result = blender.run(
+        dict(
+            source=str(folder / "seamless.blend"),
+            output=str(out),
+            cage_review={
+                "guide": guide,
+                "cage": str(cage),
+                "target": center.tolist(),
+                "width": width,
+            },
+        ),
+        timeout=450,
+    )
+    result.update(
+        master_sha256=config["sha256"],
+        native_fitted_scene=digest(folder / "seamless.blend"),
+        fitted_sha256=digest(cage / "fitted.npy"),
+        seed_sha256=digest(cage / "seed.npz"),
+        color_key={
+            "blue": "original master triangle edges",
+            "orange": "fitted ICT skin",
+        },
+    )
+    for src_name in ("master", "corrected"):
+        path = (
+            out / "master/view.png"
+            if src_name == "master"
+            else folder.parent / "corrected-check/view.png"
+        )
+        if path.is_file():
+            with Image.open(path) as a, Image.open(out / "fitted/view.png") as b:
+                if a.size != b.size:
+                    raise ValueError("Native portrait sizes differ")
+                pair = Image.new("RGB", (a.width + b.width, a.height))
+                pair.paste(a, (0, 0))
+                pair.paste(b, (a.width, 0))
+                pair.save(out / (src_name + "-vs-fit.png"))
+    result["evidence_sha256"] = {p.name: digest(p) for p in out.glob("*.png")}
+    (out / "measurement.json").write_text(json.dumps(result, indent=2, allow_nan=False))
+    return result

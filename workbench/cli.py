@@ -120,7 +120,9 @@ def parser():
     p.add_argument("--candidate")
     p = project("overlay", "Compare a registered guide wire with the candidate")
     p.add_argument("guide", type=Path)
-    p.add_argument("--candidate")
+    option = p.add_mutually_exclusive_group()
+    option.add_argument("--candidate")
+    option.add_argument("--cage-fit", type=Path, help="Native whole-head fit directory for registered four-view verification")
     p = project("view", "Render an orthographic view in Blender world coordinates")
     p.add_argument("--candidate")
     p.add_argument("--azimuth", type=float, required=True)
@@ -238,6 +240,9 @@ def execute(args):
                 args.root, candidate(args.root, args.candidate), edit=spec
             )
         case "overlay":
+            if args.cage_fit:
+                from .cage_review import review
+                return review(args.root, args.guide, args.cage_fit)
             return tripo.trial(
                 args.root, candidate(args.root, args.candidate), guide=args.guide
             )
