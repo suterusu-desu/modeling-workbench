@@ -531,7 +531,7 @@ def author(out, options):
         )
     # Bake against the intact imported skin before removing its original head.
     if whole:
-        report["maps"] = seamless_head.bake(facial, data, ids, pos, options, out)
+        report["maps"] = seamless_head.bake(facial, data, ids, pos, options, out, scan.data.materials[0])
         report["seamless_head"] = {
             "skin_quads": len(facial.data.polygons),
             "collar_floor": options["collar_floor"],
@@ -590,6 +590,13 @@ def author(out, options):
             obj.parent_bone = head
             bpy.context.view_layer.update()
             obj.matrix_world = world
+    if whole and options.get("surface_target") == "raw":
+        from .contact_fit import seat_optics
+
+        exterior_quads = np.load(out / "master-cage/exterior-quads.npy")
+        skin.data.calc_loop_triangles()
+        exterior = exterior_quads[[t.polygon_index for t in skin.data.loop_triangles]]
+        report["optical_seating"] = seat_optics(skin, rig, eyes, optical, exterior)
     report["animated_lid_clearance_m"] = fit_optics(
         skin,
         rig,
@@ -599,7 +606,7 @@ def author(out, options):
         calibrated=bool(options.get("front_landmarks")),
         fixed_neutral=whole,
     )
-    if whole:
+    if whole and not options.get("source_pbr"):
         seamless_head.wet_margins(skin, eyes)
     report["blender_version"] = bpy.app.version_string
     report.update(

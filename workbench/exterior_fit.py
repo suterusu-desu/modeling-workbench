@@ -103,6 +103,8 @@ def fit_directory(folder, *, refinement=False):
     current = np.load(folder / ("fitted.npy" if refinement else "contact-start.npy"))
     lining = interior_quads(rest, q, int(seed["subdivision_level"]))
     outside = ~lining & ~below(current[q].mean(1))
+    if master.get("surface_target") == "raw":
+        np.save(folder / "exterior-quads.npy", outside)
     scale = np.linalg.norm(lm[45] - lm[36]) / np.linalg.norm(
         seed["landmark_rest"][45] - seed["landmark_rest"][36]
     )
@@ -120,11 +122,11 @@ def fit_directory(folder, *, refinement=False):
         scale,
         iterations=11 if refinement else 25,
     )
-    if refinement:
+    if refinement and master.get("surface_target") != "raw":
         # Restore measured relief after chart regularization. Retain part of
         # the fair surface under very dense scanned eyebrow and moustache hair.
         target = current + 0.84 * (target - current)
-    else:
+    elif not refinement:
         target = fair_chart_joins(target, rest, q, raw, raw_faces, lining, scale)
     np.save(
         folder / ("relief-target.npy" if refinement else "exterior-target.npy"), target
@@ -154,6 +156,7 @@ def fit_orbits(folder, lid_strength):
             master["apertures"],
             lining,
             lid_strength,
+            direct=master.get("surface_target") == "raw",
         )
     np.save(folder / "orbital-target.npy", goal)
 

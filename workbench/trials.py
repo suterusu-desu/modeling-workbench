@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 from .blender import executable
@@ -20,6 +21,7 @@ def run_native(scene, expression, arguments=(), *, timeout=300, threads=2):
         env = os.environ.copy()
         for key in ('PYTHONPATH', 'PYTHONHOME', 'TRIPO_API_KEY', 'FAL_KEY'):
             env.pop(key, None)
+        env["MODELING_HOST_PYTHON"] = sys.executable
         for key in ('RESOURCES', 'CONFIG', 'SCRIPTS', 'EXTENSIONS', 'DATAFILES'):
             folder = Path(directory) / key.lower()
             folder.mkdir()

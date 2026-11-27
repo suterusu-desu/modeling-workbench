@@ -87,7 +87,10 @@ def review(root, guide_path, folder):
             raise ValueError(
                 "Filtered target differs from the one used by the cage fit"
             )
-        src = np.load(target)
+        recorded = np.load(target)
+        if config.get("surface_target") == "raw" and not np.array_equal(recorded, src):
+            raise ValueError("Raw fit target differs from original GLB vertices")
+        src = recorded
     elif "beard_fringe" in config:
         raise ValueError("Filtered skin target is missing")
 
@@ -138,11 +141,15 @@ def review(root, guide_path, folder):
                 "cage": str(cage),
                 "target": center.tolist(),
                 "filtered": filtered,
+                "raw_visible": config.get("surface_target") == "raw",
+                **({"limit_mm": 0.30} if config.get("surface_target") == "raw" else {}),
                 "width": width,
             },
         ),
         timeout=450,
     )
+    if config.get("surface_target") == "raw":
+        _record_folds(result, folder, out)
     result.update(
         excluded_samples=exclusions,
         master_sha256=config["sha256"],
@@ -152,7 +159,7 @@ def review(root, guide_path, folder):
         seed_sha256=digest(cage / "seed.npz"),
         color_key={
             "blue": "spike-filtered master triangle edges"
-            if filtered
+            if filtered and config.get("surface_target") != "raw"
             else "original master triangle edges",
             "orange": "fitted ICT skin",
         },
@@ -213,3 +220,49 @@ def expression_overlay(root, guide_path, registration, pose):
     output = pose.parent / "overlay"
     render(actor, faces, cage, source_faces, center, width, output)
     return {"directory": str(output), "pose_sha256": digest(pose), "registered_guide_sha256": cfg["export_sha256"]}
+
+def measure_raw(folder, limit_mm, scene=None):
+    """Measure outward-visible facial skin against the original registered GLB."""
+    from .skin_gate import prepare
+    folder = Path(folder).resolve()
+    scene = Path(scene).resolve(strict=True) if scene is not None else folder / "seamless.blend"
+    cage = folder / "master-cage"
+    config = json.loads((cage / "master.json").read_text())
+    guide = config["guide"]
+    if digest(guide["path"]) != config["sha256"]:
+        raise ValueError("Immutable master fingerprint differs")
+    out = folder / "raw-measurement"
+    out.mkdir(exist_ok=True)
+    src, _, faces, uv, images = scanned_surface(guide)
+    with np.load(cage / "seed.npz") as seed, np.load(folder / "skin-maps/receiver.npz") as receiver:
+        exclusions = prepare(out, src, faces, uv, images[0], config, seed, receiver["tri"], filtered=True)
+    del src, faces, uv, images
+    result = blender.run(dict(source=str(scene), output=str(out),
+        cage_review=dict(guide=guide, cage=str(cage), filtered=False, raw_visible=True,
+                         limit_mm=limit_mm, portraits=False)), timeout=480)
+    _record_folds(result, folder, out)
+    result.update(excluded_samples=exclusions, master_sha256=config["sha256"],
+                  native_fitted_scene=digest(scene))
+    (out / "measurement.json").write_text(json.dumps(result, indent=2, allow_nan=False))
+    return result
+
+
+def _record_folds(result, folder, out):
+    folds = _fold_measurement(folder, out)
+    result["frontal_exterior_folds"] = folds
+    if any(row["double_hits"] for row in folds.values()) or any(result["exterior_optical_triangle_pairs"].values()):
+        result["status"] = "hold: exterior folds or optical intersections"
+
+
+def _fold_measurement(folder, out):
+    cage = folder / "master-cage"
+    from .construction_diagnostics import front_fold_rays
+    from .skin_gate import regions
+    with (np.load(cage / "seed.npz") as seed, np.load(out / "outer-support.npz") as support,
+          np.load(folder / "skin-maps/receiver.npz") as receiver):
+        exterior = seed["quads"].ravel()[receiver["tri"]][support["outer"]]
+        masks = regions(seed["rest"][exterior].mean(axis=1), seed["landmark_rest"])
+        fitted = np.load(cage / "fitted.npy")
+        face_width = np.linalg.norm(seed["landmarks"][16] - seed["landmarks"][0])
+        return {name: front_fold_rays(fitted, exterior[masks[name]], face_width / 1024)
+                 for name in ("outer eyelids", "outer lip vermilion")}

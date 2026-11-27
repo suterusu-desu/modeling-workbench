@@ -15,7 +15,7 @@ from .skin_gate import regions, passed, LIMITS
 from .surface_visibility import areas, weighted_percentile
 
 
-def stats(distances, mask, mm, points=None, weights=None):
+def stats(distances, mask, mm, points=None, weights=None, limit=LIMITS["p95_mm"]):
     d = distances[mask] * mm
     if not len(d):
         raise ValueError("Empty anatomical evidence region")
@@ -31,11 +31,14 @@ def stats(distances, mask, mm, points=None, weights=None):
         if weights is None
         else weighted_percentile(d, weights[mask], 0.95),
         max_mm=float(d.max()),
-        over_p95_limit=int(np.count_nonzero(d > LIMITS["p95_mm"])),
+        over_p95_limit=int(np.count_nonzero(d > limit)),
     )
 
 
 def measure(out, job):
+    limit = float(job.get("limit_mm", LIMITS["p95_mm"]))
+    if not np.isfinite(limit) or limit <= 0:
+        raise ValueError("Invalid regional tolerance")
     folder = Path(job["cage"])
     arrays = np.load(folder / "seed.npz")
     rest, quads = arrays["rest"], arrays["quads"]
@@ -79,7 +82,7 @@ def measure(out, job):
     distances = np.array([master.find_nearest(Vector(p))[3] for p in samples])
     lm = arrays["landmark_rest"]
     forward = {
-        name: stats(distances, m, mm, samples, measure)
+        name: stats(distances, m, mm, samples, measure, limit)
         for name, m in regions(ref, lm).items()
     }
     raw_area, raw_mass = areas(src, raw_faces)
@@ -89,7 +92,7 @@ def measure(out, job):
     owner = hit[:, 0].astype(int)
     canon = rest[tris].mean(1)[owner]
     reverse = {
-        name: stats(hit[:, 1], m, mm, raw_outer, raw_weights)
+        name: stats(hit[:, 1], m, mm, raw_outer, raw_weights, limit)
         for name, m in regions(canon, lm).items()
     }
     tris = all_tri[outer]
@@ -111,6 +114,7 @@ def measure(out, job):
     # Compare front-visible original eye geometry to the actual optical surfaces
     # separately. Recess walls and overlying lashes are present in the raw GLB.
     ocular = {}
+    optic_contacts = {}
     curves = json.loads((folder / "master.json").read_text())["apertures"]
     local = scan.matrix_world.inverted()
     world = scan.matrix_world
@@ -134,10 +138,42 @@ def measure(out, job):
                 [list(f.vertices) for f in optic.data.polygons],
             )
             distances.append([ot.find_nearest(v)[3] for v in points])
+            if job.get("raw_visible"):
+                optic_contacts[prefix + side] = len(contacts_tree.overlap(ot))
         d = np.minimum(*distances)
         ocular[side] = stats(d, np.ones(len(d), dtype=bool), mm)
-    exceed = not passed((forward, reverse)) or bool(intersecting)
+    exceed = not passed((forward, reverse), limit) or bool(intersecting)
     # Native blend retains visibility properties that glTF does not encode.
+    if job.get("portraits", True):
+        portraits(out, job, scan)
+    return dict(
+        status="hold: distance exceeds limit" if exceed else "awaiting visual review",
+        threshold_mm={"p95_mm": limit},
+        intersecting_exterior_triangles=len(intersecting),
+        self_intersection_by_region=counts,
+        mask_version="visible-area-raw-skin-v1" if job.get("raw_visible") else "visible-area-filtered-skin-v3"
+        if job["filtered"]
+        else "raw-master-legacy",
+        skin_quads=len(quads),
+        texture_size=[
+            list(bpy.data.images[n.image.name].size)
+            for n in skin.data.materials[0].node_tree.nodes
+            if n.type == "TEX_IMAGE"
+        ],
+        sampling="Visible exterior triangle area, half at centroids and half at vertices; 56 outward views",
+        scale_basis="24 mm globe diameter, mean measured native globes",
+        units_to_mm=float(mm),
+        globe_diameters=diameters,
+        fitted_to_master=forward,
+        master_to_fitted=reverse,
+        raw_eye_to_optical_surface=ocular,
+        exterior_optical_triangle_pairs=optic_contacts,
+        raw_sample_count=len(src),
+        fitted_sample_count=len(samples),
+    )
+
+
+def portraits(out, job, scan):
     for obj in bpy.context.scene.objects:
         if obj.type == "MESH":
             obj.hide_render = obj.name not in (
@@ -165,27 +201,3 @@ def measure(out, job):
     d = out / "master"
     d.mkdir(exist_ok=True)
     inspect.render(d, bounds, view=view, turntable=False)
-    return dict(
-        status="hold: distance exceeds limit" if exceed else "awaiting visual review",
-        threshold_mm=LIMITS,
-        intersecting_exterior_triangles=len(intersecting),
-        self_intersection_by_region=counts,
-        mask_version="visible-area-filtered-skin-v3"
-        if job["filtered"]
-        else "raw-master-legacy",
-        skin_quads=len(quads),
-        texture_size=[
-            list(bpy.data.images[n.image.name].size)
-            for n in skin.data.materials[0].node_tree.nodes
-            if n.type == "TEX_IMAGE"
-        ],
-        sampling="Visible exterior triangle area, half at centroids and half at vertices; 56 outward views",
-        scale_basis="24 mm globe diameter, mean measured native globes",
-        units_to_mm=float(mm),
-        globe_diameters=diameters,
-        fitted_to_master=forward,
-        master_to_fitted=reverse,
-        raw_eye_to_optical_surface=ocular,
-        raw_sample_count=len(src),
-        fitted_sample_count=len(samples),
-    )

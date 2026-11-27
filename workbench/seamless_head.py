@@ -114,6 +114,7 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
         json.dumps(
             {
                 "guide": guide,
+                **({"surface_target": options["surface_target"]} if "surface_target" in options else {}),
                 "sha256": options["master_sha256"],
                 "apertures": options.get("apertures", {}),
                 "ear_charts": options.get("ear_charts", {}),
@@ -212,6 +213,8 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
             "section-locks.npz",
         ):
             shutil.copyfile(prior / name, cage / name)
+        if options.get("surface_target") == "raw":
+            shutil.copyfile(prior / "exterior-quads.npy", cage / "exterior-quads.npy")
         if (prior / "pre-orbital.npy").is_file():
             shutil.copyfile(prior / "pre-orbital.npy", cage / "pre-orbital.npy")
         registered = np.load(cage / "fitted.npy")
@@ -373,7 +376,7 @@ def wrap(data, pos, scale, scan, options, out, landmarks):
     return pos
 
 
-def bake(skin, data, ids, pos, options, out):
+def bake(skin, data, ids, pos, options, out, source_material=None):
     """Bake all maps by sampling the source triangles at each receiver texel."""
     import json
     import os
@@ -412,6 +415,8 @@ def bake(skin, data, ids, pos, options, out):
         json.dumps(
             dict(
                 guide=options["source_skin"],
+                source_pbr=options.get("source_pbr", False),
+                visible_source=options.get("visible_source", False),
                 size=size,
                 apertures=options.get("apertures", {}),
             ),
@@ -429,6 +434,10 @@ def bake(skin, data, ids, pos, options, out):
         check=True,
         timeout=650,
     )
+    if options.get("source_pbr"):
+        from .materials import bind_transferred_pbr
+
+        return bind_transferred_pbr(skin, source_material, folder)
     mat = skin.data.materials[0]
     tree = mat.node_tree
     shader = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")

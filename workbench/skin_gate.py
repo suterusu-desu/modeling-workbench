@@ -15,12 +15,12 @@ REGIONS = (
 LIMITS = {"p95_mm": 0.40}
 
 
-def passed(views):
+def passed(views, limit=LIMITS["p95_mm"]):
     return len(views) == 2 and all(
         set(view) == set(REGIONS)
         and all(
             row["samples"] > 0
-            and 0 <= row["p95_mm"] <= LIMITS["p95_mm"]
+            and 0 <= row["p95_mm"] <= limit
             and np.isfinite(row["max_mm"])
             and row["max_mm"] >= row["p95_mm"]
             for row in view.values()
@@ -224,8 +224,17 @@ def prepare(path, src, faces, uv, image, guide, seed, corner_tri, filtered=False
 
 
 def require_geometry(measurement):
+    raw = measurement.get("mask_version") == "visible-area-raw-skin-v1"
+    if raw:
+        folds = measurement.get("frontal_exterior_folds", {})
+        optics = measurement.get("exterior_optical_triangle_pairs", {})
+        if (set(folds) != {"outer eyelids", "outer lip vermilion"}
+                or any(row.get("double_hits") != 0 or not row.get("samples") for row in folds.values())
+                or set(optics) != {"Globe.R", "Globe.L", "Cornea.R", "Cornea.L"}
+                or any(v != 0 for v in optics.values())):
+            raise ValueError("Raw cage has unresolved fold or optical clearance evidence")
     if (
-        measurement.get("mask_version") != "visible-area-filtered-skin-v3"
+        (not raw and measurement.get("mask_version") != "visible-area-filtered-skin-v3")
         or measurement.get("status") != "awaiting visual review"
         or measurement.get("skin_quads") != 44576
         or measurement.get("intersecting_exterior_triangles") != 0
@@ -233,7 +242,7 @@ def require_geometry(measurement):
             (
                 measurement.get("fitted_to_master", {}),
                 measurement.get("master_to_fitted", {}),
-            )
+            ), 0.30 if raw else LIMITS["p95_mm"]
         )
     ):
         raise ValueError(

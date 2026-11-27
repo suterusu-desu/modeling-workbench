@@ -147,6 +147,18 @@ def nearest_triangle(points, vertices, faces, tree):
     return face, bc
 
 
+def visible_correspondence(receiver, source, positions, normals, triangles, extent):
+    """Pair first visible triangles along the receiver normal when its own face is exposed."""
+    origins = positions + normals * extent
+    directions = -normals
+    own, _, _ = cast(receiver, origins, directions)
+    candidates = np.flatnonzero(own == triangles)
+    hit, bary, _ = cast(source, origins[candidates], directions[candidates]) if len(candidates) else (
+        np.empty(0, dtype=int), np.empty((0, 3)), np.empty(0))
+    seen = hit >= 0
+    return candidates[seen], hit[seen], bary[seen]
+
+
 def bake(folder):
     folder = Path(folder)
     config = json.loads((folder / "scan.json").read_text())
@@ -171,6 +183,11 @@ def bake(folder):
     domain, source = EmbreeScene(), EmbreeScene()
     _domain_mesh = TriangleMesh(domain, points, tri)
     _master_geometry = TriangleMesh(source, p, faces)
+    exterior_scene = None
+    if config.get("visible_source"):
+        exterior_scene = EmbreeScene()
+        receiver_geometry = TriangleMesh(exterior_scene, np.ascontiguousarray(dst, dtype="f4"), tri)
+        extent = np.linalg.norm(np.maximum(p.max(0), dst.max(0)) - np.minimum(p.min(0), dst.min(0)))
     centroids = p[faces].mean(axis=1)
     tree = cKDTree(centroids)
     lo, hi = dst[:, 2].min(), dst[:, 2].max()
@@ -186,7 +203,8 @@ def bake(folder):
     ]
     neck_tree = cKDTree(centroids[neck_ids]) if len(neck_ids) else None
 
-    out = np.zeros((size, size, 7), dtype="u1")
+    channels = 9 if config.get("source_pbr") else 7
+    out = np.zeros((size, size, channels), dtype="u1")
     filled = np.zeros((size, size), bool)
     head_height = float(np.ptp(dst[:, 2]))
     front_y = p[:, 1].min() - 0.02
@@ -270,6 +288,12 @@ def bake(folder):
                 receivers = at[further]
                 origins = origins[ray[further]].copy()
                 origins[:, 1] = yy[further] + 0.00012 * head_height
+        if exterior_scene is not None:
+            # Preserve source-facing bristle and pore samples, using an actual
+            # receiver visibility test to avoid painting a separate occluder on a fold.
+            at, hit, weights = visible_correspondence(exterior_scene, source, interpolate(dst),
+                                                       dn, idx[pix], extent)
+            fi[at], w[at] = hit, weights
         pi = pix
         corners = faces[fi]
         ok = np.ones(len(pos), dtype=bool)
@@ -286,7 +310,7 @@ def bake(folder):
             st[collar] = uv[corners[collar]]
             tex[collar] = np.einsum("ij,ijk->ik", nw, st[collar])
             color[collar] = lookup(images[0], tex[collar])
-        rough = lookup(images[2], tex)[:, 1]
+        metallic_roughness = lookup(images[2], tex)
         detail = lookup(images[1], tex) / 127.5 - 1
         sp = p[corners]
         ab, ac = sp[:, 1] - sp[:, 0], sp[:, 2] - sp[:, 0]
@@ -334,24 +358,29 @@ def bake(folder):
                 )
             )
             nt = unit(nt * (1 - amount) + local_normal * amount)
-        local = out[row:last].reshape(-1, 7)
+        local = out[row:last].reshape(-1, channels)
         local[pi, :3] = color.clip(0, 255).astype("u1")
         local[pi, 3:6] = np.rint((nt + 1) * 127.5).clip(0, 255).astype("u1")
-        local[pi, 6] = rough.clip(0, 255).astype("u1")
+        if config.get("source_pbr"):
+            local[pi, 6:9] = np.rint(metallic_roughness).clip(0, 255).astype("u1")
+        else:
+            local[pi, 6] = metallic_roughness[:, 1].clip(0, 255).astype("u1")
         filled[row:last].reshape(-1)[pi] = True
     # Pad all island edges before mipmapping.
     nearest = distance_transform_edt(
         ~filled, return_distances=False, return_indices=True
     )
-    for i in range(7):
+    for i in range(channels):
         plane = out[:, :, i]
         plane[~filled] = plane[nearest[0][~filled], nearest[1][~filled]]
     for name, data in (
         ("albedo", out[:, :, :3]),
         ("normal", out[:, :, 3:6]),
-        ("roughness", out[:, :, 6]),
+        ("roughness", out[:, :, 7 if channels == 9 else 6]),
     ):
         Image.fromarray(data).save(folder / (name + ".png"))
+    if channels == 9:
+        Image.fromarray(out[:, :, 6:9]).save(folder / "metallic-roughness.png")
     (folder / "coverage.json").write_text(
         json.dumps({"atlas_pixels": int(filled.sum()), "size": size})
     )
@@ -361,3 +390,39 @@ if __name__ == "__main__":
     import sys
 
     bake(sys.argv[1])
+
+def optical_albedo(guide, apertures, optics, folder, size):
+    """Sample only documented open-eye coverage into planar globe UVs from the immutable GLB."""
+    from .skin_gate import inside
+    from .tripo import digest
+    folder = Path(folder)
+    folder.mkdir(exist_ok=True)
+    p, _, faces, uv, images = scanned_surface(guide)
+    scene = EmbreeScene()
+    geometry = TriangleMesh(scene, p, faces)
+    u = 2 * (np.arange(size) + 0.5) / size - 1
+    xx, zz = np.meshgrid(u, -u)
+    report = {"source_sha256": digest(guide["path"]), "size": size, "eyes": {}}
+    for side, optic in optics.items():
+        center, radius = np.asarray(optic["center"]), float(optic["radius"])
+        if radius <= 0 or not np.isfinite(center).all():
+            raise ValueError("Invalid globe registration")
+        xz = np.column_stack((center[0] + radius * xx.ravel(), center[2] + radius * zz.ravel()))
+        upper, lower = map(np.asarray, apertures[side])
+        valid = inside(xz, np.vstack((upper, lower[-2:0:-1])))
+        origins = np.zeros((int(valid.sum()), 3), "f4")
+        origins[:, [0, 2]] = xz[valid]
+        origins[:, 1] = p[:, 1].min() - np.ptp(p[:, 1])
+        hits, bc, _ = cast(scene, origins, np.broadcast_to([0, 1, 0], origins.shape))
+        if not len(hits) or np.any(hits < 0):
+            raise ValueError("Measured optical aperture misses source triangles")
+        tex = np.einsum("ij,ijk->ik", bc, uv[faces[hits]])
+        rgba = np.zeros((size * size, 4), dtype="u1")
+        rgba[valid, :3] = np.rint(lookup(images[0], tex)).astype("u1")
+        rgba[valid, 3] = 255
+        path = folder / ("eye-" + side + ".png")
+        Image.fromarray(rgba.reshape(size, size, 4)).save(path)
+        report["eyes"][side] = dict(covered_texels=len(hits), source_triangles=len(np.unique(hits)),
+                                    sha256=digest(path))
+    (folder / "coverage.json").write_text(json.dumps(report, indent=2))
+    return report

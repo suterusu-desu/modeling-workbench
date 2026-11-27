@@ -221,3 +221,37 @@ def _revision(*arrays):
         h.update(str(array.dtype).encode('ascii'))
         h.update(np.ascontiguousarray(array).tobytes())
     return h.hexdigest()
+
+def front_fold_rays(vertices, triangles, pitch, *, witnesses=False):
+    """Count frontal samples crossing two distinct outward-facing sheets of a material patch."""
+    from .skin_transfer import EmbreeScene, TriangleMesh, cast
+    p = np.asarray(vertices, dtype="f4")
+    tri = np.asarray(triangles, dtype="i4")
+    if not len(tri) or not np.isfinite(pitch) or pitch <= 0:
+        raise ValueError("Need an exterior patch and a positive sample pitch")
+    corners = p[tri]
+    front = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])[:, 1] < 0
+    if not front.any():
+        raise ValueError("Patch has no frontal surface")
+    tri = tri[front]
+    patch = p[tri.ravel()]
+    lo, hi = patch.min(0), patch.max(0)
+    x, z = np.meshgrid(np.arange(lo[0] + pitch/2, hi[0], pitch), np.arange(lo[2] + pitch/2, hi[2], pitch))
+    if not x.size:
+        raise ValueError("Sample pitch exceeds patch dimensions")
+    origin = np.c_[x.ravel(), np.full(x.size, lo[1] - pitch), z.ravel()].astype("f4")
+    direction = np.broadcast_to([0, 1, 0], origin.shape)
+    scene = EmbreeScene()
+    mesh = TriangleMesh(scene, p, np.ascontiguousarray(tri))
+    face, _, depth = cast(scene, origin, direction)
+    take = face >= 0
+    second = origin[take].copy()
+    second[:, 1] += depth[take]
+    epsilon = np.finfo("f4").eps * max(np.max(abs(patch[:, 1])), float(np.ptp(patch[:, 1])), pitch) * 32
+    second[:, 1] += epsilon
+    next_face, _, extra = cast(scene, second, direction[take])
+    multiple = (next_face >= 0) & (next_face != face[take])
+    pairs = np.column_stack((face[take][multiple], next_face[multiple]))
+    return dict(**({"triangle_pairs": np.flatnonzero(front)[pairs]} if witnesses else {}),
+                samples=int(take.sum()), double_hits=int(multiple.sum()), pitch_world=float(pitch),
+                max_separation_world=float(extra[multiple].max() + epsilon) if multiple.any() else 0.0)

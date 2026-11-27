@@ -138,3 +138,65 @@ def advance(best, goal, quads, *, average=None):
         if movement < 1e-7:
             break
     return best
+
+def clear_sphere(tree, center, radius, tolerance):
+    """Find posterior travel that clears the measured exterior within one globe radius."""
+    from mathutils import Vector
+    center = np.array(center, dtype=float)
+    if not np.isfinite(radius) or not 0 < tolerance < radius:
+        raise ValueError("Invalid optical envelope or precision")
+    def clearance(depth):
+        return tree.find_nearest(Vector(center + [0, depth, 0]))[3] - radius
+
+    if clearance(0) >= tolerance:
+        return center, 0.0
+    low, high = 0.0, radius
+    if clearance(high) < tolerance:
+        raise ValueError("Eye cannot clear the exterior within one globe radius")
+    while high - low > tolerance / 4:
+        middle = (low + high) / 2
+        if clearance(middle) >= tolerance:
+            high = middle
+        else:
+            low = middle
+    center[1] += high
+    return center, float(high)
+
+
+def seat_optics(skin, rig, eyes, optical, exterior):
+    """Seat actual rigid optical envelopes behind the measured bare-head exterior."""
+    import bpy
+    from mathutils import Vector
+    from .face_fit import points, activate
+
+    skin.data.calc_loop_triangles()
+    tri = np.array([tuple(t.vertices) for t in skin.data.loop_triangles])
+    if exterior.shape != (len(tri),) or exterior.dtype != bool:
+        raise ValueError("Optical seating requires the native exterior triangle mask")
+    vertices = points(skin)
+    # Float32 mesh coordinates set the smallest meaningful positive separation.
+    tol = 8 * np.finfo("f4").eps * np.max(abs(vertices))
+    tree = BVHTree.FromPolygons(vertices.tolist(), tri[exterior].tolist(), all_triangles=True)
+    moves, report = {}, {}
+    for side, (center, _, _) in eyes.items():
+        radius = max(np.linalg.norm(points(obj) - center, axis=1).max() for obj in optical[side])
+        goal, depth = clear_sphere(tree, center, radius, tol)
+        report[side] = dict(depth_world=depth, radius_world=float(radius),
+                            clearance_world=float(tree.find_nearest(Vector(goal))[3] - radius))
+        if depth:
+            moves["eye_" + side] = Vector((0, depth, 0))
+            center[:] = goal
+            for obj in optical[side]:
+                mat = obj.matrix_world.copy()
+                mat.translation += moves["eye_" + side]
+                obj.matrix_world = mat
+    if moves:
+        activate(rig)
+        bpy.ops.object.mode_set(mode="EDIT")
+        try:
+            for name, shift in moves.items():
+                rig.data.edit_bones[name].translate(rig.matrix_world.to_3x3().inverted() @ shift)
+        finally:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.context.view_layer.update()
+    return report

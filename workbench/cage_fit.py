@@ -394,7 +394,13 @@ def fit(folder):
     from .skin_target import filtered_skin
 
     arrays = np.load(folder / "seed.npz")
-    src, filter_report = filtered_skin(src, faces, arrays["landmarks"], config)
+    target_kind = config.get("surface_target", "filtered")
+    if target_kind == "filtered":
+        src, filter_report = filtered_skin(src, faces, arrays["landmarks"], config)
+    elif target_kind == "raw":
+        filter_report = {"surface_target": "original GLB triangles"}
+    else:
+        raise ValueError("Unknown cage surface target")
     np.save(folder / "skin-target.npy", src)
     scene = EmbreeScene()
     _master = TriangleMesh(scene, src, faces)
