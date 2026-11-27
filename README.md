@@ -101,4 +101,11 @@ workbench api collect PROJECT TASK_UUID
 - `workbench export-plan character|anymachine|anyscene` describes Phase 2's contract boundary. Character descriptors and declared SOMA motion are separate. The anymachine manifest binds local frames and a normalized actuator input. Room packaging awaits the upstream anyscene contract. Exporters currently write no Bureau bundles.
 - Run `python -m pytest` and `uv build` to check this checkout. Blender-backed tests run when the executable is available. The original tools remain on `legacy-v1`.
 
+
+## Reversible facial mechanism trials
+
+Fork the accepted Blender scene with `workbench.trials.begin(source, directory)`. Extract the reference rig in background Blender with `study_extract.extract` and measure the margin loops, blink band, jaw axis and skin weights with `study`. Capture evaluated states with `reopen_poses.evaluate` and compare them in an independent Blender process with `reopen_poses.verify`. Use identical controls, cameras, physical units and native polygon IDs for the before/after checks.
+
+`checks.run_checks` measures the declared closure, corner, attachment and gaze relationships. `polygon_diagnostics.compare_polygon_shapes` compares native polygon loops and each capture's own tessellation. `correction_scope` and `repair_analysis.analyze` evaluate bounded local and coupled responses offline. For visual review, use `overlap_views.render` for posed cage wireframes, `review_sheets.aligned_overlay` for image landmarks, `review_sheets.clay_render` for geometry and `motion.encode` for matched multi-column video from reopened frame samples. Install the seamless extra for cage measurements and the motion extra for video.
+
 [Operator skill](workbench/SKILL.md)

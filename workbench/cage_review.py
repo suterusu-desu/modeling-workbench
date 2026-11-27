@@ -209,10 +209,7 @@ def expression_overlay(root, guide_path, registration, pose):
     source, _, source_faces, _, textures = scanned_surface(guide)
     del textures
     cage = apply_registration(source, cfg)
-    scene, receiver = EmbreeScene(), EmbreeScene()
-    meshes = TriangleMesh(scene, cage.astype("f4"), source_faces), TriangleMesh(receiver, actor.astype("f4"), faces)
+    from .overlap_views import render
     output = pose.parent / "overlay"
-    output.mkdir(exist_ok=True)
-    for label, angle in (("front", 0), ("three-quarter", 45), ("profile", 90)):
-        wire_pixels(cage, source_faces, scene, actor, faces, receiver, center, width, angle, 1024).save(output / (label + ".png"))
+    render(actor, faces, cage, source_faces, center, width, output)
     return {"directory": str(output), "pose_sha256": digest(pose), "registered_guide_sha256": cfg["export_sha256"]}
