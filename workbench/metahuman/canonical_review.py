@@ -72,7 +72,11 @@ def publish(root, subject, dna, *, appearance=None, filename=None):
         raise ValueError(
             "Expected two complete synchronized reels and an independent replay"
         )
-    if (root / "identity-measures.json").is_file():
+    if (root / "concept-comparison.json").is_file():
+        from .portrait_review import panels
+
+        sections.extend(panels(root, gallery, url))
+    elif (root / "identity-measures.json").is_file():
         from .identity_review import panels
 
         sections.extend(panels(root, gallery, url))
@@ -87,7 +91,7 @@ def publish(root, subject, dna, *, appearance=None, filename=None):
             video(root / (key + ".mp4"), label)
             for key, label in [("front", "Front"), ("three-quarter", "Three-quarter")]
         )
-        + '</div><button id="play">Play both from start</button><button id="pause">Pause both</button><details><summary>Quarter-speed callouts</summary>'
+        + '</div><button id="play">Play both from start</button><button id="pause">Pause both</button><details><summary>Quarter-speed playback</summary>'
         + video(
             root / "quarter-speed.mp4",
             "Blink, suspicion, half-smirk, speech and recoil",

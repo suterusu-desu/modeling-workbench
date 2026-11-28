@@ -165,7 +165,7 @@ def write_native(path, reader, vertices, translations, targets, gains, advance=0
     stream.close()
 
 
-def bake(bindings, dna_path, showcase, archive, output):
+def bake(bindings, dna_path, showcase, archive, output, portrait_constraints=None):
     output = Path(output)
     base = Performer(bindings, dna_path, showcase)
     reader = base.rt.reader
@@ -212,6 +212,24 @@ def bake(bindings, dna_path, showcase, archive, output):
             source,
             observed,
         )
+    endpoint_shift = delta
+    if portrait_constraints:
+        from .portrait_fit import field, orbital_roll
+
+        constraints = json.loads(Path(portrait_constraints).read_text())
+        surface = neutral["head"].copy()
+        bulk = field(surface, constraints["contour"], constraints["cameras"])
+        neutral["head"] += bulk
+        for globe_name, fit in constraints.get("orbital_roll", {}).items():
+            for role in ("head", "eyeEdge", "eyelashes", "cartilage"):
+                neutral[role] += orbital_roll(
+                    neutral[role],
+                    neutral[globe_name],
+                    fit,
+                    constraints["cameras"]["front"],
+                )
+        # Preserve the measured closed dome as the rest-only lid adjustment vanishes.
+        endpoint_shift = delta + bulk
     inverse_basis = np.linalg.inv(base.basis)
     indices = {
         reader.getMeshName(i).split("_")[0]: i for i in reader.getMeshIndicesForLOD(0)
@@ -271,7 +289,7 @@ def bake(bindings, dna_path, showcase, archive, output):
                 surf.rest = vertices[i]
                 current = surf.deform(poses, out[2]) @ base.basis + base.origin
                 surf.rest = rest
-                goal = desired[role] + (delta if role == "head" else 0)
+                goal = desired[role] + (endpoint_shift if role == "head" else 0)
                 center = neutral["eyeLeft" if side == "L" else "eyeRight"].mean(0)
                 radius = (
                     np.ptp(neutral["eyeLeft" if side == "L" else "eyeRight"][:, 1]) / 2
@@ -347,6 +365,13 @@ def bake(bindings, dna_path, showcase, archive, output):
         ),
         "input_registration": str(archive),
     }
+    if portrait_constraints:
+        receipt["portrait_constraints_sha256"] = hashlib.sha256(
+            Path(portrait_constraints).read_bytes()
+        ).hexdigest()
+        receipt["maximum_portrait_displacement_mm"] = float(
+            1000 * np.linalg.norm(neutral["head"] - surface, axis=1).max()
+        )
     (
         output.parent
         / ("probe-bake.json" if output.name == "probe.dna" else "bake.json")

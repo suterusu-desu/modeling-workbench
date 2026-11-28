@@ -53,12 +53,31 @@ def operate(project, case, stage):
         raise ValueError(
             "Set a project-relative appearance folder in the canonical case"
         )
+    if stage == "identity-solve" and case.get("portrait_constraints"):
+        previous = local(project, case["concept_comparison"]["previous"])
+        run_native(
+            None,
+            "from workbench.metahuman.aperture import evaluate;evaluate(*sys.argv[-5:],solve=True)",
+            [
+                bindings,
+                previous / case["dna_name"],
+                previous,
+                local(project, case["portrait_constraints"]),
+                root / "predicted-aperture.json",
+            ],
+            timeout=120,
+        )
+        return operate(project, case, "identity-probe")
     if stage == "identity-solve":
         from .identity_fit import solve
 
         return solve(
             case, root, lambda trial: operate(project, trial, "identity-probe")
         )
+    if stage == "identity-material" and case.get("render_calibration"):
+        from .portrait_material import calibrate
+
+        return calibrate(project, appearance, case["render_calibration"])
     if stage == "identity-material":
         from .identity_material import prepare
 
@@ -154,14 +173,26 @@ def operate(project, case, stage):
                 [bindings, source, authoring, target],
                 timeout=180,
             )
+        constraints = (
+            str(local(project, case["portrait_constraints"]))
+            if case.get("portrait_constraints")
+            else ""
+        )
         if stage == "identity-probe":
             probe = root / "fit-probe"
             probe.mkdir(exist_ok=True)
             probe_dna = root / "probe.dna"
             run_native(
                 None,
-                "from workbench.metahuman.dna_bake import bake;bake(*sys.argv[-5:])",
-                [bindings, source, authoring, root / "observed-cage.npz", probe_dna],
+                "from workbench.metahuman.dna_bake import bake;bake(*sys.argv[-6:])",
+                [
+                    bindings,
+                    source,
+                    authoring,
+                    root / "observed-cage.npz",
+                    probe_dna,
+                    constraints,
+                ],
                 threads=8,
                 timeout=400,
             )
@@ -178,8 +209,15 @@ def operate(project, case, stage):
         sample(root, archive)
         run_native(
             None,
-            "from workbench.metahuman.dna_bake import bake; bake(*sys.argv[-5:])",
-            [bindings, source, authoring, root / "observed-cage.npz", output],
+            "from workbench.metahuman.dna_bake import bake; bake(*sys.argv[-6:])",
+            [
+                bindings,
+                source,
+                authoring,
+                root / "observed-cage.npz",
+                output,
+                constraints,
+            ],
             threads=8,
             timeout=900,
         )
@@ -239,6 +277,60 @@ def operate(project, case, stage):
             timeout=3600,
             progress_dir=root / ("frames" if stage == "reel" else "portraits"),
         )
+    elif stage == "identity-measure" and "concept_comparison" in case:
+        from .portrait_review import measure
+
+        data = case["concept_comparison"]
+        run_native(
+            None,
+            "from workbench.metahuman.concept_groom import verify;verify(*sys.argv[-4:])",
+            [*args, appearance],
+            threads=4,
+            timeout=120,
+        )
+        previous = local(project, data["previous"])
+        for directory, material, label in (
+            (previous, local(project, data["previous_appearance"]), "previous"),
+            (root, appearance, "repeat"),
+        ):
+            run_native(
+                None,
+                "from workbench.metahuman.lookdev import run;b,d,r,a,e=sys.argv[-5:];run(b,d,r,None,mode='canonical-portrait-control',resolution=512,samples=28,appearance=a,evidence=e)",
+                [
+                    bindings,
+                    directory / case["dna_name"],
+                    directory,
+                    material,
+                    root / "meter-controls" / label,
+                ],
+                threads=8,
+                timeout=150,
+            )
+        for label, directory in (("candidate", root), ("previous", previous)):
+            run_native(
+                None,
+                "from workbench.metahuman.aperture import evaluate;evaluate(*sys.argv[-5:])",
+                [
+                    bindings,
+                    directory / case["dna_name"],
+                    directory,
+                    local(project, case["portrait_constraints"]),
+                    root / (label + "-aperture.json"),
+                ],
+                timeout=120,
+            )
+        run_native(
+            None,
+            "from workbench.metahuman.lid_contacts import compare;compare(*sys.argv[-5:])",
+            [*args, previous / case["dna_name"], previous],
+            timeout=120,
+        )
+        return measure(
+            project,
+            root,
+            previous,
+            json.loads(local(project, data["registration"]).read_text()),
+        )
     elif stage == "identity-measure":
         from .identity_review import measure
 
@@ -266,7 +358,7 @@ def operate(project, case, stage):
         from .movies import movies
         from .canonical_review import publish
 
-        movies(root)
+        movies(root, full_slow=bool(case.get("concept_comparison")))
         python = Path(case["native_python"]).resolve(strict=True)
 
         def verify_at(folder):
@@ -305,6 +397,43 @@ def operate(project, case, stage):
                 (appearance / "native-replay.json").write_bytes(data)
         else:
             verify_at(root)
+        if case.get("concept_comparison"):
+            import numpy as np
+
+            previous = local(project, case["concept_comparison"]["previous"])
+            native = json.loads((root / "native-replay.json").read_text())
+            prior = json.loads((previous / "native-replay.json").read_text())
+            if (
+                native["output_sha256"] != prior["output_sha256"]
+                or native["runtime"] != prior["runtime"]
+                or native["frames"] != prior["frames"]
+            ):
+                raise ValueError("Original and candidate native control outputs differ")
+            with (
+                np.load(previous / "performance.npz") as left,
+                np.load(root / "performance.npz") as right,
+            ):
+                equal = {
+                    name: bool(np.array_equal(left[name], right[name]))
+                    for name in left.files
+                }
+                if set(left.files) != set(right.files) or not all(equal.values()):
+                    raise ValueError(
+                        "Performance inputs, primary motion or animated outputs differ"
+                    )
+            (root / "performance-comparison.json").write_text(
+                json.dumps(
+                    {
+                        "previous_dna": prior["dna_sha256"],
+                        "candidate_dna": native["dna_sha256"],
+                        "shared_output_sha256": native["output_sha256"],
+                        "frames": native["frames"],
+                        "runtime": native["runtime"],
+                        "equal_arrays": equal,
+                    },
+                    indent=2,
+                )
+            )
         return {
             "review": publish(
                 root,

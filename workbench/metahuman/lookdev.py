@@ -33,7 +33,7 @@ def textures(dcc):
     return resolve
 
 
-def optics(role, texture, iris=None):
+def optics(role, texture, iris=None, lid_occlusion=0.24):
     from .conform import material
 
     if role in ("eyeLeft", "eyeRight", "teeth", "eyelashes"):
@@ -52,7 +52,7 @@ def optics(role, texture, iris=None):
             ao.samples = 8
             tree.links.new(tex.outputs[0], ao.inputs["Color"])
             occlusion = tree.nodes.new("ShaderNodeMixRGB")
-            occlusion.inputs[0].default_value = 0.24
+            occlusion.inputs[0].default_value = lid_occlusion
             tree.links.new(tex.outputs[0], occlusion.inputs[1])
             tree.links.new(ao.outputs["Color"], occlusion.inputs[2])
             tree.links.new(occlusion.outputs[0], shader.inputs["Base Color"])
@@ -220,7 +220,13 @@ def run(
         material_settings = json.loads((appearance / "material.json").read_text())
     eye_maps = appearance if material_settings else root / "lookdev"
     donor_eyes = {
-        k: optics(k, tex, eye_maps / (k + ".png")) for k in ("eyeLeft", "eyeRight")
+        k: optics(
+            k,
+            tex,
+            eye_maps / (k + ".png"),
+            material_settings.get("lid_occlusion", 0.24),
+        )
+        for k in ("eyeLeft", "eyeRight")
     }
     native_eyes = {k: meshes[k].data.materials[0] for k in donor_eyes}
     a = skin_graph(skin, root / "lookdev/ue-graphs", tex, meta["maps"])
@@ -412,6 +418,20 @@ def run(
     if showcase:
         eye = np.load(root.parent / "poses/neutral.npz")["eyeLeft"].mean(0)
     scene = studio(center, width, resolution, samples)
+    portrait_lights = []
+    if (
+        material_settings.get("portrait_softboxes")
+        or mode == "canonical-portrait-control"
+    ):
+        from mathutils import Vector
+
+        pivot = Vector(center)
+        # The original turnarounds keep the softboxes in the camera frame.
+        for light in (obj for obj in scene.objects if obj.type == "LIGHT"):
+            light.data.size *= 1.8
+            if light.data.shape == "RECTANGLE":
+                light.data.size_y *= 1.8
+            portrait_lights.append((light, light.location.copy() - pivot))
     scene.cycles.transparent_max_bounces = 12
     scene.render.use_persistent_data = True
     prefs = bpy.context.preferences.addons["cycles"].preferences
@@ -437,6 +457,16 @@ def run(
     if mode == "showcase-wrinkles":
         settings["glabella"] = (eye + np.array([0, -eye[1], 0.019]), 0.080, 0)
         settings["crow-feet"] = (eye + np.array([-0.006, 0.010, 0.002]), 0.068, 32)
+    if (
+        material_settings.get("concept_portraits")
+        or mode == "canonical-portrait-control"
+    ):
+        settings["right-profile"] = (center, width, -90)
+        settings["cheek-freckles"] = (
+            eye + np.array([-0.006, 0.008, -0.029]),
+            0.052,
+            30,
+        )
     scene.view_settings.view_transform = "AgX"
     scene.view_settings.look = "None"
 
@@ -478,6 +508,15 @@ def run(
         path.parent.mkdir(exist_ok=True, parents=True)
         target, scale, angle = settings[camera]
         scene.camera.data.ortho_scale = scale
+        if portrait_lights:
+            from mathutils import Matrix
+
+            rotation = Matrix.Rotation(np.deg2rad(angle), 3, "Z")
+            for light, offset in portrait_lights:
+                light.location = pivot + rotation @ offset
+                light.rotation_euler = (
+                    (pivot - light.location).to_track_quat("-Z", "Y").to_euler()
+                )
         view(scene, target, scale, angle)
         scene.render.filepath = str(path)
         bpy.ops.render.render(write_still=True)
@@ -551,9 +590,31 @@ def run(
         performer = NativePerformer(bindings, dna, root)
         neutral, outputs, _ = performer.evaluate({})
         apply_pose(dict(**neutral, weights=outputs[3]), "B")
+        if material_settings.get("concept_portraits"):
+            settings["brow-three-quarter"] = (eye + [0, 0, 0.010], 0.065, 45)
+            render(Path(evidence) / "brow-three-quarter.png", "brow-three-quarter")
         for camera in ("eye-front", "eye-profile", "eye-right", "front"):
             render(Path(evidence) / (camera + ".png"), camera)
 
+    elif mode == "canonical-portrait-control":
+        apply("neutral", "B")
+        for camera in ("front", "left-profile", "right-profile"):
+            render(Path(evidence) / (camera + ".png"), camera)
+    elif mode == "canonical-portrait-isolation":
+        apply("neutral", "B")
+        render(Path(evidence) / "profile.png", "left-profile")
+        beard.hide_render = True
+        render(Path(evidence) / "skin.png", "left-profile")
+        tree = b_mat.node_tree
+        shader = tree.nodes.get("Principled BSDF")
+        pigment = shader.inputs["Base Color"].links[0].from_socket
+        emission = tree.nodes.new("ShaderNodeEmission")
+        tree.links.new(pigment, emission.inputs["Color"])
+        output = next(
+            n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output
+        )
+        tree.links.new(emission.outputs[0], output.inputs["Surface"])
+        render(Path(evidence) / "diffuse.png", "left-profile")
     elif mode == "canonical-proof":
         apply("neutral", "source")
         for camera in settings:

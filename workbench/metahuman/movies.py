@@ -48,7 +48,7 @@ def encode(path, frames, rate, audio=None):
             for pkt in v.encode(av.VideoFrame.from_image(im)):
                 mux.mux(pkt)
             if audio is not None:
-                block = 48000 // FPS
+                block = int(Fraction(48000, 1) / rate)
                 sample = av.AudioFrame.from_ndarray(
                     audio[None, i * block : (i + 1) * block].copy(),
                     format="fltp",
@@ -88,7 +88,7 @@ def encode(path, frames, rate, audio=None):
     return result
 
 
-def movies(root):
+def movies(root, full_slow=False):
     root = Path(root)
     audio = soundtrack(dialogue(root))
     info = {}
@@ -128,9 +128,33 @@ def movies(root):
                     frame.save(root / "quarter-speed-poster.jpg", quality=94)
                 yield frame
 
-    info["quarter-speed"] = encode(
-        root / "quarter-speed.mp4", callouts(), Fraction(FPS, 4)
-    )
+    if full_slow:
+
+        def paired_frames():
+            for frame in range(COUNT):
+                views = [
+                    rgb(root / "frames" / v / f"{frame:04}.png")
+                    for v in ("front", "three-quarter")
+                ]
+                canvas = Image.new(
+                    "RGB", (sum(im.width for im in views), views[0].height)
+                )
+                canvas.paste(views[0])
+                canvas.paste(views[1], (views[0].width, 0))
+                if frame == 0:
+                    canvas.save(root / "quarter-speed-poster.jpg", quality=94)
+                yield canvas
+
+        info["quarter-speed"] = encode(
+            root / "quarter-speed.mp4",
+            paired_frames(),
+            Fraction(FPS, 4),
+            resample_poly(audio, 4, 1),
+        )
+    else:
+        info["quarter-speed"] = encode(
+            root / "quarter-speed.mp4", callouts(), Fraction(FPS, 4)
+        )
     if (root / "blink-macro").is_dir():
         frames = (rgb(root / "blink-macro" / f"{i:04}.png") for i in range(43, 64))
         info["blink-macro"] = encode(root / "blink-macro.mp4", frames, Fraction(FPS, 4))
