@@ -58,6 +58,28 @@ def plan(pilot, fit, output):
     return edits
 
 
+def portrait_edits(pilot, output, captures):
+    """Translate annotated cage/render margin pairs in a shared orthographic camera."""
+    output = Path(output)
+    registration = json.loads((Path(pilot) / "lookdev/registration.json").read_text())
+    basis = np.asarray(registration["rotation"])
+    handles = json.loads((output / "inspect-ue.json").read_text())["landmarks"]
+    edits = []
+    for row in captures["handles"]:
+        index = row["index"]
+        if not 0 <= index < len(handles):
+            raise ValueError("Unknown Character sculpt handle")
+        dz = (
+            (row["render_y"] - row["cage_y"]) * captures["width_m"] / captures["pixels"]
+        )
+        delta = np.array([0, 0, dz]) @ basis.T * 100
+        edits.append(
+            dict(index=index, delta=delta[[1, 0, 2]].tolist(), capture_dz_mm=dz * 1000)
+        )
+    (output / "lid-sculpt.json").write_text(json.dumps(edits, indent=2))
+    return edits
+
+
 def sample(source, output, resolution=512):
     from math import cos, radians, sin
 

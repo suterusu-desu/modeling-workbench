@@ -8,9 +8,12 @@ from urllib.parse import quote
 from ..portrait_parity import compare
 
 
-def publish(root, subject, dna, *, appearance=None):
+def publish(root, subject, dna, *, appearance=None, filename=None):
     root = Path(root).resolve()
-    page = root.parent / (root.name + "-review.html")
+    filename = filename or root.name + "-review.html"
+    if Path(filename).name != filename or not filename.endswith(".html"):
+        raise ValueError("Expected a local HTML review filename")
+    page = root.parent / filename
 
     def read(name):
         return json.loads((root / name).read_text())
@@ -69,7 +72,11 @@ def publish(root, subject, dna, *, appearance=None):
         raise ValueError(
             "Expected two complete synchronized reels and an independent replay"
         )
-    if appearance:
+    if (root / "identity-measures.json").is_file():
+        from .identity_review import panels
+
+        sections.extend(panels(root, gallery, url))
+    elif appearance:
         appearance = Path(appearance)
         from .concept_review import panels
 
@@ -87,6 +94,13 @@ def publish(root, subject, dna, *, appearance=None):
         )
         + "</details>"
     )
+    if "blink-macro" in movies:
+        sections.append(
+            "<h3>Acting blink at native eye resolution</h3>"
+            + video(
+                root / "blink-macro.mp4", "Performance frames 43–63 at quarter speed"
+            )
+        )
     sections.append(
         '<h2 id="parity">Neutral likeness</h2><p>Each row uses the same orthographic camera, lighting and color management. Select any image to see its original pixels.</p>'
     )
@@ -187,7 +201,7 @@ def publish(root, subject, dna, *, appearance=None):
     )
     lash = read("lash-contacts.json")
     sections.append(
-        f"<p>Central contacting lash-card pairs decreased from {lash['Showcase']['central_root_card_pairs']} to {lash['Canonical']['central_root_card_pairs']} at full closure. Intersecting triangle pairs decreased from {lash['Showcase']['central_root_triangle_pairs']} to {lash['Canonical']['central_root_triangle_pairs']}.</p>"
+        f"<p>Central contacting lash-card pairs changed from {lash['Showcase']['central_root_card_pairs']} to {lash['Canonical']['central_root_card_pairs']} at full closure. Intersecting triangle pairs changed from {lash['Showcase']['central_root_triangle_pairs']} to {lash['Canonical']['central_root_triangle_pairs']}.</p>"
     )
     if (root / "lookdev/curves.json").is_file():
         sections.append("<h3>Half-blink upper-lid error</h3><ul>")
@@ -248,7 +262,8 @@ def publish(root, subject, dna, *, appearance=None):
     )
     css = ":root{color-scheme:dark}body{background:#1c1c1b;color:#f1ede6;font:16px/1.55 system-ui,sans-serif;margin:auto;max-width:1250px;padding:3vw}h1{font:4.4rem Georgia;margin:0}h2{margin-top:2.5rem}nav,.links{display:flex;flex-wrap:wrap;gap:1rem}a,summary{color:#e7bd8e}.row{display:flex;flex-wrap:wrap;gap:12px}figure{margin:0;flex:1 1 220px}img,video{width:100%;height:auto}figcaption{color:#d0c4b9}table{border-collapse:collapse}td,th{padding:.45em .9em;border-bottom:1px solid #555;text-align:left}button,summary{margin:10px 8px 5px 0;cursor:pointer}details{max-width:750px}p{max-width:92ch}"
     js = "const [a,b]=document.querySelectorAll('video');document.getElementById('play').onclick=()=>{a.currentTime=b.currentTime=0;b.muted=true;a.play();b.play()};document.getElementById('pause').onclick=()=>{a.pause();b.pause()}"
-    page.write_text(
+    pending_page = page.with_suffix(".pending.html")
+    pending_page.write_text(
         '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'
         + name
         + " · canonical review</title><style>"
@@ -260,4 +275,5 @@ def publish(root, subject, dna, *, appearance=None):
         + "</script></html>",
         encoding="utf8",
     )
+    pending_page.replace(page)
     return str(page)

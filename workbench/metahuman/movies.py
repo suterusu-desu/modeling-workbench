@@ -131,6 +131,9 @@ def movies(root):
     info["quarter-speed"] = encode(
         root / "quarter-speed.mp4", callouts(), Fraction(FPS, 4)
     )
+    if (root / "blink-macro").is_dir():
+        frames = (rgb(root / "blink-macro" / f"{i:04}.png") for i in range(43, 64))
+        info["blink-macro"] = encode(root / "blink-macro.mp4", frames, Fraction(FPS, 4))
     (root / "movies.json").write_text(json.dumps(info, indent=2))
 
 

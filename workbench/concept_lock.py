@@ -611,36 +611,54 @@ def requests(project, spec, root):
     views = spec["views"]
     if not 1 <= len(views) <= 4 or not set(views) <= ANGLES.keys():
         raise ValueError("Use one to four named guide views")
-    import shutil
+    import hashlib
 
-    references = root / "references"
-    references.mkdir(exist_ok=True)
-    for name, path in spec["concepts"].items():
-        if not name or Path(name).name != name:
-            raise ValueError("Use a single concept view name")
-        source = local(project, path).resolve(strict=True)
-        shutil.copy2(source, references / (name + source.suffix.lower()))
+    # Mesh guides stay local. Generation accepts only original acquisition inputs.
+    # Only hash-pinned original art in the project's turnaround is eligible.
+    approved = {}
+    originals = {}
+    for name, relative in spec["concepts"].items():
+        source = local(project, relative).resolve(strict=True)
+        if not source.is_relative_to(Path(project).resolve() / "turnaround"):
+            raise ValueError("Generation inputs must come from the original turnaround")
+        if source.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+            raise ValueError("Expected an original turnaround image")
+        with source.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        receipt = source.parent / "provenance.json"
+        if not receipt.is_file():
+            raise ValueError("Missing original turnaround acquisition receipt")
+        provenance = json.loads(receipt.read_text(encoding="utf-8-sig")).get(
+            source.stem, {}
+        )
+        if provenance.get("sha256") != digest:
+            raise ValueError("Generation requires a verified original concept digest")
+        approved[name] = digest
+        originals[name] = source
     result = []
     for name, output in views.items():
-        guide = root / name / "clay.png"
-        if not guide.is_file():
-            raise FileNotFoundError(guide)
-        concept = (
-            spec["concepts"].get(name)
-            or spec["concepts"].get(name.split("-")[0])
-            or spec["concepts"]["front"]
+        key = next(
+            (k for k in (name, name.split("-")[0], "front") if k in originals), None
         )
-        ref = local(project, concept).resolve(strict=True)
-        prompt = spec.get("generation_prompts", {}).get(
-            name,
-            f"Paint the diffuse skin pigment into the exact {name} clay camera grid. Match the referenced concept complexion, pores and freckles. Preserve silhouette, margins and framing. Uniform delit diffuse reflectance, shaved facial skin, bare brow skin, naturally stippled scalp. "
-            + spec.get("appearance_brief", ""),
+        if key is None:
+            raise ValueError("Missing original concept for view")
+        ref = originals[key]
+        prompt = (
+            f"Use the supplied original {name} turnaround as the camera and identity reference. "
+            "Preserve silhouette, margins, and framing. Produce evenly lit diffuse skin, "
+            "shaved facial and brow skin, fine pores and naturally stippled scalp. "
+            + spec.get("appearance_brief", "")
         )
         dest = local(project, output)
+        if dest in originals.values() or dest.is_relative_to(
+            Path(project).resolve() / "turnaround"
+        ):
+            raise ValueError("Generated images require a separate destination")
         result.append(
             {
                 "view": name,
-                "references": [str(guide), str(ref)],
+                "references": [str(ref)],
+                "original_sha256": approved[key],
                 "prompt": prompt,
                 "output": str(dest),
                 "status": "saved" if dest.is_file() else "needs image",

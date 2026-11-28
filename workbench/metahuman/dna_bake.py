@@ -77,14 +77,60 @@ def project(head, tri, eyes, lip, source, faces):
     return delta * cutoff[:, None], weight * cutoff
 
 
-def straight(points, surface):
-    from mathutils import Vector
+def hood_relief(head, tri, eyes, source, faces):
+    """Match visible supratarsal depth to the cage, keeping the convex globe clearance."""
+    from mathutils.bvhtree import BVHTree
 
-    angles = np.radians(eye_axis(points, surface))
-    axis = Vector([1, *np.tan(angles)])
-    rot = np.array(axis.rotation_difference(Vector((1, 0, 0))).to_matrix())
-    center = points.mean(0)
-    return (points - center) @ rot.T + center
+    donor = BVHTree.FromPolygons(source.tolist(), faces.tolist(), all_triangles=True)
+    skin = BVHTree.FromPolygons(head.tolist(), tri.tolist(), all_triangles=True)
+    shift = np.zeros_like(head)
+    weights = np.zeros(len(head))
+    for eye in eyes:
+        center = eye.mean(0)
+        radius = np.ptp(eye[:, 1]) / 2
+        local = (head - center) / radius
+        support = (
+            smooth((local[:, 2] - 0.22) / 0.25)
+            * smooth((1.5 - local[:, 2]) / 0.4)
+            * smooth((1.48 - abs(local[:, 1])) / 0.40)
+            * smooth((local[:, 0] - 0.28) / 0.32)
+        )
+        for i in np.flatnonzero(support):
+            x, y, z = head[i]
+            origin = (1, y, z)
+            front = skin.ray_cast(origin, (-1, 0, 0))[0]
+            target = donor.ray_cast(origin, (-1, 0, 0))[0]
+            if front is None or target is None or abs(front.x - x) > 0.00024:
+                continue
+            # Preserve the clearance of the anterior dome and reject wrong-surface hits.
+            if abs(target.x - x) > 0.006:
+                continue
+            shell = max(0.0, 1 - local[i, 1] ** 2 - local[i, 2] ** 2)
+            limit = center[0] + radius * np.sqrt(shell) + 0.0005 if shell else -1.0
+            shift[i, 0] = max(np.clip(target.x - x, -0.003, 0.003), min(0, limit - x))
+            weights[i] = support[i]
+    return fair(shift, tri, 2) * weights[:, None]
+
+
+def straight(points, surface):
+    # The posterior-sclera sample changes with head-space x. Refit after each
+    # rotation, using doubles to retain sub-degree corrections near identity.
+    xyz = np.asarray(points, dtype=np.float64).copy()
+    center = xyz.mean(0)
+    for _ in range(8):
+        angles = np.radians(eye_axis(xyz, surface))
+        if np.max(np.abs(angles)) < np.deg2rad(0.003):
+            break
+        axis = np.r_[1.0, np.tan(angles)]
+        axis /= np.linalg.norm(axis)
+        cross = np.cross(axis, [1.0, 0.0, 0.0])
+        x, y, z = cross
+        skew = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+        rotation = np.eye(3) + skew + skew @ skew / (1 + axis[0])
+        xyz = (xyz - center) @ rotation.T + center
+    if np.max(np.abs(eye_axis(xyz, surface))) >= 0.02:
+        raise ValueError("Unable to align the neutral pupil and posterior globe")
+    return xyz
 
 
 def write_native(path, reader, vertices, translations, targets, gains, advance=0.0):
@@ -156,6 +202,16 @@ def bake(bindings, dna_path, showcase, archive, output):
         observed,
     )
     neutral["head"] += delta
+    if base.cal.get("portrait_registration"):
+        # The closed corrective below targets the original posed dome; this
+        # neutral crease transfer vanishes at closure.
+        neutral["head"] += hood_relief(
+            neutral["head"],
+            base.tri["head"],
+            [neutral[k] for k in ("eyeLeft", "eyeRight")],
+            source,
+            observed,
+        )
     inverse_basis = np.linalg.inv(base.basis)
     indices = {
         reader.getMeshName(i).split("_")[0]: i for i in reader.getMeshIndicesForLOD(0)
@@ -291,4 +347,7 @@ def bake(bindings, dna_path, showcase, archive, output):
         ),
         "input_registration": str(archive),
     }
-    (output.parent / "bake.json").write_text(json.dumps(receipt, indent=2))
+    (
+        output.parent
+        / ("probe-bake.json" if output.name == "probe.dna" else "bake.json")
+    ).write_text(json.dumps(receipt, indent=2))

@@ -140,9 +140,32 @@ class Performer(NativePerformer):
         )
         for k in geom:
             geom[k] += self.offsets[k] @ head_rot
+        if "portrait_registration" in self.cal:
+            self.register_portrait(geom)
         if clear:
             self.clearance(geom)
         return geom, out, raw
+
+    def register_portrait(self, geom):
+        """Register photographed socket depth and aperture before native serialization.
+
+        The globe moves rigidly with its socket. Compress the lid envelope about
+        the measured upper margin, fading the adjustment into stationary bone.
+        """
+        for role, fit in self.cal["portrait_registration"].items():
+            eye = geom[role]
+            center = eye.mean(0).copy()
+            radius = np.ptp(eye[:, 1]) / 2
+            for key in ("head", role, "eyeshell", "eyeEdge", "eyelashes", "cartilage"):
+                points = geom[key]
+                distance = np.linalg.norm(points - center, axis=1) / radius
+                w = np.clip((2.75 - distance) / 1.1, 0, 1)
+                w = w * w * (3 - 2 * w)
+                shift = np.broadcast_to(fit["translation_m"], points.shape).copy()
+                if key != role and key != "eyeshell":
+                    pivot = fit["upper_margin_z_m"]
+                    shift[:, 2] += (points[:, 2] - pivot) * (fit["aperture_scale"] - 1)
+                points += w[:, None] * shift
 
     def clearance(self, geom):
         from mathutils.bvhtree import BVHTree
@@ -200,7 +223,7 @@ class Performer(NativePerformer):
                         pts[i, 0] += lift
 
 
-def rest_aperture(bindings, dna, root):
+def rest_aperture(bindings, dna, root, target=0.225):
     p = Performer(bindings, dna, root)
     p.cal.pop("rest_blink", None)
     samples = []
@@ -212,7 +235,7 @@ def rest_aperture(bindings, dna, root):
         )
         samples.append(p.aperture(geom))
     p.cal["rest_blink"] = {
-        s: float(np.interp(0.225, [row[s] for row in samples], values)) for s in "LR"
+        s: float(np.interp(target, [row[s] for row in samples], values)) for s in "LR"
     }
     p.cal["iris_coverage_before"] = samples[2]
     p.cal["iris_coverage_after"] = p.aperture(p.evaluate({})[0])

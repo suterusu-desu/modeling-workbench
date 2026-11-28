@@ -95,3 +95,31 @@ def test_material_case_refuses_to_rebake_or_use_another_rig(tmp_path):
     (root / "head.dna").write_bytes(b"other")
     with pytest.raises(ValueError, match="read-only DNA"):
         run(tmp_path, "case.json", "reel")
+
+
+def test_generation_references_only_hash_pinned_turnaround(tmp_path):
+    from hashlib import sha256
+
+    folder = tmp_path / "turnaround"
+    folder.mkdir()
+    concept = folder / "front.png"
+    Image.new("RGB", (8, 8), "tan").save(concept)
+    output = tmp_path / "exports"
+    output.mkdir()
+    (output / "clay.png").write_bytes(concept.read_bytes())
+    spec = dict(
+        views={"front": "exports/generated.png"},
+        concepts={"front": "turnaround/front.png"},
+    )
+    (folder / "provenance.json").write_text(
+        json.dumps({"front": {"sha256": sha256(concept.read_bytes()).hexdigest()}})
+    )
+    result = lock.requests(tmp_path, spec, output)
+    assert result["requests"][0]["references"] == [str(concept)]
+    spec["concepts"]["front"] = "exports/clay.png"
+    with pytest.raises(ValueError, match="original turnaround"):
+        lock.requests(tmp_path, spec, output)
+    spec["concepts"]["front"] = "turnaround/front.png"
+    concept.write_bytes(b"substituted")
+    with pytest.raises(ValueError, match="verified original"):
+        lock.requests(tmp_path, spec, output)

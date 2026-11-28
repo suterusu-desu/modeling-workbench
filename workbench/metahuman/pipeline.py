@@ -11,6 +11,10 @@ from ..workspace import local
 
 def run(project, specification, stage):
     case = json.loads(local(project, specification).read_text(encoding="utf-8-sig"))
+    return operate(project, case, stage)
+
+
+def operate(project, case, stage):
     root = local(project, case["output"])
     showcase = local(project, case["showcase"])
     baseline = local(project, case["pilot"])
@@ -30,15 +34,44 @@ def run(project, specification, stage):
         import hashlib
 
         if (
-            stage == "bake"
+            stage in ("bake", "identity-probe", "identity-solve")
             or hashlib.sha256(output.read_bytes()).hexdigest()
             != case["approved_dna_sha256"]
         ):
             raise ValueError("This material case requires the approved, read-only DNA")
-    if stage in ("groom", "skin-check") and appearance is None:
+    if (
+        stage
+        in (
+            "groom",
+            "skin-check",
+            "identity-material",
+            "identity-probe",
+            "identity-solve",
+        )
+        and appearance is None
+    ):
         raise ValueError(
             "Set a project-relative appearance folder in the canonical case"
         )
+    if stage == "identity-solve":
+        from .identity_fit import solve
+
+        return solve(
+            case, root, lambda trial: operate(project, trial, "identity-probe")
+        )
+    if stage == "identity-material":
+        from .identity_material import prepare
+
+        recipe = case["identity_material"]
+        prepare(
+            root,
+            local(project, recipe["previous"]),
+            appearance,
+            recipe["diffuse_gain"],
+            recipe["iris_gain"],
+            recipe.get("scalp"),
+        )
+        return {"material": str(appearance / "material.json")}
     if stage == "groom":
         from .concept_groom import build
 
@@ -74,31 +107,79 @@ def run(project, specification, stage):
                 progress_dir=dest,
             )
         return {"output": str(appearance), "stage": stage}
-    if stage == "bake":
+    if stage in ("bake", "identity-probe"):
         from .cage_groom import sample, clean_footprint
         from .media import dialogue
 
-        # Copy portable inputs when no pre-existing project binding supplies them.
-        for folder in ("input", "ue-dcc-export", "lookdev/ue-graphs"):
-            dest = root / folder
-            if not dest.exists():
-                shutil.copytree(showcase / folder, dest)
-        for name in [
-            "speech.json",
-            dialogue(showcase).name,
-            "anatomy.json",
-            "lookdev/registration.json",
-            "lookdev/source-registration.json",
-            "lookdev/eyeLeft.png",
-            "lookdev/eyeRight.png",
-        ]:
-            (root / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(showcase / name, root / name)
+        if stage == "bake":
+            # Copy portable inputs when no pre-existing project binding supplies them.
+            for folder in ("input", "ue-dcc-export", "lookdev/ue-graphs"):
+                dest = root / folder
+                if not dest.exists():
+                    shutil.copytree(showcase / folder, dest)
+            for name in [
+                "speech.json",
+                dialogue(showcase).name,
+                "anatomy.json",
+                "lookdev/registration.json",
+                "lookdev/source-registration.json",
+                "lookdev/eyeLeft.png",
+                "lookdev/eyeRight.png",
+            ]:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(showcase / name, root / name)
+        authoring = showcase
+        if "neutral_iris_coverage" in case:
+            target = float(case["neutral_iris_coverage"])
+            if not 0 < target < 1:
+                raise ValueError("Iris coverage must be a fraction")
+            authoring = root / "authoring"
+            for name in (
+                "calibration.json",
+                "lookdev/registration.json",
+                "lookdev/receiver.npy",
+            ):
+                dest = authoring / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(showcase / name, dest)
+            if "portrait_registration" in case:
+                calibration = authoring / "calibration.json"
+                data = json.loads(calibration.read_text())
+                data["portrait_registration"] = case["portrait_registration"]
+                calibration.write_text(json.dumps(data, indent=2))
+            run_native(
+                None,
+                "from workbench.metahuman.calibration import rest_aperture; "
+                "b,d,r,t=sys.argv[-4:];rest_aperture(b,d,r,float(t))",
+                [bindings, source, authoring, target],
+                timeout=180,
+            )
+        if stage == "identity-probe":
+            probe = root / "fit-probe"
+            probe.mkdir(exist_ok=True)
+            probe_dna = root / "probe.dna"
+            run_native(
+                None,
+                "from workbench.metahuman.dna_bake import bake;bake(*sys.argv[-5:])",
+                [bindings, source, authoring, root / "observed-cage.npz", probe_dna],
+                threads=8,
+                timeout=400,
+            )
+            run_native(
+                None,
+                "from workbench.metahuman.lookdev import run;"
+                "b,d,r,a,e=sys.argv[-5:];run(b,d,r,None,mode='canonical-identity-probe',"
+                "resolution=512,samples=28,appearance=a,evidence=e)",
+                [bindings, probe_dna, root, appearance, probe],
+                threads=8,
+                timeout=150,
+            )
+            return {"probe": str(probe)}
         sample(root, archive)
         run_native(
             None,
             "from workbench.metahuman.dna_bake import bake; bake(*sys.argv[-5:])",
-            [bindings, source, showcase, root / "observed-cage.npz", output],
+            [bindings, source, authoring, root / "observed-cage.npz", output],
             threads=8,
             timeout=900,
         )
@@ -158,6 +239,29 @@ def run(project, specification, stage):
             timeout=3600,
             progress_dir=root / ("frames" if stage == "reel" else "portraits"),
         )
+    elif stage == "identity-measure":
+        from .identity_review import measure
+
+        recipe = case["identity_material"]
+        refs = root / "references"
+        refs.mkdir(exist_ok=True)
+        for view in ("front", "left"):
+            shutil.copyfile(
+                local(project, recipe["concepts"][view]), refs / (view + ".png")
+            )
+        previous = local(project, recipe["baseline"])
+        run_native(
+            None,
+            "from workbench.metahuman.lid_contacts import compare;compare(*sys.argv[-5:])",
+            [*args, previous / case["dna_name"], previous],
+            timeout=120,
+        )
+        return measure(
+            root,
+            local(project, recipe["baseline"]),
+            refs / "front.png",
+            case["identity_measurements"],
+        )
     elif stage == "publish":
         from .movies import movies
         from .canonical_review import publish
@@ -202,7 +306,13 @@ def run(project, specification, stage):
         else:
             verify_at(root)
         return {
-            "review": publish(root, case["character"], output, appearance=appearance)
+            "review": publish(
+                root,
+                case["character"],
+                output,
+                appearance=appearance,
+                filename=case.get("review_filename"),
+            )
         }
     else:
         raise ValueError("Choose bake, proof, reel or publish")

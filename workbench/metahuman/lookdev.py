@@ -214,9 +214,13 @@ def run(
             obj.data.materials.append(skin)
         else:
             obj.data.materials.append(optics(role, tex))
+    appearance = Path(appearance) if appearance else None
+    material_settings = {}
+    if appearance and (appearance / "material.json").is_file():
+        material_settings = json.loads((appearance / "material.json").read_text())
+    eye_maps = appearance if material_settings else root / "lookdev"
     donor_eyes = {
-        k: optics(k, tex, root / "lookdev" / (k + ".png"))
-        for k in ("eyeLeft", "eyeRight")
+        k: optics(k, tex, eye_maps / (k + ".png")) for k in ("eyeLeft", "eyeRight")
     }
     native_eyes = {k: meshes[k].data.materials[0] for k in donor_eyes}
     a = skin_graph(skin, root / "lookdev/ue-graphs", tex, meta["maps"])
@@ -245,7 +249,6 @@ def run(
         ix, iy = np.clip((coordinates * 256).astype(int), 0, 255).T
         return np.median(px[iy, ix, :3], axis=0)
 
-    appearance = Path(appearance) if appearance else None
     albedo = appearance / "albedo.png" if appearance else root / "lookdev/albedo.png"
     gain = samples_at(albedo) / samples_at(tex("head_color"))
     if not np.isfinite(gain).all() or np.any(gain <= 0):
@@ -375,7 +378,9 @@ def run(
             gloss.outputs[0], tree.nodes.get("Principled BSDF").inputs["Roughness"]
         )
         if canonical:
-            bind_surface_maps(b_mat, root / "lookdev", gloss.outputs[0])
+            bind_surface_maps(
+                b_mat, root / "lookdev", gloss.outputs[0], material_settings
+            )
         else:
             update_brow = brow_hair(root, vertices, head_tri)
             trim_lashes = trim(
@@ -453,6 +458,10 @@ def run(
             meshes[role].data.materials[0] = (
                 donor_eyes[role] if look == "B" else native_eyes[role]
             )
+        if look == "B" and material_settings.get("cornea_on_globe"):
+            # Coat and eyelid AO are evaluated on the convex eye. The separate
+            # tearline remains wet; a second glossy shell would shade lid skin.
+            meshes["eyeshell"].hide_render = True
         beard.hide_render = look != "B"
         if donor is not None:
             donor.hide_render = look != "source"
@@ -536,6 +545,15 @@ def run(
             ):
                 render(target / label / (cam + ".png"), cam)
         render(target / "repeat/front.png", "front")
+    elif mode == "canonical-identity-probe":
+        from .calibration import NativePerformer
+
+        performer = NativePerformer(bindings, dna, root)
+        neutral, outputs, _ = performer.evaluate({})
+        apply_pose(dict(**neutral, weights=outputs[3]), "B")
+        for camera in ("eye-front", "eye-profile", "eye-right", "front"):
+            render(Path(evidence) / (camera + ".png"), camera)
+
     elif mode == "canonical-proof":
         apply("neutral", "source")
         for camera in settings:
@@ -553,6 +571,7 @@ def run(
                 ("beard-front", 0),
                 ("beard-three-quarter", 45),
                 ("brow-three-quarter", 45),
+                *((("brow-front", 0),) if material_settings else ()),
             ):
                 center = (
                     settings["beard"][0]
@@ -568,11 +587,30 @@ def run(
                 render(out / "B/neutral" / (camera + ".png"), camera)
                 beard.hide_render = True
                 render(out / "without-fibers/neutral" / (camera + ".png"), camera)
-        for key, _ in acting_poses():
+        for key, geometry in acting_poses():
+            if material_settings:
+                settings["acting-brow"] = (
+                    geometry["eyeLeft"].mean(0) + [0, 0, 0.010],
+                    0.065,
+                    45,
+                )
+                render(out / "B" / key / "brow.png", "acting-brow")
             render(out / "B" / key / "beard.png", "beard")
             beard.hide_render = True
             render(out / "without-fibers" / key / "beard.png", "beard")
             beard.hide_render = False
+        if material_settings:
+            from .calibration import NativePerformer
+            from .performance import FPS, performance
+
+            performer = NativePerformer(bindings, dna, root)
+            speech = json.loads((root / "speech.json").read_text())
+            for frame in range(43, 64):
+                controls, neck = performance(frame / FPS, FPS, speech)
+                geometry, outputs, _ = performer.evaluate(controls, neck)
+                apply_pose(dict(**geometry, weights=outputs[3]), "B")
+                settings["acting-eye"] = (geometry["eyeLeft"].mean(0), 0.046, 0)
+                render(root / "blink-macro" / f"{frame:04}.png", "acting-eye")
     elif mode == "showcase-proof":
         for label in ("neutral", "32", "40", "jaw-open", "gaze-left", "gaze-right"):
             apply(label, "B")
@@ -660,7 +698,7 @@ def run(
         raise ValueError(mode)
 
 
-def bind_surface_maps(material, folder, native_roughness):
+def bind_surface_maps(material, folder, native_roughness, settings=None):
     """Apply scan roughness and short-range occlusion through the same native-skin mask."""
     import bpy
 
@@ -694,14 +732,31 @@ def bind_surface_maps(material, folder, native_roughness):
     tree.links.new(valid.outputs[0], mix.inputs[0])
     tree.links.new(native_roughness, mix.inputs[1])
     tree.links.new(rough.outputs[0], mix.inputs[2])
-    tree.links.new(mix.outputs[0], bs.inputs["Roughness"])
+    roughness = mix.outputs[0]
+    if settings:
+        remap = tree.nodes.new("ShaderNodeMapRange")
+        tree.links.new(roughness, remap.inputs["Value"])
+        remap.inputs["To Min"].default_value, remap.inputs["To Max"].default_value = (
+            settings["roughness"]
+        )
+        dry = tree.nodes.new("ShaderNodeMixRGB")
+        tree.links.new(coverage.outputs["Fac"], dry.inputs[0])
+        tree.links.new(native_roughness, dry.inputs[1])
+        tree.links.new(remap.outputs["Result"], dry.inputs[2])
+        roughness = dry.outputs[0]
+        bs.inputs["Specular IOR Level"].default_value = settings["specular_ior_level"]
+        bs.inputs["Subsurface Weight"].default_value = settings["subsurface_weight"]
+        bs.inputs["Subsurface Scale"].default_value = 0.0013
+        normal = bs.inputs["Normal"].links[0].from_node
+        normal.inputs["Strength"].default_value = settings["normal_strength"]
+    tree.links.new(roughness, bs.inputs["Roughness"])
     color = bs.inputs["Base Color"].links[0].from_socket
     cavity = image("cavity")
     blend = tree.nodes.new("ShaderNodeMixRGB")
     blend.blend_type = "MULTIPLY"
     strength = tree.nodes.new("ShaderNodeMath")
     strength.operation = "MULTIPLY"
-    strength.inputs[1].default_value = 0.18
+    strength.inputs[1].default_value = (settings or {}).get("cavity_strength", 0.18)
     tree.links.new(valid.outputs[0], strength.inputs[0])
     tree.links.new(strength.outputs[0], blend.inputs[0])
     tree.links.new(color, blend.inputs[1])

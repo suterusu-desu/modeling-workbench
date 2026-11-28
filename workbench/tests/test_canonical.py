@@ -74,3 +74,51 @@ def test_standalone_replay_rejects_changed_facial_outputs(tmp_path, monkeypatch)
     np.savez(tmp_path / "performance.npz", names=["blink"], controls=sequence[::-1])
     with pytest.raises(ValueError, match="native outputs differ"):
         replay.verify(None, dna, tmp_path)
+
+
+def test_gaze_correction_resolves_sub_degree_yaw():
+    from types import SimpleNamespace
+    from workbench.metahuman.dna_bake import straight
+    from workbench.metahuman.performance import eye_axis
+
+    rng = np.random.default_rng(17)
+    shell = rng.normal(size=(500, 3))
+    shell /= np.linalg.norm(shell, axis=1)[:, None]
+    points = np.vstack([shell, [1, 0.0008, -0.0007]])
+    uv = np.ones((len(points), 2))
+    uv[-1] = 0.5
+    surface = SimpleNamespace(faces=[np.arange(len(points))], uv=uv)
+    corrected = straight(points, surface)
+    assert np.max(abs(eye_axis(corrected, surface))) < 0.015
+    np.testing.assert_allclose(points.mean(0), corrected.mean(0), atol=1e-9)
+
+
+def test_excluded_whisker_footprint_keeps_neighboring_donor_skin(tmp_path):
+    from PIL import Image
+    from workbench.metahuman.identity_material import pigment
+
+    cage = np.full((512, 512, 4), [190, 155, 135, 255], "u1")
+    mask = np.zeros((512, 512), "u1")
+    mask[148:364, 148:364] = 255
+    cage[mask > 0, :3] = 17
+    Image.fromarray(cage).save(tmp_path / "cage.png")
+    Image.fromarray(mask).save(tmp_path / "excluded.png")
+    Image.new("RGBA", (512, 512), (132, 76, 48, 255)).save(tmp_path / "clean.png")
+    pigment(
+        tmp_path / "cage.png",
+        tmp_path / "clean.png",
+        tmp_path / "excluded.png",
+        tmp_path / "skin.png",
+        [1, 1, 1],
+    )
+    data = np.asarray(Image.open(tmp_path / "skin.png"))
+    np.testing.assert_allclose(data[256, 256, :3], [190, 155, 135], atol=2)
+
+
+def test_aperture_uses_native_pixels_and_preserves_subpixel_edges():
+    from workbench.metahuman.identity_review import margins
+
+    im = np.full((96, 64, 3), 190, "u1")
+    im[24:60] = 35
+    a, b = margins(im, 32, [(18, 31, -1), (54, 67, 1)])
+    assert b - a == pytest.approx(36, abs=0.02)
