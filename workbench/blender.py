@@ -162,7 +162,7 @@ def worker(config):
         from workbench import hero
 
         result = (
-            hero.derive(out, job["hero_triangles"])
+            hero.derive(out, job["hero_triangles"], job.get("slot"))
             if "hero_triangles" in job
             else hero.bind_donor(job["ultra_rig_donor"], out)
         )

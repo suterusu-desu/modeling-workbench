@@ -7,12 +7,13 @@ from .face_fit import activate, points
 from .blender import load_asset
 
 
-def derive(out, target_count):
+def derive(out, target_count, slot=None):
     sources = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     counts = [sum(p.loop_total - 2 for p in o.data.polygons) for o in sources]
     raw = sum(counts)
-    if len(sources) < 2 or not 1000 <= target_count <= 150000:
-        raise ValueError("Expected segmented geometry and a per-slot runtime budget")
+    minimum = 1 if slot in {"head", "garment"} else 2
+    if len(sources) < minimum or not 1000 <= target_count <= 150000:
+        raise ValueError("Expected source geometry for the selected part and a runtime budget")
     heroes = []
     for obj, count in zip(sources, counts, strict=True):
         if count < 1:

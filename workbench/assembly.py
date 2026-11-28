@@ -18,7 +18,7 @@ def derive_part(root, key, triangles):
         raise ValueError("Use a registered, unchanged segmented part")
     with ws.artifact(root, "edits") as out:
         report = blender.run(
-            {"source": str(source), "hero_triangles": triangles, "output": str(out)},
+            {"source": str(source), "hero_triangles": triangles, "slot": entry["slot"], "output": str(out)},
             timeout=1200,
         )
         result = {
