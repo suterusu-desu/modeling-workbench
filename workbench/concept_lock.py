@@ -97,14 +97,14 @@ def save_rgb(path, array):
     Image.fromarray(np.clip(np.rint(array), 0, 255).astype("uint8")).save(path)
 
 
-def guides(mesh, albedo, out, center, width, size, yaw_offset=0, extra_views=None):
+def guides(mesh, albedo, out, center, width, size, yaw_offset=0):
     from PIL import Image
     from .skin_transfer import lookup
 
     with np.load(mesh) as archive:
         geo = dict(archive)
     color = np.array(Image.open(albedo).convert("RGB"))
-    for name, angle in (ANGLES | (extra_views or {})).items():
+    for name, angle in ANGLES.items():
         angle += yaw_offset
         folder = out / name
         folder.mkdir(exist_ok=True, parents=True)
@@ -167,7 +167,6 @@ def run(project, specification, stage):
             spec["width"],
             spec.get("guide_size", 1024),
             spec.get("yaw_offset", 0),
-            {"back": 180} if "back" in spec.get("local_views", {}) else None,
         )
     elif stage == "requests":
         return requests(project, spec, root)
@@ -297,12 +296,6 @@ def project_views(project, spec, root):
     views = spec["views"]
     if not 1 <= len(views) <= 4 or not set(views) <= ANGLES.keys():
         raise ValueError("Use one to four named guide views")
-    local_views = spec.get("local_views", {})
-    if not set(local_views) <= (set(ANGLES) | {"back"}) or set(views) & set(
-        local_views
-    ):
-        raise ValueError("Unknown supplemental projection camera")
-    views = views | local_views
     with np.load(root / "surface.npz") as data:
         geo = dict(data)
     size = spec.get("size", 4096)
@@ -316,39 +309,12 @@ def project_views(project, spec, root):
         raise ValueError("normal_power must be positive")
     for name, path in views.items():
         folder = root / name
-        image = Image.open(local(project, path))
-        exclusions = spec.get("exclude_polygons", {}).get(name, [])
-        if exclusions:
-            from PIL import ImageDraw
-
-            keep = Image.new("L", image.size, 255)
-            draw = ImageDraw.Draw(keep)
-            for polygon in exclusions:
-                draw.polygon([tuple(point) for point in polygon], fill=0)
-            registered, valid = register_view(
-                folder, image, spec["alignment"][name], labels=np.asarray(keep)
-            )
-            inside = (valid > 0) & (np.ptp(registered.astype("i2"), axis=2) > 16)
-            valid = np.clip(
-                cv2.distanceTransform(inside.astype("u1"), cv2.DIST_L2, 3) / 24, 0, 1
-            )
-            registered = registered.astype("f4")
-        else:
-            registered, valid = register_view(folder, image, spec["alignment"][name])
+        registered, valid = register_view(
+            folder, Image.open(local(project, path)), spec["alignment"][name]
+        )
         # Separate diffuse tone, mottling, and pore-scale pigment before view fusion.
         mid = cv2.GaussianBlur(registered, (0, 0), 2.2)
         low = cv2.GaussianBlur(mid, (0, 0), 18)
-        if "capture_detail" in spec:
-            # Limit broad illumination variation while retaining source sunspots
-            # and the signed local contrast of lines and pores at capture resolution.
-            detail = spec["capture_detail"]
-            mid_band = mid - low
-            fine_band = registered - mid
-            luminance = low @ np.array([0.2126, 0.7152, 0.0722], "f4")
-            correction = np.clip(luminance, *detail["diffuse_luma_range"]) - luminance
-            low = low + correction[:, :, None] * detail["low_frequency_lift"]
-            mid = low + mid_band * detail["mottle_gain"]
-            registered = mid + fine_band * detail["pore_gain"]
         depth = np.load(folder / "depth.npy")
         cam = np.load(folder / "camera.npy")
         field.append(
@@ -405,7 +371,7 @@ def project_views(project, spec, root):
                 weight = visibility * cosine**power
                 sums[:, j] += samples(band, q) * weight[:, None]
                 weights[:, j] += weight
-        mix = np.clip(weights[:, 0] / spec.get("support_threshold", 0.18), 0, 1)
+        mix = np.clip(weights[:, 0] / 0.18, 0, 1)
         mix = mix * mix * (3 - 2 * mix)
         fused = (sums / np.maximum(weights[:, :, None], 1e-10)).sum(1)
         tone = np.asarray(spec.get("diffuse_gain", [1, 1, 1]))
@@ -676,15 +642,7 @@ def requests(project, spec, root):
         )
         if key is None:
             raise ValueError("Missing original concept for view")
-        keys = spec.get("generation_references", {}).get(name, [key])
-        if (
-            not isinstance(keys, list)
-            or not keys
-            or any(k not in approved for k in keys)
-        ):
-            raise ValueError(
-                "Each conditioning image needs an original acquisition receipt"
-            )
+        ref = originals[key]
         prompt = (
             f"Use the supplied original {name} turnaround as the camera and identity reference. "
             "Preserve silhouette, margins, and framing. Produce evenly lit diffuse skin, "
@@ -696,17 +654,11 @@ def requests(project, spec, root):
             Path(project).resolve() / "turnaround"
         ):
             raise ValueError("Generated images require a separate destination")
-        output_digest = None
-        if dest.is_file():
-            with dest.open("rb") as stream:
-                output_digest = hashlib.file_digest(stream, "sha256").hexdigest()
         result.append(
             {
                 "view": name,
-                "output_sha256": output_digest,
-                "references": [str(originals[k]) for k in keys],
-                "reference_sha256": [approved[k] for k in keys],
-                "original_sha256": approved[keys[0]],
+                "references": [str(ref)],
+                "original_sha256": approved[key],
                 "prompt": prompt,
                 "output": str(dest),
                 "status": "saved" if dest.is_file() else "needs image",
