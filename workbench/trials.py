@@ -15,7 +15,7 @@ def fingerprint(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def run_native(scene, expression, arguments=(), *, timeout=300, threads=2):
+def run_native(scene, expression, arguments=(), *, timeout=300, threads=2, progress_dir=None, stall_timeout=180):
     """Start a fresh background Blender with private preferences and CPU threads."""
     with tempfile.TemporaryDirectory(prefix='workbench-trial-') as directory:
         env = os.environ.copy()
@@ -31,11 +31,36 @@ def run_native(scene, expression, arguments=(), *, timeout=300, threads=2):
         cmd = [executable(), '--factory-startup', '-b', *scene_args,
                '--disable-autoexec', '-t', str(threads), '--python-exit-code', '7',
                '--python-expr', prefix + expression, '--', *map(str, arguments)]
-        proc = subprocess.run(cmd, cwd=directory, env=env, capture_output=True,
-                              encoding='utf8', errors='replace', timeout=timeout)
+        options=dict(cwd=directory,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                     encoding="utf8",errors="replace")
+        if progress_dir is None:
+            proc=subprocess.run(cmd,**options,timeout=timeout)
+            output,error=proc.stdout,proc.stderr
+        else:
+            import time
+            with subprocess.Popen(cmd,**options) as proc:
+                started=changed=time.monotonic()
+                stamp=None
+                try:
+                    while True:
+                        try:
+                            output,error=proc.communicate(timeout=15)
+                            break
+                        except subprocess.TimeoutExpired:
+                            latest=max((p.stat().st_mtime_ns for p in Path(progress_dir).rglob("*.png")),default=0)
+                            now=time.monotonic()
+                            if latest!=stamp:
+                                stamp=latest
+                                changed=now
+                            if now-changed>stall_timeout or now-started>timeout:
+                                raise TimeoutError("Native render exceeded its frame-progress deadline")
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.communicate()
         if proc.returncode:
-            raise RuntimeError((proc.stdout + proc.stderr)[-3500:])
-        return proc.stdout
+            raise RuntimeError((output+error)[-3500:])
+        return output
 
 
 def begin(source, destination):

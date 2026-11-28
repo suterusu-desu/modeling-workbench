@@ -36,15 +36,16 @@ def render_index(root):
                     f"<figcaption>{caption}</figcaption></figure>"
                 )
             panels.append("</section>")
-    smoke = root / "ada-smoke"
-    if (smoke / "living-blink.mp4").is_file():
-        panels.insert(
-            0,
-            "<h2>Ada · LOD0</h2><p>80 ms close, 35 ms hold, 165 ms open. The right eye follows by 5 ms.</p>"
-            '<video controls loop muted preload="auto" poster="ada-smoke/frames/0000.png" src="ada-smoke/living-blink.mp4"></video> '
-            "<button onclick=\"document.querySelector('video').playbackRate=0.25\">¼ speed</button> "
-            "<button onclick=\"document.querySelector('video').playbackRate=1\">Real time</button> "
-            '<a href="ada-smoke/evaluation.json">Rig evaluation</a>',
+    from urllib.parse import quote
+
+    for movie in sorted(root.glob("*-smoke/living-blink.mp4")):
+        folder = movie.parent.name
+        title = html.escape(folder.removesuffix("-smoke").replace("-", " ").title())
+        src = quote(folder)
+        panels.append(
+            f'<h2>{title} · LOD0</h2><video controls loop muted preload="metadata" '
+            f'poster="{src}/frames/0000.png" src="{src}/living-blink.mp4"></video>'
+            f'<a href="{src}/evaluation.json">Rig evaluation</a>'
         )
     if (area / "unreal-verified.json").is_file():
         panels.insert(

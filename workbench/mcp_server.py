@@ -89,6 +89,12 @@ def build(root):
         return evaluate(root, dna, bindings, output)
 
     @mcp.tool()
+    def metahuman_canonical(specification: str, stage: str) -> dict:
+        """Bake, render, or publish the named canonical case in this project."""
+        from .metahuman.pipeline import run
+        return run(root,specification,stage)
+
+    @mcp.tool()
     def export_contract(kind: str) -> dict:
         """Read the character, anymachine or anyscene export plan."""
         return export_bureau.plan(kind)

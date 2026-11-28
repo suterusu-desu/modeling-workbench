@@ -187,7 +187,7 @@ def hair(root, skin, tri):
     return update
 
 
-def trim(lashes, rest, skin, tri):
+def trim(lashes, rest, skin, tri, *, separate_roots=False):
     """Shorten the original cards toward their nearest embedded root on each connected strip."""
     import bmesh
     from mathutils.bvhtree import BVHTree
@@ -200,10 +200,12 @@ def trim(lashes, rest, skin, tri):
     tree = BVHTree.FromPolygons(skin.tolist(), tri.tolist(), all_triangles=True)
     host = np.arange(len(rest))
     amount = np.zeros(len(rest))
+    strips = []
     for group in components(mesh.faces):
         verts = np.array(sorted({v.index for face in group for v in face.verts}))
         dist = np.array([tree.find_nearest(rest[i])[3] for i in verts])
         roots = verts[dist <= np.quantile(dist, 0.20)]
+        strips.append((verts, roots, rest[roots].mean(0)))
         # Root association in the anatomical lateral direction keeps the full fan.
         for i, d in zip(verts, dist):
             root = roots[
@@ -214,4 +216,17 @@ def trim(lashes, rest, skin, tri):
             host[i] = root
             amount[i] = 0.37 * smooth((d - 0.0006) / 0.002)
     mesh.free()
-    return lambda points: points + (points[host] - points) * amount[:, None]
+    shift = np.zeros_like(rest)
+    if separate_roots:
+        # Preserve the ordered fan. Separate neighboring embedded roots along the lid.
+        for sign in (-1, 1):
+            group = sorted(
+                (row for row in strips if row[2][1] * sign > 0),
+                key=lambda row: row[2][1],
+            )
+            for left, right in zip(group, group[1:]):
+                if np.linalg.norm(left[2] - right[2]) < 0.00065:
+                    move = 0.5 * max(0, 0.00055 - (right[2][1] - left[2][1]))
+                    shift[left[0], 1] -= move
+                    shift[right[0], 1] += move
+    return lambda points: points + (points[host] - points) * amount[:, None] + shift

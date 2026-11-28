@@ -176,18 +176,25 @@ FPS = 50
 COUNT = 375
 
 
-def sequence(bindings, dna, root, apply_pose, render, *, preview=False):
-    p = Performer(bindings, dna, root)
+def sequence(bindings, dna, root, apply_pose, render, *, preview=False, native=False):
+    from .calibration import NativePerformer
+
+    p = (NativePerformer if native else Performer)(bindings, dna, root)
     speech = json.loads((root / "speech.json").read_text())
     names = p.rt.names
     rows = []
     strengths = []
     psds = []
     quats = []
+    import hashlib
+
+    digest = hashlib.sha256()
     gaze = {}
     for i in [0, 49, 122, 191, 245, 277, 334, 374] if preview else range(COUNT):
         raw, neck = performance(i / FPS, FPS, speech)
         geom, out, used = p.evaluate(raw, neck)
+        for values in out:
+            digest.update(np.asarray(values, dtype="<f4").tobytes())
         if i in (0, 15, 50, 125, 200, 275, 340, 374):
             gaze[i] = {
                 k: eye_axis(geom[k], p.parts[k]).tolist()
@@ -227,6 +234,9 @@ def sequence(bindings, dna, root, apply_pose, render, *, preview=False):
             np.max(abs(np.linalg.norm(quats, axis=2) - 1))
         ),
         "runtime": p.rt.version,
+        "output_sha256": digest.hexdigest(),
+        "dna_sha256": hashlib.sha256(Path(dna).read_bytes()).hexdigest(),
+        "facial_evaluation": "raw DNA" if native else "calibrated authoring",
         "speech_frames": len(speech["frames"]),
     }
     (root / "performance.json").write_text(json.dumps(receipt, indent=2))

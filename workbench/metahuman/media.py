@@ -1,9 +1,9 @@
 """Reference image and margin measurements."""
-import numpy as np
-from PIL import Image
 
 
 def rgb(path):
+    from PIL import Image
+
     with Image.open(path) as source:
         rgba = source.convert("RGBA")
     out = Image.new("RGB", rgba.size, (59, 60, 62))
@@ -13,6 +13,8 @@ def rgb(path):
 
 def margin_error(points, edge, camera, chart_x, target, *, profile=False):
     """Compare the visible material margin vertically over common chart columns."""
+    import numpy as np
+
     line = points[edge]
     if profile:
         # In left profile only the near temporal branch leading away from the apex is visible.

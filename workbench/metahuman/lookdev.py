@@ -240,7 +240,8 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
     (root / "lookdev/lid-color-match.json").write_text(
         json.dumps({"sample_count": len(uv_samples), "linear_gain": gain.tolist()})
     )
-    showcase = mode.startswith("showcase-")
+    canonical = mode.startswith("canonical-")
+    showcase = canonical or mode.startswith("showcase-")
     if showcase:
         gids = np.concatenate(skin_surface.faces)
         v = verts[gids]
@@ -323,8 +324,31 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
                 * np.clip((u[:, 0] - 0.08) / 0.28, 0, 1)
             )
             clean = np.minimum(clean, 1 - corner)
-        coverage *= clean
+        if canonical:
+            # Keep the observed brow pigment under the measured strands. The native
+            # feather remains on the concha, mucosa, occluded lid and medial corner.
+            brow_band = (
+                vertices[:, 2]
+                > max(rest[k][:, 2].mean() for k in ("eyeLeft", "eyeRight")) + 0.009
+            )
+            coverage *= np.where(brow_band, 1, clean)
+        else:
+            coverage *= clean
         normal_coverage *= clean
+        if canonical:
+            # Reject the donor garment below the registered bare-neck boundary.
+            frame = np.asarray(
+                json.loads((root / "input/export.json").read_text())["frame"]
+            )
+            chin = np.asarray(
+                json.loads((root / "input/export.json").read_text())["chin"]
+            )
+            plane = (chin @ frame[:3, :3].T + frame[:3, 3])[2]
+            posterior = np.clip((0.085 - vertices[:, 0]) / 0.10, 0, 1)
+            collar_height = plane + 0.033 * posterior**2
+            neck = np.clip((vertices[:, 2] - collar_height + 0.005) / 0.016, 0, 1)
+            coverage *= neck
+            normal_coverage *= neck
         wet = meshes["head"].data.attributes.new("Wet lip interior", "FLOAT", "POINT")
         wet.data.foreach_set("value", mucosa.astype("f4"))
         tree = b_mat.node_tree
@@ -337,18 +361,28 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         tree.links.new(
             gloss.outputs[0], tree.nodes.get("Principled BSDF").inputs["Roughness"]
         )
-        update_brow = brow_hair(root, vertices, head_tri)
-        trim_lashes = trim(meshes["eyelashes"], rest["eyelashes"], vertices, head_tri)
+        if canonical:
+            bind_surface_maps(b_mat, root / "lookdev", gloss.outputs[0])
+        else:
+            update_brow = brow_hair(root, vertices, head_tri)
+            trim_lashes = trim(
+                meshes["eyelashes"], rest["eyelashes"], vertices, head_tri
+            )
     for name, values in (
         ("Donor skin coverage", coverage),
         ("Donor normal coverage", np.minimum(coverage, normal_coverage)),
     ):
         attr = meshes["head"].data.attributes.new(name, "FLOAT", "POINT")
         attr.data.foreach_set("value", values.astype("f4"))
-    beard, move = hair_layer(root, hair, head_tri, rest["eyeLeft"][:, 2].mean())
+    if canonical:
+        from .cage_groom import strands
+
+        beard, move = strands(root)
+    else:
+        beard, move = hair_layer(root, hair, head_tri, rest["eyeLeft"][:, 2].mean())
     export = json.loads((root / "input/export.json").read_text())
     donor = None
-    if mode in ("source", "proof", "reference-eyes"):
+    if mode in ("source", "proof", "reference-eyes", "canonical-proof"):
         donor = registered_scan(
             json.loads((root / "lookdev/source-registration.json").read_text())
         )
@@ -396,7 +430,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         for role, obj in meshes.items():
             points = (
                 trim_lashes(pose[role])
-                if showcase and role == "eyelashes"
+                if showcase and not canonical and role == "eyelashes"
                 else pose[role]
             )
             obj.data.vertices.foreach_set("co", np.asarray(points, "f4").ravel())
@@ -411,7 +445,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
             donor.hide_render = look != "source"
         if look == "B":
             move(pose["head"])
-            if showcase:
+            if showcase and not canonical:
                 update_brow(pose["head"])
         meshes["head"].data.materials[0] = b_mat if look == "B" else skin
         for name, val in zip(meta["maps"], pose["weights"]):
@@ -429,9 +463,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
     out = root / "portraits"
     if mode in ("baseline-eyes", "reference-eyes"):
         look = "source" if mode == "reference-eyes" else "B"
-        target = (
-            root / "showcase" / ("reference" if look == "source" else "before")
-        )
+        target = root / "showcase" / ("reference" if look == "source" else "before")
         for label in (
             ("neutral",) if look == "source" else ("neutral", "32", "40", "jaw-open")
         ):
@@ -449,6 +481,31 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         render(root / "optics" / "native-skin.png", "eye-front")
         meshes["head"].hide_render = True
         render(root / "optics" / "without-skin.png", "eye-front")
+    elif mode == "canonical-proof":
+        apply("neutral", "source")
+        for camera in settings:
+            render(out / "source/neutral" / (camera + ".png"), camera)
+        for label in ("neutral", "32", "40"):
+            apply(label, "B")
+            for camera in (
+                settings if label == "neutral" else ("eye-front", "eye-profile")
+            ):
+                render(out / "B" / label / (camera + ".png"), camera)
+        from .calibration import NativePerformer
+        from .performance import FPS, performance
+
+        performer = NativePerformer(bindings, dna, root)
+        speech = json.loads((root / "speech.json").read_text())
+        lips = np.array(json.loads((root / "anatomy.json").read_text())["lips"])
+        settings["beard"] = (np.median(lips, axis=0) - [0, 0, 0.007], 0.097, 45)
+        for i, key in ((277, "speech"), (334, "wince")):
+            inputs, neck = performance(i / FPS, FPS, speech)
+            geom, outputs, _ = performer.evaluate(inputs, neck)
+            apply_pose(dict(**geom, weights=outputs[3]), "B")
+            render(out / "B" / key / "beard.png", "beard")
+            beard.hide_render = True
+            render(out / "without-fibers" / key / "beard.png", "beard")
+            beard.hide_render = False
     elif mode == "showcase-proof":
         for label in ("neutral", "32", "40", "jaw-open", "gaze-left", "gaze-right"):
             apply(label, "B")
@@ -475,11 +532,22 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
                     for socket in b.values():
                         socket.default_value = 0.0
                 render(root / "wrinkles" / camera / (arm + ".png"), camera)
-    elif mode in ("showcase-motion", "showcase-preview"):
+    elif mode in (
+        "showcase-motion",
+        "showcase-preview",
+        "canonical-motion",
+        "canonical-preview",
+    ):
         from .performance import sequence
 
         sequence(
-            bindings, dna, root, apply_pose, render, preview=mode == "showcase-preview"
+            bindings,
+            dna,
+            root,
+            apply_pose,
+            render,
+            preview=mode.endswith("-preview"),
+            native=canonical,
         )
     elif mode == "source":
         apply("neutral", "source")
@@ -523,3 +591,52 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
             unique[key] = f
     else:
         raise ValueError(mode)
+
+
+def bind_surface_maps(material, folder, native_roughness):
+    """Apply scan roughness and short-range occlusion through the same native-skin mask."""
+    import bpy
+
+    tree = material.node_tree
+    bs = tree.nodes.get("Principled BSDF")
+    coverage = tree.nodes.new("ShaderNodeAttribute")
+    coverage.attribute_name = "Donor skin coverage"
+
+    def image(name):
+        n = tree.nodes.new("ShaderNodeTexImage")
+        n.image = bpy.data.images.load(
+            str(folder / (name + ".png")), check_existing=True
+        )
+        n.image.colorspace_settings.name = "Non-Color"
+        return n
+
+    rough = image("roughness")
+    valid = tree.nodes.new("ShaderNodeMath")
+    valid.operation = "MULTIPLY"
+    tree.links.new(rough.outputs["Alpha"], valid.inputs[0])
+    safe = tree.nodes.new("ShaderNodeMath")
+    safe.operation = "SUBTRACT"
+    safe.inputs[0].default_value = 1.0
+    tree.links.new(image("skin-hair-mask").outputs[0], safe.inputs[1])
+    masked = tree.nodes.new("ShaderNodeMath")
+    masked.operation = "MULTIPLY"
+    tree.links.new(safe.outputs[0], masked.inputs[0])
+    tree.links.new(coverage.outputs["Fac"], masked.inputs[1])
+    tree.links.new(masked.outputs[0], valid.inputs[1])
+    mix = tree.nodes.new("ShaderNodeMixRGB")
+    tree.links.new(valid.outputs[0], mix.inputs[0])
+    tree.links.new(native_roughness, mix.inputs[1])
+    tree.links.new(rough.outputs[0], mix.inputs[2])
+    tree.links.new(mix.outputs[0], bs.inputs["Roughness"])
+    color = bs.inputs["Base Color"].links[0].from_socket
+    cavity = image("cavity")
+    blend = tree.nodes.new("ShaderNodeMixRGB")
+    blend.blend_type = "MULTIPLY"
+    strength = tree.nodes.new("ShaderNodeMath")
+    strength.operation = "MULTIPLY"
+    strength.inputs[1].default_value = 0.18
+    tree.links.new(valid.outputs[0], strength.inputs[0])
+    tree.links.new(strength.outputs[0], blend.inputs[0])
+    tree.links.new(color, blend.inputs[1])
+    tree.links.new(cavity.outputs[0], blend.inputs[2])
+    tree.links.new(blend.outputs[0], bs.inputs["Base Color"])

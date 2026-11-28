@@ -105,9 +105,20 @@ def skin_graph(
             safe.attribute_name = (
                 "Donor normal coverage" if is_normal else "Donor skin coverage"
             )
-            links.new(
-                scalar("MULTIPLY", coverage, safe.outputs["Fac"]), blend.inputs[0]
-            )
+            visible = scalar("MULTIPLY", coverage, safe.outputs["Fac"])
+            if (reprojected / "skin-hair-mask.png").is_file():
+                # Native pore grain replaces the fused fiber bumps underneath bound hairs.
+                # Preserve part of the scanned follicle pigment in the diffuse base.
+                keep = tree.nodes.new("ShaderNodeMath")
+                keep.operation = "MULTIPLY_ADD"
+                links.new(
+                    image(reprojected / "skin-hair-mask.png", True).outputs[0],
+                    keep.inputs[0],
+                )
+                keep.inputs[1].default_value = -1.0 if is_normal else -0.91
+                keep.inputs[2].default_value = 1.0
+                visible = scalar("MULTIPLY", visible, keep.outputs[0])
+            links.new(visible, blend.inputs[0])
             fallback = neutral
             if not is_normal and fallback_gain is not None:
                 tint = tree.nodes.new("ShaderNodeVectorMath")

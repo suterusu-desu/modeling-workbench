@@ -9,6 +9,26 @@ from scipy.spatial import cKDTree
 from .skin_transfer import EmbreeScene, TriangleMesh, cast
 
 
+def boundary_loops(edges):
+    links = {}
+    for a, b in edges:
+        links.setdefault(a, []).append(b)
+        links.setdefault(b, []).append(a)
+    if any(len(n) != 2 for n in links.values()):
+        raise ValueError("Surface boundary must consist of closed loops")
+    pending = set(links)
+    while pending:
+        loop = [min(pending)]
+        while True:
+            others = [p for p in links[loop[-1]] if len(loop) == 1 or p != loop[-2]]
+            nxt = others[0]
+            if nxt == loop[0]:
+                break
+            loop.append(nxt)
+        pending.difference_update(loop)
+        yield np.asarray(loop)
+
+
 def area(chart, faces):
     a, b, c = chart[faces].transpose(1, 0, 2)
     return (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (

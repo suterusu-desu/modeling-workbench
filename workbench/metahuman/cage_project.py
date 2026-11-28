@@ -6,7 +6,9 @@ from pathlib import Path
 import numpy as np
 
 
-def bake_skin(source, target, output, *, reach_m, size=4096):
+def bake_skin(
+    source, target, output, *, reach_m, size=4096, surface_maps=False, mask_only=False
+):
     """Run on disposable, co-registered static meshes in meter world space.
 
     The caller supplies the measured projection reach. Occluded anatomy needs
@@ -38,18 +40,46 @@ def bake_skin(source, target, output, *, reach_m, size=4096):
     tree = temporary.node_tree
     destination = tree.nodes.new("ShaderNodeTexImage")
     tree.nodes.active = destination
+    originals = list(source.data.materials)
     paths = {}
     try:
         activate(receiver)
         source.select_set(True)
-        for key, args in (
+        passes = [
             ("albedo", {"type": "DIFFUSE", "pass_filter": {"COLOR"}}),
             ("normal", {"type": "NORMAL", "normal_space": "TANGENT"}),
-        ):
+        ]
+        if surface_maps:
+            passes.extend(
+                [("roughness", {"type": "ROUGHNESS"}), ("cavity", {"type": "EMIT"})]
+            )
+        if "Cage hair relief" in source.data.attributes:
+            if mask_only:
+                passes = []
+            passes.append(("scan-hair", {"type": "EMIT"}))
+        for key, args in passes:
+            if key == "scan-hair":
+                for slot in source.material_slots:
+                    # The cavity pass already created private material copies.
+                    if slot.material in originals:
+                        slot.material = slot.material.copy()
+                    tree = slot.material.node_tree
+                    attribute = tree.nodes.new("ShaderNodeAttribute")
+                    attribute.attribute_name = "Cage hair relief"
+                    emission = tree.nodes.new("ShaderNodeEmission")
+                    tree.links.new(attribute.outputs["Fac"], emission.inputs["Color"])
+                    output_node = next(
+                        n
+                        for n in tree.nodes
+                        if n.type == "OUTPUT_MATERIAL" and n.is_active_output
+                    )
+                    tree.links.new(emission.outputs[0], output_node.inputs["Surface"])
+            if key == "cavity":
+                bind_micro_occlusion(source, distance=0.0015)
             img = bpy.data.images.new("DNA " + key, size, size, alpha=True)
             try:
                 img.colorspace_settings.name = (
-                    "Non-Color" if key == "normal" else "sRGB"
+                    "sRGB" if key == "albedo" else "Non-Color"
                 )
                 destination.image = img
                 bpy.ops.object.bake(
@@ -69,6 +99,13 @@ def bake_skin(source, target, output, *, reach_m, size=4096):
             finally:
                 bpy.data.images.remove(img)
     finally:
+        if surface_maps:
+            for slot, original in zip(source.material_slots, originals, strict=True):
+                temporary_source = slot.material
+                if temporary_source != original:
+                    slot.material = original
+                    if temporary_source.users == 0:
+                        bpy.data.materials.remove(temporary_source)
         mesh = receiver.data
         bpy.data.objects.remove(receiver, do_unlink=True)
         bpy.data.meshes.remove(mesh)
@@ -269,3 +306,77 @@ def match_iris(root):
         Image.fromarray(np.uint8(np.clip(mixed, 0, 255))).save(
             root / "lookdev" / (role + ".png")
         )
+
+
+def bind_micro_occlusion(source, *, distance):
+    """Bake short-range cage occlusion on disposable copies of the scan materials."""
+    for slot in source.material_slots:
+        material = slot.material.copy()
+        slot.material = material
+        nodes = material.node_tree.nodes
+        links = material.node_tree.links
+        occlusion = nodes.new("ShaderNodeAmbientOcclusion")
+        occlusion.inputs["Distance"].default_value = distance
+        occlusion.samples = 24
+        occlusion.only_local = True
+        emission = nodes.new("ShaderNodeEmission")
+        links.new(occlusion.outputs["AO"], emission.inputs["Color"])
+        output = next(
+            n for n in nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output
+        )
+        links.new(emission.outputs[0], output.inputs["Surface"])
+
+
+def project_canonical(bindings, dna, root, *, mask_only=False):
+    import bpy
+    from mathutils import Matrix
+    from ..mesh_io import registered_scan
+    from .runtime import Runtime, Surface
+    from .smoke import _mesh
+
+    root = Path(root)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    reg = json.loads((root / "lookdev/registration.json").read_text())
+    source = registered_scan(
+        json.loads((root / "lookdev/source-registration.json").read_text())
+    )
+    from ..face_fit import points
+
+    archive = np.load(root / "observed-cage.npz")
+    if not np.allclose(points(source), archive["source"], atol=2e-6, rtol=0):
+        raise ValueError(
+            "Cage vertices differ from the registered source used for grooming"
+        )
+    attr = source.data.attributes.new("Cage hair relief", "FLOAT", "POINT")
+    relief = np.clip((archive["relief"] - 0.000045) / 0.00023, 0, 1)
+    attr.data.foreach_set("value", relief.astype("f4"))
+    frame = json.loads((root / "input/export.json").read_text())["frame"]
+    source.matrix_world = Matrix(frame) @ source.matrix_world
+    rt = Runtime(bindings, dna)
+    part = Surface(rt.reader, rt.reader.getMeshIndicesForLOD(0)[0])
+    target = _mesh(part, rt, root / "lookdev")
+    xyz = part.rest @ rt.to_blender @ np.array(reg["rotation"]) + reg["translation"]
+    target.data.vertices.foreach_set("co", xyz.astype("f4").ravel())
+    target.data.update()
+    bpy.context.view_layer.update()
+    paths = bake_skin(
+        source,
+        target,
+        root / "lookdev",
+        reach_m=reg["reach_m"],
+        surface_maps=True,
+        mask_only=mask_only,
+    )
+    if mask_only:
+        return
+    (root / "lookdev/pbr.json").write_text(
+        json.dumps(
+            dict(
+                maps=paths,
+                size=4096,
+                cavity_source="Local scan geometry ambient occlusion",
+                cavity_radius_m=0.0015,
+            ),
+            indent=2,
+        )
+    )

@@ -9,7 +9,9 @@ from ..layer_review import contact_pairs, tessellate
 from .runtime import Runtime, Surface, controls
 
 
-class Performer:
+class NativePerformer:
+    """Evaluate only serialized DNA and the supplied primary skeleton animation."""
+
     def __init__(self, bindings, dna, root):
         self.root = Path(root)
         self.rt = rt = Runtime(bindings, dna)
@@ -26,7 +28,6 @@ class Performer:
             if k in ("head", "eyeLeft", "eyeRight")
         }
         self.inverse = np.linalg.inv(rt.global_joints(rt.evaluate({})[0]))
-        self.cal = json.loads((self.root / "calibration.json").read_text())
         self.rest = {
             k: s.rest @ self.basis + self.origin for k, s in self.parts.items()
         }
@@ -35,6 +36,57 @@ class Performer:
             for i in range(rt.reader.getJointCount())
             if rt.reader.getJointName(i) in ("neck_01", "neck_02", "head")
         }
+
+    def evaluate(self, inputs, quats=None):
+        out = self.rt.evaluate(inputs)
+        joint = out[0].copy().reshape(-1, 10)
+        for name, q in (quats or {}).items():
+            idx = self.neck[name]
+            if np.linalg.norm(joint[idx, 3:6]) < 1e-6:
+                joint[idx, 3:7] = [q.x, q.y, q.z, q.w]
+        skel = self.rt.global_joints(joint) @ self.inverse
+        geom = {
+            k: (s.deform(skel, out[2]) @ self.basis + self.origin).astype("f4")
+            for k, s in self.parts.items()
+        }
+        return geom, out, inputs
+
+    def aperture(self, geom):
+        from mathutils.bvhtree import BVHTree
+
+        head = geom["head"]
+        skin = BVHTree.FromPolygons(
+            head.tolist(), self.tri["head"].tolist(), all_triangles=True
+        )
+        result = {}
+        for side in ("Left", "Right"):
+            k = "eye" + side
+            eye = geom[k]
+            s = self.parts[k]
+            ids = np.concatenate(s.faces)
+            rad = np.linalg.norm(s.uv - 0.5, axis=1)
+            ring = eye[np.unique(ids[abs(rad - 0.15) < 0.016])]
+            y = np.median(ring[:, 1])
+            top = ring[:, 2].max()
+            bottom = ring[:, 2].min()
+            globe = BVHTree.FromPolygons(
+                eye.tolist(), self.tri[k].tolist(), all_triangles=True
+            )
+            for z in np.linspace(top + 0.004, bottom, 300):
+                a = skin.ray_cast((1, y, z), (-1, 0, 0))[3]
+                b = globe.ray_cast((1, y, z), (-1, 0, 0))[3]
+                if b is not None and (a is None or b < a):
+                    result[side[0]] = float((top - z) / (top - bottom))
+                    break
+        return result
+
+
+class Performer(NativePerformer):
+    """Authoring evaluator for comparison with an existing calibrated showcase."""
+
+    def __init__(self, bindings, dna, root):
+        super().__init__(bindings, dna, root)
+        self.cal = json.loads((self.root / "calibration.json").read_text())
         # Restore the static socket registration lost between Identity and Character
         # using identical UV vertex correspondences on the solved Identity template.
         receiver = np.load(self.root / "lookdev/receiver.npy")
@@ -146,35 +198,6 @@ class Performer:
                         v = float(np.clip((0.004 - depth) / 0.0015, 0, 1))
                         lift = (depth + 0.00025) * (0.90 * v * v * (3 - 2 * v))
                         pts[i, 0] += lift
-
-    def aperture(self, geom):
-        from mathutils.bvhtree import BVHTree
-
-        head = geom["head"]
-        skin = BVHTree.FromPolygons(
-            head.tolist(), self.tri["head"].tolist(), all_triangles=True
-        )
-        result = {}
-        for side in ("Left", "Right"):
-            k = "eye" + side
-            eye = geom[k]
-            s = self.parts[k]
-            ids = np.concatenate(s.faces)
-            rad = np.linalg.norm(s.uv - 0.5, axis=1)
-            ring = eye[np.unique(ids[abs(rad - 0.15) < 0.016])]
-            y = np.median(ring[:, 1])
-            top = ring[:, 2].max()
-            bottom = ring[:, 2].min()
-            globe = BVHTree.FromPolygons(
-                eye.tolist(), self.tri[k].tolist(), all_triangles=True
-            )
-            for z in np.linspace(top + 0.004, bottom, 300):
-                a = skin.ray_cast((1, y, z), (-1, 0, 0))[3]
-                b = globe.ray_cast((1, y, z), (-1, 0, 0))[3]
-                if b is not None and (a is None or b < a):
-                    result[side[0]] = float((top - z) / (top - bottom))
-                    break
-        return result
 
 
 def rest_aperture(bindings, dna, root):

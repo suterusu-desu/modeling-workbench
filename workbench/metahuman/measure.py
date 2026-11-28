@@ -123,7 +123,7 @@ def poses(bindings, dna, root, *, performer=None):
     )
 
 
-def regions(bindings, dna, root, archive):
+def regions(bindings, dna, root, archive, *, baselines=()):
     from mathutils.bvhtree import BVHTree
 
     from ..layer_review import tessellate
@@ -151,19 +151,34 @@ def regions(bindings, dna, root, archive):
     ict = BVHTree.FromPolygons(visible.tolist(), d["tri"].tolist(), all_triangles=True)
     # Compute observed-source to fitted-skin distances. Reuse anatomical assignment
     # from the previously registered ICT carrier, independently of the DNA surface.
-    hits = np.array(
-        [(ict.find_nearest(x)[2], tree.find_nearest(x)[3] * 1000) for x in pos]
-    )
-    labels = masks(d["rest"][d["tri"]].mean(1)[hits[:, 0].astype(int)], d["lm"])
-    report = {}
-    for label, mask in labels.items():
-        values, weights = hits[mask, 1], area[mask]
-        report[label] = {
-            "samples": len(values),
-            "p50_mm": float(weighted_percentile(values, weights, 0.50)),
-            "p95_mm": float(weighted_percentile(values, weights, 0.95)),
+    tags = np.array([ict.find_nearest(x)[2] for x in pos])
+    labels = masks(d["rest"][d["tri"]].mean(1)[tags], d["lm"])
+
+    def measure_tree(surface):
+        distances = np.array([surface.find_nearest(x)[3] * 1000 for x in pos])
+        return {
+            label: {
+                "samples": int(mask.sum()),
+                "p50_mm": float(weighted_percentile(distances[mask], area[mask], 0.50)),
+                "p95_mm": float(weighted_percentile(distances[mask], area[mask], 0.95)),
+            }
+            for label, mask in labels.items()
         }
+
+    report = measure_tree(tree)
     (root / "lookdev/regions.json").write_text(json.dumps(report, indent=2))
+    if baselines:
+        table = {}
+        for label, path in baselines:
+            neutral = np.load(path)["head"]
+            baseline = BVHTree.FromPolygons(
+                neutral.tolist(), tri.tolist(), all_triangles=True
+            )
+            table[label] = measure_tree(baseline)
+        table["Canonical"] = report
+        (root / "lookdev/region-comparison.json").write_text(
+            json.dumps(table, indent=2)
+        )
 
 
 def measure(bindings, dna, root, references):
