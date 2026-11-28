@@ -49,6 +49,7 @@ def skin_graph(
     fallback_gain=None,
     gain_attribute=None,
     concept_albedo=None,
+    use_hair_mask=True,
 ):
     """Use native region weights and wrinkle-minus-neutral deltas on either skin base."""
     import bpy
@@ -118,7 +119,7 @@ def skin_graph(
                 "Donor normal coverage" if is_normal else "Donor skin coverage"
             )
             visible = scalar("MULTIPLY", coverage, safe.outputs["Fac"])
-            if (is_normal or not concept_albedo) and (
+            if use_hair_mask and (is_normal or not concept_albedo) and (
                 reprojected / "skin-hair-mask.png"
             ).is_file():
                 # Native pore grain replaces the fused fiber bumps underneath bound hairs.

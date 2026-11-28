@@ -81,6 +81,46 @@ def optics(role, texture, iris=None):
     return mat
 
 
+def seat_eye_film(shell, neutral):
+    """Feather extrapolated film outside the globe, using the unmodified rest meshes."""
+    from mathutils.kdtree import KDTree
+
+    globes = np.vstack([neutral["eyeLeft"], neutral["eyeRight"]])
+    tree = KDTree(len(globes))
+    for i, point in enumerate(globes):
+        tree.insert(point, i)
+    tree.balance()
+    distance = np.array([tree.find(point)[2] for point in neutral["eyeshell"]])
+    # Estimate the globe sampling interval using its actual topology in metres.
+    neighbors = [tree.find_n(point, 2)[1][2] for point in globes]
+    spacing = np.median(neighbors)
+    if spacing <= 0:
+        raise ValueError("Degenerate eye film reference")
+    weight = np.clip((2.5 * spacing - distance) / spacing, 0, 1)
+    # Only the anterior dome is cornea. The native tearline handles the canthi.
+    shell_points = neutral["eyeshell"]
+    centers = np.array([neutral[key].mean(0) for key in ("eyeLeft", "eyeRight")])
+    radii = np.array(
+        [np.ptp(neutral[key][:, 1]) / 2 for key in ("eyeLeft", "eyeRight")]
+    )
+    side = np.linalg.norm(shell_points[:, None] - centers, axis=2).argmin(1)
+    anterior = (shell_points[:, 0] - centers[side, 0]) / radii[side]
+    weight *= np.clip((anterior - 0.78) / 0.15, 0, 1)
+    att = shell.data.attributes.new("Corneal film coverage", "FLOAT", "POINT")
+    att.data.foreach_set("value", (weight**2 * (3 - 2 * weight)).astype("f4"))
+    nodes = shell.data.materials[0].node_tree
+    mix = next(n for n in nodes.nodes if n.type == "MIX_SHADER")
+    fresnel = mix.inputs[0].links[0].from_socket
+    region = nodes.nodes.new("ShaderNodeAttribute")
+    region.attribute_name = att.name
+    product = nodes.nodes.new("ShaderNodeMath")
+    product.operation = "MULTIPLY"
+    nodes.links.new(fresnel, product.inputs[0])
+    nodes.links.new(region.outputs["Fac"], product.inputs[1])
+    nodes.links.new(product.outputs[0], mix.inputs[0])
+    shell.visible_shadow = False
+
+
 def hair_layer(root, archive, head_tri, globe_height):
     import bpy
     from mathutils.bvhtree import BVHTree
@@ -218,6 +258,7 @@ def run(
     material_settings = {}
     if appearance and (appearance / "material.json").is_file():
         material_settings = json.loads((appearance / "material.json").read_text())
+    direct = material_settings.get("transfer") == "direct-cage"
     eye_maps = appearance if material_settings else root / "lookdev"
     donor_eyes = {
         k: optics(k, tex, eye_maps / (k + ".png")) for k in ("eyeLeft", "eyeRight")
@@ -226,6 +267,8 @@ def run(
     a = skin_graph(skin, root / "lookdev/ue-graphs", tex, meta["maps"])
     b_mat, _ = make_material("Reprojected scan skin")
     rest_eye = np.load(pose_dir / "neutral.npz")
+    if direct:
+        seat_eye_film(meshes["eyeshell"], rest_eye)
     verts = rest_eye["head"]
     lids = np.zeros(len(verts), bool)
     for k in ("eyeLeft", "eyeRight"):
@@ -249,7 +292,11 @@ def run(
         ix, iy = np.clip((coordinates * 256).astype(int), 0, 255).T
         return np.median(px[iy, ix, :3], axis=0)
 
-    albedo = appearance / "albedo.png" if appearance else root / "lookdev/albedo.png"
+    albedo = (
+        appearance / "albedo.png"
+        if appearance and not direct
+        else root / "lookdev/albedo.png"
+    )
     gain = samples_at(albedo) / samples_at(tex("head_color"))
     if not np.isfinite(gain).all() or np.any(gain <= 0):
         raise ValueError("Missing matched orbital skin samples")
@@ -296,11 +343,12 @@ def run(
         tex,
         meta["maps"],
         reprojected=root / "lookdev",
-        concept_albedo=albedo if appearance else None,
+        concept_albedo=albedo if appearance and not direct else None,
+        use_hair_mask=not direct,
         fallback_gain=gain.tolist(),
         gain_attribute="Native skin match" if showcase else None,
     )
-    if appearance:
+    if appearance and not direct:
         # Dry outer skin retains its measured roughness. Separate eye and tear films keep their own IOR.
         b_mat.node_tree.nodes.get("Principled BSDF").inputs["IOR"].default_value = 1.4
     rest = np.load(pose_dir / "neutral.npz")
@@ -326,7 +374,7 @@ def run(
         from .groom import hair as brow_hair
         from .groom import masks, trim
 
-        clean, mucosa = masks(root, vertices)
+        clean, mucosa = masks(root, vertices, include_brows=not direct)
         for role, sign in (("eyeLeft", 1), ("eyeRight", -1)):
             eye_points = rest[role]
             c = eye_points.mean(0)
@@ -339,8 +387,12 @@ def run(
                 * np.clip((0.67 - abs(u[:, 2] + 0.13)) / 0.22, 0, 1)
                 * np.clip((u[:, 0] - 0.08) / 0.28, 0, 1)
             )
-            clean = np.minimum(clean, 1 - corner)
-        if canonical:
+            if not direct:
+                clean = np.minimum(clean, 1 - corner)
+        if direct:
+            coverage *= clean
+            normal_coverage = coverage.copy()
+        elif canonical:
             # Keep the observed brow pigment under the measured strands. The native
             # feather remains on the concha, mucosa, occluded lid and medial corner.
             brow_band = (
@@ -350,8 +402,9 @@ def run(
             coverage *= np.where(brow_band, 1, clean)
         else:
             coverage *= clean
-        normal_coverage *= clean
-        if canonical:
+        if not direct:
+            normal_coverage *= clean
+        if canonical and not direct:
             # Reject the donor garment below the registered bare-neck boundary.
             frame = np.asarray(
                 json.loads((root / "input/export.json").read_text())["frame"]
@@ -392,7 +445,9 @@ def run(
     ):
         attr = meshes["head"].data.attributes.new(name, "FLOAT", "POINT")
         attr.data.foreach_set("value", values.astype("f4"))
-    if canonical:
+    if direct:
+        beard = None
+    elif canonical:
         from .cage_groom import strands
 
         beard, move = strands(appearance if appearance else root)
@@ -462,11 +517,13 @@ def run(
             # Coat and eyelid AO are evaluated on the convex eye. The separate
             # tearline remains wet; a second glossy shell would shade lid skin.
             meshes["eyeshell"].hide_render = True
-        beard.hide_render = look != "B"
+        if beard is not None:
+            beard.hide_render = look != "B"
         if donor is not None:
             donor.hide_render = look != "source"
         if look == "B":
-            move(pose["head"])
+            if beard is not None:
+                move(pose["head"])
             if showcase and not canonical:
                 update_brow(pose["head"])
         meshes["head"].data.materials[0] = b_mat if look == "B" else skin
@@ -585,8 +642,9 @@ def run(
                 )
                 apply("neutral", "B")
                 render(out / "B/neutral" / (camera + ".png"), camera)
-                beard.hide_render = True
-                render(out / "without-fibers/neutral" / (camera + ".png"), camera)
+                if beard is not None:
+                    beard.hide_render = True
+                    render(out / "without-fibers/neutral" / (camera + ".png"), camera)
         for key, geometry in acting_poses():
             if material_settings:
                 settings["acting-brow"] = (
@@ -596,9 +654,10 @@ def run(
                 )
                 render(out / "B" / key / "brow.png", "acting-brow")
             render(out / "B" / key / "beard.png", "beard")
-            beard.hide_render = True
-            render(out / "without-fibers" / key / "beard.png", "beard")
-            beard.hide_render = False
+            if beard is not None:
+                beard.hide_render = True
+                render(out / "without-fibers" / key / "beard.png", "beard")
+                beard.hide_render = False
         if material_settings:
             from .calibration import NativePerformer
             from .performance import FPS, performance
@@ -719,6 +778,14 @@ def bind_surface_maps(material, folder, native_roughness, settings=None):
     valid = tree.nodes.new("ShaderNodeMath")
     valid.operation = "MULTIPLY"
     tree.links.new(rough.outputs["Alpha"], valid.inputs[0])
+    if settings and settings.get("transfer") == "direct-cage":
+        tree.links.new(coverage.outputs["Fac"], valid.inputs[1])
+        mix = tree.nodes.new("ShaderNodeMixRGB")
+        tree.links.new(valid.outputs[0], mix.inputs[0])
+        tree.links.new(native_roughness, mix.inputs[1])
+        tree.links.new(rough.outputs[0], mix.inputs[2])
+        tree.links.new(mix.outputs[0], bs.inputs["Roughness"])
+        return
     safe = tree.nodes.new("ShaderNodeMath")
     safe.operation = "SUBTRACT"
     safe.inputs[0].default_value = 1.0

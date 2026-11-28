@@ -30,6 +30,23 @@ def operate(project, case, stage):
     root.mkdir(parents=True, exist_ok=True)
     args = [bindings, output, root]
     appearance = local(project, case["appearance"]) if case.get("appearance") else None
+    if case.get("direct_cage"):
+        if stage not in ("direct-bake", "proof", "reel", "publish"):
+            raise ValueError(
+                "Direct materials use the locked rig and the direct-bake, proof, reel and publish stages"
+            )
+        if not case.get("approved_dna_sha256") or not case.get("appearance_baseline"):
+            raise ValueError(
+                "Direct materials require the approved DNA and replay receipt"
+            )
+    if stage == "direct-bake":
+        if not case.get("direct_cage") or appearance != root / "appearance":
+            raise ValueError(
+                "Direct projection requires a separate appearance case and locked DNA"
+            )
+        from .direct_transfer import prepare
+
+        prepare(root, local(project, case["direct_baseline"]), case)
     if case.get("approved_dna_sha256"):
         import hashlib
 
@@ -39,6 +56,16 @@ def operate(project, case, stage):
             != case["approved_dna_sha256"]
         ):
             raise ValueError("This material case requires the approved, read-only DNA")
+    if stage == "direct-bake":
+        run_native(
+            None,
+            "from workbench.metahuman.cage_project import project_canonical;"
+            "project_canonical(*sys.argv[-3:], direct=True)",
+            args,
+            threads=8,
+            timeout=1200,
+        )
+        return {"output": str(root / "lookdev/pbr.json")}
     if (
         stage
         in (
@@ -266,7 +293,7 @@ def operate(project, case, stage):
         from .movies import movies
         from .canonical_review import publish
 
-        movies(root)
+        movies(root, full_slow=bool(case.get("direct_cage")))
         python = Path(case["native_python"]).resolve(strict=True)
 
         def verify_at(folder):
@@ -305,6 +332,12 @@ def operate(project, case, stage):
                 (appearance / "native-replay.json").write_bytes(data)
         else:
             verify_at(root)
+        if case.get("direct_cage"):
+            from .direct_transfer import review
+
+            return {
+                "review": review(root, case, local(project, case["direct_baseline"]))
+            }
         return {
             "review": publish(
                 root,

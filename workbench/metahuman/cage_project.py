@@ -7,7 +7,15 @@ import numpy as np
 
 
 def bake_skin(
-    source, target, output, *, reach_m, size=4096, surface_maps=False, mask_only=False
+    source,
+    target,
+    output,
+    *,
+    reach_m,
+    size=4096,
+    surface_maps=False,
+    mask_only=False,
+    direct=False,
 ):
     """Run on disposable, co-registered static meshes in meter world space.
 
@@ -50,9 +58,9 @@ def bake_skin(
             ("normal", {"type": "NORMAL", "normal_space": "TANGENT"}),
         ]
         if surface_maps:
-            passes.extend(
-                [("roughness", {"type": "ROUGHNESS"}), ("cavity", {"type": "EMIT"})]
-            )
+            passes.append(("roughness", {"type": "ROUGHNESS"}))
+            if not direct:
+                passes.append(("cavity", {"type": "EMIT"}))
         if "Cage hair relief" in source.data.attributes:
             if mask_only:
                 passes = []
@@ -327,7 +335,7 @@ def bind_micro_occlusion(source, *, distance):
         links.new(emission.outputs[0], output.inputs["Surface"])
 
 
-def project_canonical(bindings, dna, root, *, mask_only=False):
+def project_canonical(bindings, dna, root, *, mask_only=False, direct=False):
     import bpy
     from mathutils import Matrix
     from ..mesh_io import registered_scan
@@ -342,14 +350,15 @@ def project_canonical(bindings, dna, root, *, mask_only=False):
     )
     from ..face_fit import points
 
-    archive = np.load(root / "observed-cage.npz")
-    if not np.allclose(points(source), archive["source"], atol=2e-6, rtol=0):
-        raise ValueError(
-            "Cage vertices differ from the registered source used for grooming"
-        )
-    attr = source.data.attributes.new("Cage hair relief", "FLOAT", "POINT")
-    relief = np.clip((archive["relief"] - 0.000045) / 0.00023, 0, 1)
-    attr.data.foreach_set("value", relief.astype("f4"))
+    if not direct:
+        with np.load(root / "observed-cage.npz") as archive:
+            if not np.allclose(points(source), archive["source"], atol=2e-6, rtol=0):
+                raise ValueError(
+                    "Cage vertices differ from the registered grooming source"
+                )
+            attr = source.data.attributes.new("Cage hair relief", "FLOAT", "POINT")
+            relief = np.clip((archive["relief"] - 0.000045) / 0.00023, 0, 1)
+            attr.data.foreach_set("value", relief.astype("f4"))
     frame = json.loads((root / "input/export.json").read_text())["frame"]
     source.matrix_world = Matrix(frame) @ source.matrix_world
     rt = Runtime(bindings, dna)
@@ -366,6 +375,7 @@ def project_canonical(bindings, dna, root, *, mask_only=False):
         reach_m=reg["reach_m"],
         surface_maps=True,
         mask_only=mask_only,
+        direct=direct,
     )
     if mask_only:
         return
@@ -374,8 +384,14 @@ def project_canonical(bindings, dna, root, *, mask_only=False):
             dict(
                 maps=paths,
                 size=4096,
-                cavity_source="Local scan geometry ambient occlusion",
-                cavity_radius_m=0.0015,
+                **(
+                    {"transfer": "direct-cage"}
+                    if direct
+                    else {
+                        "cavity_source": "Local scan geometry ambient occlusion",
+                        "cavity_radius_m": 0.0015,
+                    }
+                ),
             ),
             indent=2,
         )

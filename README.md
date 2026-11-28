@@ -10,6 +10,12 @@ Import the measured head into Unreal, track and inspect the Identity, conform th
 
 Use the general Blender bone and shape-key workflow for stylized, creature and non-human characters. Import the authored rig, inspect its weights and shape keys, then use pose, face-motion, assemble, and the Gate 3 review tools. Historical trials are retained in their private projects.
 
+### Direct cage material trial on locked DNA
+
+For a material-only comparison, copy the approved canonical case specification into a sibling output folder. Set `output` to that folder, `appearance` to its `appearance` subfolder, `direct_cage` to true, and `direct_baseline` to the approved character folder. Supply the approved `dna_sha256` as `approved_dna_sha256` and the baseline's project-relative `native-replay.json` as `appearance_baseline`. Set `review_filename` to the desired HTML filename. Run `workbench metahuman-canonical PROJECT CASE direct-bake`, then `proof` and `reel`. Inspect the native portraits and record the visible residuals in the output's `inspection.json` under `observations` before `publish`.
+
+The bake imports the registered donor, reprojects base color, tangent normal and roughness into three 4096-square maps, and preserves the DNA's eye calibration. The trial shares read-only poses and DCC inputs with the baseline. The review measures the cage against both material passes with the same camera and includes the full quarter-speed performance with slowed dialogue.
+
 ## Start with a Studio export
 
 Use Python 3.12+ and Blender 5.x. From this checkout on Windows:

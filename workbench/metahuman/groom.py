@@ -35,7 +35,7 @@ def silhouette(line, y):
     return t, z
 
 
-def masks(root, vertices):
+def masks(root, vertices, *, include_brows=True):
     guides = json.loads((Path(root) / "anatomy.json").read_text())
     x, y, z = vertices.T
     lip = np.array(guides["lips"])
@@ -68,6 +68,8 @@ def masks(root, vertices):
     ear = smooth(
         (1.35 - np.hypot((x + 0.002) / 0.013, (z - 0.103) / 0.020)) / 0.36
     ) * smooth((abs(y) - 0.060) / 0.010)
+    if not include_brows:
+        return 1 - np.maximum(ear, mouth), mouth
     brow = np.zeros(len(x))
     for line in np.array(guides["brows"]):
         u, zc = silhouette(line, y)

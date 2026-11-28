@@ -48,15 +48,16 @@ def encode(path, frames, rate, audio=None):
             for pkt in v.encode(av.VideoFrame.from_image(im)):
                 mux.mux(pkt)
             if audio is not None:
-                block = 48000 // FPS
+                start = round(i * 48000 / rate)
+                end = round((i + 1) * 48000 / rate)
                 sample = av.AudioFrame.from_ndarray(
-                    audio[None, i * block : (i + 1) * block].copy(),
+                    audio[None, start:end].copy(),
                     format="fltp",
                     layout="mono",
                 )
                 sample.sample_rate = 48000
                 sample.time_base = Fraction(1, 48000)
-                sample.pts = i * block
+                sample.pts = start
                 for pkt in a.encode(sample):
                     mux.mux(pkt)
         for pkt in v.encode():
@@ -88,7 +89,7 @@ def encode(path, frames, rate, audio=None):
     return result
 
 
-def movies(root):
+def movies(root, *, full_slow=False):
     root = Path(root)
     audio = soundtrack(dialogue(root))
     info = {}
@@ -128,9 +129,29 @@ def movies(root):
                     frame.save(root / "quarter-speed-poster.jpg", quality=94)
                 yield frame
 
-    info["quarter-speed"] = encode(
-        root / "quarter-speed.mp4", callouts(), Fraction(FPS, 4)
-    )
+    if full_slow:
+
+        def paired_frames():
+            for index in range(COUNT):
+                front, oblique = [
+                    rgb(root / "frames" / view / f"{index:04}.png")
+                    for view in ("front", "three-quarter")
+                ]
+                pair = Image.new("RGB", (front.width + oblique.width, front.height))
+                pair.paste(front)
+                pair.paste(oblique, (front.width, 0))
+                yield pair
+
+        info["quarter-speed"] = encode(
+            root / "quarter-speed.mp4",
+            paired_frames(),
+            Fraction(FPS, 4),
+            resample_poly(audio, 4, 1),
+        )
+    else:
+        info["quarter-speed"] = encode(
+            root / "quarter-speed.mp4", callouts(), Fraction(FPS, 4)
+        )
     if (root / "blink-macro").is_dir():
         frames = (rgb(root / "blink-macro" / f"{i:04}.png") for i in range(43, 64))
         info["blink-macro"] = encode(root / "blink-macro.mp4", frames, Fraction(FPS, 4))
