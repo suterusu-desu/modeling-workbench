@@ -109,8 +109,15 @@ def optics(points, triangles):
     return report
 
 
-def guarded_displacement(base, goal, triangles):
+def guarded_displacement(base, goal, triangles, *, obstacles=(), inherited_pairs=()):
     """Backtrack a local skin correction on intersecting faces until its measured shell is clear."""
+    from mathutils.bvhtree import BVHTree
+
+    obstacle_trees = [
+        BVHTree.FromPolygons(v.tolist(), f.tolist(), all_triangles=True)
+        for v, f in obstacles
+    ]
+    inherited = {tuple(pair) for pair in inherited_pairs}
     start = np.asarray(base, float)
     delta = np.asarray(goal, float) - start
     scale = np.ones(len(start))
@@ -118,14 +125,28 @@ def guarded_displacement(base, goal, triangles):
     for _ in range(40):
         current = start + scale[:, None] * delta
         pairs = contact_pairs(current, triangles)
-        history.append(len(pairs))
-        if not len(pairs):
+        if inherited:
+            pairs = np.asarray(
+                [p for p in pairs if tuple(p) not in inherited], dtype=int
+            ).reshape(-1, 2)
+        touched = pairs.ravel().tolist()
+        collisions = 0
+        if obstacle_trees:
+            shell = BVHTree.FromPolygons(
+                current.tolist(), triangles.tolist(), all_triangles=True
+            )
+            for obstacle in obstacle_trees:
+                overlaps = shell.overlap(obstacle)
+                touched.extend(i for i, _ in overlaps)
+                collisions += len(overlaps)
+        history.append(len(pairs) + collisions)
+        if not touched:
             return current, dict(
                 contact_history=history, limited_vertices=int((scale < 1).sum())
             )
-        vertices = np.unique(triangles[pairs])
-        scale[vertices] *= 0.5
-        scale[scale < 1e-6] = 0
+        vertices = np.unique(triangles[touched])
         if not np.any(scale[vertices, None] * delta[vertices]):
             raise ValueError("Contact already present in baseline")
+        scale[vertices] *= 0.5
+        scale[scale < 1e-6] = 0
     raise ValueError("Contact-limited displacement did not converge")

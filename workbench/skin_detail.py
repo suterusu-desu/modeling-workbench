@@ -137,7 +137,7 @@ def native(detail, surface, skin):
     return obj
 
 
-def clear_render_rest(detail, carrier, *, clearance, attempts=6):
+def clear_render_rest(detail, carrier, *, clearance, attempts=6, attribute_prefix=""):
     """Repair roundoff contacts in the evaluated local detail binding and verify the native mesh."""
     import bpy
     from .reopen_poses import evaluated
@@ -171,7 +171,7 @@ def clear_render_rest(detail, carrier, *, clearance, attempts=6):
         take = np.any(delta != 0, axis=1)
         components = np.linalg.solve(basis[take], delta[take, :, None])[..., 0]
         for k in range(3):
-            data = mesh.attributes[f"component{k}"].data
+            data = mesh.attributes[f"{attribute_prefix}component{k}"].data
             values = np.empty(len(p), dtype="f4")
             data.foreach_get("value", values)
             values[take] += components[:, k]
@@ -179,3 +179,117 @@ def clear_render_rest(detail, carrier, *, clearance, attempts=6):
         mesh.update()
         bpy.context.view_layer.update()
     raise ValueError(f"Native detail exhibits residual rest contacts: {history}")
+
+
+def bind_endpoint_detail(obj, skin, key, target, active):
+    """Interpolate the surface attachment coefficients to a measured detail endpoint.
+
+    The existing triangle frames continue to transport both endpoints with the rig.
+    Call with the endpoint evaluated at full strength.
+    """
+    from .reopen_poses import evaluated
+    import bpy
+
+    if key.value != 1:
+        raise ValueError("Evaluate the full endpoint before binding detail")
+    points, _ = evaluated(obj.name)
+    carrier, _ = evaluated(skin.name)
+    if len(points) != len(target) or not np.isfinite(target).all():
+        raise ValueError("Endpoint and native detail mesh must correspond")
+    hosts = np.empty((3, len(points)), "i4")
+    mesh = obj.data
+    for i, indices in enumerate(hosts):
+        mesh.attributes[f"host{i}"].data.foreach_get("value", indices)
+    a, b, c = carrier[hosts]
+    e, f = b - a, c - a
+    normal = np.cross(e, f)
+    length = np.linalg.norm(normal, axis=1)
+    if np.any(length[active] < 1e-15):
+        raise ValueError("Degenerate endpoint attachment")
+    normal[active] /= length[active, None]
+    delta = np.zeros_like(points, dtype=float)
+    frame = np.stack((e[active], f[active], normal[active]), axis=2)
+    delta[active] = np.linalg.solve(
+        frame, (target[active] - points[active])[..., None]
+    )[..., 0]
+    group = obj.modifiers["ICT surface attachment"].node_group
+    nodes, links = group.nodes, group.links
+    factor = nodes.new("ShaderNodeValue")
+    driver = factor.outputs[0].driver_add("default_value").driver
+    variable = driver.variables.new()
+    variable.name = "closure"
+    variable.type = "SINGLE_PROP"
+    variable.targets[0].id_type = "KEY"
+    variable.targets[0].id = skin.data.shape_keys
+    variable.targets[0].data_path = key.path_from_id("value")
+    driver.expression = "closure"
+    for i in range(3):
+        name = f"component{i}"
+        node = next(
+            n
+            for n in nodes
+            if n.bl_idname == "GeometryNodeInputNamedAttribute"
+            and n.inputs["Name"].default_value == name
+        )
+        out = node.outputs["Attribute"]
+        destinations = [link.to_socket for link in out.links]
+        field = mesh.attributes.new("Closed " + name, "FLOAT", "POINT")
+        field.data.foreach_set("value", np.ascontiguousarray(delta[:, i], dtype="f4"))
+        read = nodes.new("GeometryNodeInputNamedAttribute")
+        read.data_type = "FLOAT"
+        read.inputs["Name"].default_value = field.name
+        mix = nodes.new("ShaderNodeMath")
+        mix.operation = "MULTIPLY_ADD"
+        links.new(factor.outputs[0], mix.inputs[0])
+        links.new(read.outputs["Attribute"], mix.inputs[1])
+        links.new(out, mix.inputs[2])
+        for socket in destinations:
+            links.new(mix.outputs[0], socket)
+    bpy.context.view_layer.update()
+    actual, _ = evaluated(obj.name)
+    error = np.linalg.norm(actual - target, axis=1)
+    if error[active].max() > 1e-6:
+        raise ValueError(
+            f"Endpoint surface attachment failed at {error[active].max():.6g}"
+        )
+    return float(error[active].max())
+
+
+def fit_attachment_rest(obj, carrier, target):
+    """Update an attached surface in its existing triangle frames at the evaluated pose."""
+    import bpy
+    from .reopen_poses import evaluated
+
+    if not np.allclose(obj.matrix_world, np.eye(4)):
+        raise ValueError("World-space attachment required")
+    mesh = obj.data
+    positions, _ = evaluated(obj.name)
+    surface, _ = evaluated(carrier.name)
+    active = np.linalg.norm(target - positions, axis=1) > 1e-9
+    hosts = np.column_stack(
+        [
+            np.array([v.value for v in mesh.attributes[f"host{i}"].data])
+            for i in range(3)
+        ]
+    )
+    a, b, c = surface[hosts[active]].transpose(1, 0, 2)
+    e, f = b - a, c - a
+    normal = np.cross(e, f)
+    normal /= np.linalg.norm(normal, axis=1)[:, None]
+    change = np.linalg.solve(
+        np.stack((e, f, normal), axis=2),
+        (target[active] - positions[active])[..., None],
+    )[..., 0]
+    for i in range(3):
+        data = mesh.attributes[f"component{i}"].data
+        values = np.empty(len(positions), "f4")
+        data.foreach_get("value", values)
+        values[active] += change[:, i]
+        data.foreach_set("value", values)
+    mesh.update()
+    bpy.context.view_layer.update()
+    actual, _ = evaluated(obj.name)
+    error = float(np.linalg.norm(actual - target, axis=1).max())
+    if error > 1e-6:
+        raise ValueError(f"Rest attachment residual {error:.6g}")
+    return error

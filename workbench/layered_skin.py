@@ -275,3 +275,78 @@ def clear_brow_surface(
             max_skin_retreat=float(dy.max()),
         )
     return out, reports
+
+
+def fit_foreground_contour(
+    points, faces, eligible, source, source_faces, *, view_axis, lift_axis, pitch
+):
+    """Lift a silhouette sliver to the measured transition between foreground and background.
+
+    Sample triangle interiors as well as vertices. A long depth jump on the donor
+    identifies a contour. Search in image space for the first return to the foreground
+    at the skin depth, then distribute that distance over the triangle's vertices.
+    """
+    from .skin_transfer import EmbreeScene, TriangleMesh, cast
+
+    if view_axis == lift_axis or pitch <= 0:
+        raise ValueError(
+            "Distinct view and contour axes and a positive sampling pitch required"
+        )
+    p = np.asarray(points, dtype=float)
+    tri = faces[eligible[faces].all(1)]
+    size = np.max(np.linalg.norm(p[tri] - p[np.roll(tri, 1, axis=1)], axis=2), axis=1)
+    weights = (
+        np.array([(i, j, 8 - i - j) for i in range(9) for j in range(9 - i)], float) / 8
+    )
+    xyz = np.einsum("wk,fkc->fwc", weights, p[tri]).reshape(-1, 3)
+    diam = np.repeat(size, len(weights))
+    scene = EmbreeScene()
+    geo = TriangleMesh(scene, source.astype("f4"), source_faces.astype("i4"))
+    camera = np.min(source[:, view_axis]) - np.ptp(source[:, view_axis])
+
+    def depth(sample):
+        o = sample.copy()
+        o[:, view_axis] = camera
+        direction = np.zeros_like(o)
+        direction[:, view_axis] = 1
+        h, _, dist = cast(scene, o, direction)
+        return np.where(h >= 0, dist + camera, np.inf)
+
+    # Include only samples on the silhouette's visible foreground sheet. Deep
+    # interior and posterior jaw triangles do not own the frontal contour.
+    own = EmbreeScene()
+    tissue = TriangleMesh(own, p.astype("f4"), faces.astype("i4"))
+    o = xyz.copy()
+    o[:, view_axis] = camera
+    direction = np.zeros_like(o)
+    direction[:, view_axis] = 1
+    h, _, dist = cast(own, o, direction)
+    use = (
+        (h >= 0)
+        & (abs(o[:, view_axis] + dist - xyz[:, view_axis]) < pitch)
+        & (depth(xyz) - xyz[:, view_axis] > diam)
+    )
+    ids = np.flatnonzero(use)
+    origin = xyz[ids]
+    height = np.zeros(len(ids))
+    pending = np.arange(len(ids))
+    for step in range(
+        1, int(np.ceil(2 * diam[ids].max() / pitch)) + 1 if len(ids) else 1
+    ):
+        if not len(pending):
+            break
+        test = origin[pending].copy()
+        test[:, lift_axis] += step * pitch
+        near = depth(test) - origin[pending, view_axis] <= diam[ids[pending]]
+        height[pending[near]] = step * pitch
+        pending = pending[(~near) & (step * pitch < 2 * diam[ids[pending]])]
+    delta = np.zeros(len(p))
+    valid = height > 0
+    # A uniform lift of the touched triangle bounds the displacement at every
+    # measured barycentric station, including narrow slivers between its vertices.
+    np.maximum.at(
+        delta, tri[ids[valid] // len(weights)].ravel(), np.repeat(height[valid], 3)
+    )
+    out = p.copy()
+    out[:, lift_axis] += delta
+    return out

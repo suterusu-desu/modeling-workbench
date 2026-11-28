@@ -228,3 +228,66 @@ def brow_ownership(centers, landmarks, apertures):
         on_side = np.sign(x) == np.sign(arc[:, 0].mean())
         owner |= on_side & (centers[:, 2] >= (brow_height + lid_height) / 2)
     return owner
+
+
+def join_lateral_roots(
+    scan, faces, normals, uv, selected, skin, skin_faces, landmarks, *, rings=2
+):
+    """Extend cut lateral beard roots across adjacent donor faces and seat the outer edge on the skin."""
+    from .skin_transfer import nearest_triangle, unit
+    from scipy.spatial import cKDTree
+
+    if rings < 1:
+        raise ValueError("At least one donor transition ring required")
+    ctr = scan[faces].mean(1)
+    front = ctr[:, 1] < np.max(landmarks[:17, 1])
+    cheek = (ctr[:, 0] < landmarks[48, 0]) | (ctr[:, 0] > landmarks[54, 0])
+    side = (
+        cheek
+        & front
+        & (ctr[:, 2] < landmarks[33, 2])
+        & (ctr[:, 2] > landmarks[8, 2] - np.linalg.norm(landmarks[54] - landmarks[48]))
+    )
+    _, inv = np.unique(scan, axis=0, return_inverse=True)
+    welded = inv.ravel()[faces]
+    count = int(welded.max()) + 1
+    connected = np.zeros(count, bool)
+    connected[welded[selected]] = True
+    depth = np.full(count, rings + 1, int)
+    depth[connected] = 0
+    added = selected.copy()
+    for step in range(1, rings + 1):
+        new = side & ~added & connected[welded].any(1)
+        ids = np.unique(welded[new])
+        depth[ids] = np.minimum(depth[ids], step)
+        connected[ids] = True
+        added |= new
+    ids, tri = np.unique(faces[added], return_inverse=True)
+    tri = tri.reshape(-1, 3)
+    position = scan[ids].astype(float)
+    normal = normals[ids].astype(float).copy()
+    w = depth[inv.ravel()[ids]] / rings
+    edit = w > 0
+    owners, bary = nearest_triangle(
+        position[edit], skin, skin_faces, cKDTree(skin[skin_faces].mean(1))
+    )
+    verts = skin[skin_faces[owners]]
+    target = np.einsum("ij,ijk->ik", bary, verts)
+    n = unit(np.cross(verts[:, 1] - verts[:, 0], verts[:, 2] - verts[:, 0]))
+    distance = np.linalg.norm(np.roll(verts, 1, axis=1) - verts, axis=2).mean(1)
+    target -= n * (distance * np.sqrt(np.finfo("f4").eps))[:, None]
+    w = w[edit, None]
+    position[edit] += w * (target - position[edit])
+    normal[edit] = unit((1 - w) * normal[edit] + w * n)
+    hosts, coeff = bind_points(position, skin, skin_faces)
+    return dict(
+        points=position,
+        faces=tri,
+        normals=normal,
+        uv=uv[ids],
+        hosts=hosts,
+        coefficients=coeff,
+        original_vertices=ids,
+        original_faces=np.flatnonzero(added),
+        transition=~selected[added],
+    )

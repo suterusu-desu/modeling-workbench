@@ -130,3 +130,102 @@ def bind(obj, folder):
         t.links.new(old, mix.inputs[1])
         t.links.new(bs.outputs[0], mix.inputs[2])
         t.links.new(mix.outputs[0], out.inputs["Surface"])
+
+
+def seat_anterior(scene_poses, reference, targets, *, local_clearance=False):
+    """Realize an optical fit at rest and check exact native meshes against every supplied skin pose."""
+    import bpy
+    from mathutils.bvhtree import BVHTree
+    from .reopen_poses import evaluated, pose
+
+    def tree(co, tri):
+        return BVHTree.FromPolygons(co.tolist(), tri.tolist(), all_triangles=True)
+
+    targets = dict(targets)
+    obstacles = []
+    for state in scene_poses:
+        pose(reference, state)
+        obstacles.append(tree(*evaluated("Detailed ICT skin")))
+    pose(reference, scene_poses[0])
+    old = {}
+    shifts = {}
+    for name, goal in targets.items():
+        obj = bpy.data.objects[name]
+        world, _ = evaluated(name)
+        blocks = obj.data.shape_keys.key_blocks if obj.data.shape_keys else []
+        arrays = []
+        for collection in [obj.data.vertices, *[key.data for key in blocks]]:
+            co = np.empty(world.size, "f4")
+            collection.foreach_get("co", co)
+            arrays.append((collection, co.reshape(-1, 3)))
+        if blocks:
+            arrays[0] = (arrays[0][0], arrays[1][1].copy())
+        old[name] = arrays
+        shifts[name] = (goal - world) @ np.linalg.inv(
+            np.array(obj.matrix_world)[:3, :3]
+        ).T
+    if local_clearance:
+        from .layer_review import guarded_displacement, contact_pairs
+
+        shells = []
+        for state in scene_poses:
+            pose(reference, state)
+            shells.append(evaluated("Detailed ICT skin"))
+        pose(reference, scene_poses[0])
+        limits = {}
+        for name in targets:
+            world, tri = evaluated(name)
+            old_pairs = contact_pairs(world, tri)
+            fitted, limits[name] = guarded_displacement(
+                world, targets[name], tri, obstacles=shells, inherited_pairs=old_pairs
+            )
+            limits[name]["inherited_optical_pairs"] = len(old_pairs)
+            shifts[name] = (fitted - world) @ np.linalg.inv(
+                np.array(bpy.data.objects[name].matrix_world)[:3, :3]
+            ).T
+            targets[name] = fitted
+
+    def assign(scale):
+        for name, arrays in old.items():
+            obj = bpy.data.objects[name]
+            for collection, original in arrays:
+                collection.foreach_set(
+                    "co",
+                    np.asarray(original + scale * shifts[name], dtype="f4").ravel(),
+                )
+            obj.data.update()
+        bpy.context.view_layer.update()
+        for name, goal in targets.items():
+            actual, _ = evaluated(name)
+            error = np.max(
+                abs(
+                    actual
+                    - (
+                        goal
+                        - (1 - scale)
+                        * shifts[name]
+                        @ np.array(bpy.data.objects[name].matrix_world)[:3, :3].T
+                    )
+                )
+            )
+            if error > 1e-6:
+                raise ValueError(
+                    "Native optical geometry did not realize the requested fit"
+                )
+        hits = {
+            name: [len(o.overlap(tree(*evaluated(name)))) for o in obstacles]
+            for name in old
+        }
+        return hits
+
+    history = []
+    for scale in [1.0, 0.75, 0.5, 0.25, 0.125, 0.0]:
+        hits = assign(scale)
+        history.append(dict(scale=scale, contacts=hits))
+        if not any(sum(row) for row in hits.values()):
+            return dict(
+                scale=scale,
+                trials=history,
+                local_limits=limits if local_clearance else {},
+            )
+    raise ValueError("Accepted optical baseline collides with the declared skin states")

@@ -44,9 +44,13 @@ def receiver(skin, reference, output):
         uv = me.uv_layers.active
         me.calc_tangents(uvmap=uv.name)
         me.calc_loop_triangles()
-        with np.load(reference) as base:
-            data = {k: base[k] for k in base.files}
+        if reference is None:
+            data = {"uv": np.asarray([v.uv[:] for v in uv.data], dtype="f4")}
+        else:
+            with np.load(reference) as base:
+                data = {k: base[k] for k in base.files}
         ids = np.array([l.vertex_index for l in me.loops])
+        data["vertices"] = ids
         transform = np.asarray(ev.matrix_world)
         data["pos"] = (
             np.array([v.co[:] for v in me.vertices])[ids] @ transform[:3, :3].T
@@ -61,19 +65,23 @@ def receiver(skin, reference, output):
         ev.to_mesh_clear()
 
 
-def endpoint(skin, neutral, goal):
+def endpoint(skin, neutral, goal, *, replace=False):
     from .facial_hair import cKDTree_native
     from .face_fit import points
 
     error, ids = cKDTree_native(neutral, points(skin))
     if error > 1e-6 or len(np.unique(ids)) != len(neutral):
         raise ValueError("Neutral binding differs")
-    key = skin.shape_key_add(name="Registered closed lids", from_mix=False)
+    name = "Registered closed lids"
+    if replace:
+        key = skin.data.shape_keys.key_blocks[name]
+    else:
+        key = skin.shape_key_add(name=name, from_mix=False)
     shift = np.empty_like(neutral)
     shift[ids] = (goal - neutral) @ np.linalg.inv(
         np.asarray(skin.matrix_world)[:3, :3]
     ).T
     coords = np.empty(len(neutral) * 3, "f4")
-    key.data.foreach_get("co", coords)
+    key.relative_key.data.foreach_get("co", coords)
     key.data.foreach_set("co", (coords.reshape(-1, 3) + shift).astype("f4").ravel())
     return key
