@@ -192,6 +192,11 @@ def bind_endpoint_detail(obj, skin, key, target, active):
 
     if key.value != 1:
         raise ValueError("Evaluate the full endpoint before binding detail")
+    if all(obj.data.attributes.get(f"Closed component{i}") for i in range(3)):
+        current, _ = evaluated(obj.name)
+        goal = current.copy()
+        goal[active] = target[active]
+        return fit_attachment_rest(obj, skin, goal, attribute_prefix="Closed ")
     points, _ = evaluated(obj.name)
     carrier, _ = evaluated(skin.name)
     if len(points) != len(target) or not np.isfinite(target).all():
@@ -255,7 +260,7 @@ def bind_endpoint_detail(obj, skin, key, target, active):
     return float(error[active].max())
 
 
-def fit_attachment_rest(obj, carrier, target):
+def fit_attachment_rest(obj, carrier, target, *, attribute_prefix=""):
     """Update an attached surface in its existing triangle frames at the evaluated pose."""
     import bpy
     from .reopen_poses import evaluated
@@ -281,7 +286,7 @@ def fit_attachment_rest(obj, carrier, target):
         (target[active] - positions[active])[..., None],
     )[..., 0]
     for i in range(3):
-        data = mesh.attributes[f"component{i}"].data
+        data = mesh.attributes[f"{attribute_prefix}component{i}"].data
         values = np.empty(len(positions), "f4")
         data.foreach_get("value", values)
         values[active] += change[:, i]

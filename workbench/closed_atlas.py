@@ -14,12 +14,17 @@ from .skin_transfer import (
 from .fitting.registration import apply_registration
 
 
-def bake(guide, registration, receiver, corner_weights, neutral_maps, dest):
+def bake(guide, registration, receiver, corner_weights, neutral_maps, dest, *, source_points=None, source_normals=None, lash_charts=(), upper_charts=(), upper_material=None):
     import json
 
     p, n, faces, uv, images = scanned_surface(guide)
     p = apply_registration(p, registration).astype("f4")
     n = n @ np.asarray(registration["rotation"]).T
+    if source_points is not None:
+        if source_points.shape != p.shape or source_normals is None or source_normals.shape != n.shape:
+            raise ValueError("Aligned donor positions and normals must match the source mesh")
+        p, n = source_points.astype("f4"), source_normals
+    chart_counts = dict(masked=0, underlying=0, adjacent=0)
     scene = EmbreeScene()
     geo = TriangleMesh(scene, p, faces)
     dest = Path(dest)
@@ -65,11 +70,22 @@ def bake(guide, registration, receiver, corner_weights, neutral_maps, dest):
         dt = unit(interp(tan))
         sg = interp(sign[:, None])
         strength = interp(corner_weights[:, None])
-        ori = xyz.copy()
+        if upper_charts:
+            from .lash_transfer import upper_skin_origins
+            upper = None if upper_material is None else interp(upper_material[:, None]).ravel() >= .5
+            ori = upper_skin_origins(xyz, upper_charts, upper)
+        else:
+            ori = xyz.copy()
         ori[:, 1] = p[:, 1].min() - np.ptp(p[:, 1])
         src, bc, _ = cast(scene, ori, np.broadcast_to([0, 1, 0], ori.shape))
         if np.any(src < 0):
             raise ValueError("Deformed lid UV misses source")
+        if lash_charts:
+            from .lash_transfer import skin_hits
+            src, bc, counts = skin_hits(scene, ori, np.broadcast_to([0, 1, 0],ori.shape), src, bc,
+                                        lash_charts, p, faces, uv, images[0])
+            for name,value in counts.items():
+                chart_counts[name] += value
         ids = faces[src]
         st = uv[ids]
         tex = np.einsum("ij,ijk->ik", bc, st)
@@ -106,7 +122,7 @@ def bake(guide, registration, receiver, corner_weights, neutral_maps, dest):
     ):
         Image.fromarray(values).save(dest / (name + ".png"))
     report = dict(
-        atlas_size=size, covered_lid_texels=coverage, fully_source_texels=solid
+        atlas_size=size, covered_lid_texels=coverage, fully_source_texels=solid, lash_exclusion=chart_counts
     )
     (dest / "coverage.json").write_text(json.dumps(report, indent=2))
     return report

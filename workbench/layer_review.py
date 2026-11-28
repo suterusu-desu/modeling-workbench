@@ -46,7 +46,7 @@ def inspect_shape(path, output):
     return report
 
 
-def distances(archive, output):
+def distances(archive, output, *, witness=None, witness_region="outer eyelids"):
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
     from .skin_gate import regions
@@ -71,21 +71,44 @@ def distances(archive, output):
     a, w, i = samples(p, t)
     masks = regions(np.vstack((rest[i], rest[t].mean(1))), lm)
     result = {}
+    audit = {}
     for label in ("observed", "under_hair"):
         ref_t = d[label]
         if not len(ref_t):
             result[label + "_to_skin"] = {}
             continue
         b, v, _ = samples(ref, ref_t)
-        hits = np.array([carrier.find_nearest(Vector(x))[2:] for x in b])
+        if witness is None:
+            hits = np.array([carrier.find_nearest(Vector(x))[2:] for x in b])
+        else:
+            def nearest(x):
+                pt, normal, face, distance = carrier.find_nearest(Vector(x))
+                return (*pt, face, distance)
+            samples_hit = np.array([nearest(x) for x in b])
+            hits = samples_hit[:,3:]
+
         mask = regions(rest[t].mean(1)[hits[:, 0].astype(int)], lm)
+        if witness is not None:
+            lid = mask[witness_region]
+            audit.update({label+"_points": b[lid], label+"_mm": hits[lid,1]*mm, label+"_weight":v[lid],
+                          label+"_nearest_face":t[hits[lid,0].astype(int)],label+"_closest":samples_hit[lid,:3]})
         result[label + "_to_skin"] = {
             k: stats(hits[:, 1], m, mm, b, v, 0.30)
             for k, m in mask.items()
             if m.any() and v[m].sum() > 0
         }
     target = tree(ref, np.vstack((d["observed"], d["under_hair"])))
-    ds = np.array([target.find_nearest(Vector(x))[3] for x in a])
+    if witness is not None:
+        nearest = [target.find_nearest(Vector(x)) for x in a]
+        ds=np.array([value[3] for value in nearest])
+        closest=np.array([value[0][:] for value in nearest])
+    else:
+        ds = np.array([target.find_nearest(Vector(x))[3] for x in a])
+    if witness is not None:
+        lid=masks[witness_region]
+        ids=np.vstack((np.repeat(i[:,None],3,axis=1),t))
+        audit.update(receiver_points=a[lid],receiver_mm=ds[lid]*mm,receiver_weight=w[lid],receiver_indices=ids[lid],receiver_closest=closest[lid])
+        np.savez(witness,**audit)
     result["skin_to_target"] = {
         k: stats(ds, m, mm, a, w, 0.30) for k, m in masks.items()
     }

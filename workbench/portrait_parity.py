@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def capture(guide, center, width, output, views, *, size=1024, samples=24, illumination="studio",
-            arms=("source", "ict"), registration=None):
+            arms=("source", "ict"), registration=None, sequence=None):
     """Render the registered source and live ICT meshes through one fixed studio rig."""
     import math
     import bpy
@@ -19,7 +19,7 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
     actor = {bpy.data.objects[name] for name in (
         "Wrapped skin", "Mouth cavity and dentition", "Globe.L", "Globe.R", "Cornea.L", "Cornea.R")}
     actor.update(o for o in scene.objects if o.name.startswith("Lid waterline"))
-    actor.update(o for o in scene.objects if o.get("workbench_role") == "facial_hair")
+    actor.update(o for o in scene.objects if o.get("workbench_role") in {"facial_hair", "upper_lashes"})
     details = {o for o in scene.objects if o.get("workbench_role") == "ict_skin_detail"}
     if details:
         actor.discard(bpy.data.objects["Wrapped skin"])
@@ -96,8 +96,20 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
                 continue
             for mesh in actor | {scan}:
                 mesh.hide_render = mesh not in visible
-            scene.render.filepath = str(output / f"{label}-{arm}.png")
-            bpy.ops.render.render(write_still=True)
+            if sequence is None:
+                scene.render.filepath = str(output / f"{label}-{arm}.png")
+                bpy.ops.render.render(write_still=True)
+            else:
+                from .reopen_poses import pose
+                if arm != "ict":
+                    raise ValueError("A blink sequence needs the live ICT arm")
+                for frame, values in sequence["poses"].items():
+                    if not frame.isdecimal():
+                        raise ValueError("Expected numeric frame labels")
+                    pose(sequence["reference"], values)
+                    scene.render.filepath = str(output / f"{label}-{arm}-{frame}.png")
+                    bpy.ops.render.render(write_still=True)
+                receipt["sequence"] = sequence
         (output / "studio.json").write_text(json.dumps(receipt, indent=2))
 
 
@@ -213,7 +225,7 @@ def albedo_reference(guide, center, width, output, *, size=1024):
         tile[visible, 3] = 255
     Image.fromarray(result).save(output)
 
-def write_review(output, *, findings, galleries, tables, evidence, title):
+def write_review(output, *, findings, galleries, tables, evidence, title, movies=()):
     """Publish diagnostic triplets and their measurements as a portable local HTML page."""
     from html import escape
     from urllib.parse import quote
@@ -234,6 +246,9 @@ def write_review(output, *, findings, galleries, tables, evidence, title):
             'table{border-collapse:collapse}td,th{border-bottom:1px solid #555;text-align:left;vertical-align:top;padding:.4rem .8rem}'
             '.scroll{overflow-x:auto}details{margin:1rem 0}summary{cursor:pointer;color:#9bcdf4}</style><main><h1>'+escape(title)+'</h1>']
     html.append('<ul>'+''.join('<li>'+escape(x)+'</li>' for x in findings)+'</ul>')
+    for caption, path in movies:
+        href = quote(str(path).replace(chr(92), "/"), safe="/.-")
+        html.append('<h2>'+escape(caption)+'</h2><video style="width:100%;max-height:80vh" controls muted loop playsinline preload="metadata" src="'+href+'"></video>')
     if tables:
         html.append('<details><summary>Measurements and workbench audit</summary>')
     for heading, headers, rows in tables:

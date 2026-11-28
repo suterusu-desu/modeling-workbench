@@ -111,8 +111,8 @@ def crease_rows(points, rows, samples, unit_mm, *, stationary=False):
     return result
 
 
-def orient(xz, material, quads, free_mask, *, iterations=75):
-    corners = np.concatenate([np.roll(quads, -k, axis=1)[:, :3] for k in range(4)])
+def orient(xz, material, quads, free_mask, *, iterations=75, all_front=False, area_fraction=0.004):
+    corners = quads if quads.shape[1] == 3 else np.concatenate([np.roll(quads, -k, axis=1)[:, :3] for k in range(4)])
     refs = material[corners]
 
     def cross(a, b):
@@ -125,8 +125,10 @@ def orient(xz, material, quads, free_mask, *, iterations=75):
     scale = np.median(np.linalg.norm(xz[quads[:, 1]] - xz[quads[:, 0]], axis=1))
     p = (xz - xz[quads[0, 0]]) / scale
     refarea = cross(refs[:, 1] - refs[:, 0], refs[:, 2] - refs[:, 0])
-    minimum = np.clip(refarea / np.median(abs(refarea)) * 0.004, 0.0003, 0.025)
-    demanded = (refarea > 0) & free_mask[corners].any(1)
+    if not 0 < area_fraction < 1:
+        raise ValueError("Expected a positive chart area fraction below one")
+    minimum = np.clip(abs(refarea) / np.median(abs(refarea)), .075, 6.25) * area_fraction
+    demanded = ((refarea > 0) | all_front) & free_mask[corners].any(1)
     history = []
     for _ in range(iterations):
         ar = area(p)
@@ -457,7 +459,7 @@ def untangle_patch(
     lock = np.broadcast_to(fixed[:, None], start.shape).copy()
     lock[margin, 0] = True
     lock[margin, 2] = True
-    rest = reference[vertices] * units
+    rest = reference[vertices].astype(float) * units
     pose = start[vertices].astype(float) * units
     edge = np.unique(np.sort(tri[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1), axis=0)
     i, j = np.vstack((edge, edge[:, ::-1])).T
@@ -486,7 +488,7 @@ def untangle_patch(
         value = np.concatenate([v for v, g in samples])
         gradient = np.concatenate([g * f for (v, g), f in zip(samples, phases)])
         alltri = np.tile(tri, (len(phases), 1))
-        count = int((value < 0).sum())
+        count = int((value < 0.01).sum())
         history.append(count)
         if count < record:
             best = pose.copy()

@@ -19,6 +19,8 @@ LIMITS = {
     'reversing_vertices': 0.,       # moving vertices whose progress along their own chord goes back: allowance on new ones
     'symmetry': 1e-5,               # largest distance between a vertex and its mirrored partner's mirror image
     'facing_travel_share': .05,     # opposing edge travel as a share of the rest opening
+    'registered_facing_excess': 0.,  # travel beyond the locally measured target plus its declared uncertainty
+    'registered_corner_excess': 0.,
     'closing_spread': .1,           # largest difference in closed share between stretches of the edge before closure
     'seam_share': .05,              # closed edge's median distance from the opposing edge, share of the opening
     'roll_deviation_share': .1,     # distance from one roll about the hinge, share of the opening
@@ -127,6 +129,11 @@ def validate_declaration(declaration):
     if closing is not None and (not isinstance(closing, dict) or 'moving' not in closing or 'facing' not in closing
                                 or ('pivot' in closing) != ('axis' in closing)):
         raise ValueError('Closing needs the moving and facing edges, and both a pivot and an axis or neither')
+    registered = (closing or {}).get('registered_travel')
+    if registered is not None and (not isinstance(registered, dict) or 'facing' not in registered
+                                   or (bool(closing.get('corners')) != ('corners' in registered))
+                                   or not _nonnegative(registered.get('uncertainty'))):
+        raise ValueError('Registered travel needs corresponding guide targets and measured positional uncertainty')
     squeeze = (closing or {}).get('corner_compression')
     if squeeze is not None and (not (closing or {}).get('corners') or not (squeeze is True or (
             isinstance(squeeze, dict) and all(_positive(squeeze.get(k, 1.)) for k in ('radius', 'stretch'))))):
@@ -218,10 +225,11 @@ def applicable_checks(declaration):
     ids += ['folds', 'reversing_vertices']
     ids += ['symmetry'] if d.get('symmetry') else []
     if d.get('closing'):
-        ids += ['facing_travel_share', 'closing_spread', 'seam_share']
+        registered = 'registered_travel' in d['closing']
+        ids += ['registered_facing_excess' if registered else 'facing_travel_share', 'closing_spread', 'seam_share']
         ids += ['roll_deviation_share'] if 'pivot' in d['closing'] else []
         ids += ['closed_depth_error'] if d['closing'].get('closed_depth') else []
-        ids += ['corner_travel_share', 'corner_ramp'] if d['closing'].get('corners') else []
+        ids += ['registered_corner_excess' if registered else 'corner_travel_share', 'corner_ramp'] if d['closing'].get('corners') else []
         ids += ['corner_compression'] if d['closing'].get('corner_compression') else []
         ids += ['band_reach'] if d.get('band') is not None else []
         ids += ['lash_travel', 'lash_turn', 'lash_length', 'lash_timing'] if d.get('lash') else []
@@ -435,6 +443,26 @@ def _measure(d, states, base, baseline=None, mover_cut=None):
             if c.get('corner_compression'):
                 out['corner_compression'] = _corner_compression(P, region_tri, [int(v) for v in c['corners']],
                                                                 c['corner_compression'])
+        if 'registered_travel' in c:
+            reference_travel = c['registered_travel']
+            groups = [('facing', facing_edge)]
+            if c.get('corners'):
+                groups.append(('corners', np.asarray(c['corners'])))
+            for group, idx in groups:
+                goal = _load(reference_travel[group], base, group)
+                if goal.shape != (len(idx), 3) or not np.isfinite(goal).all():
+                    raise ValueError('Guide targets must correspond to the declared material vertices')
+                offset = P[:, idx] - P[0, idx]
+                guide_delta = goal - P[0, idx]
+                guide_length = np.linalg.norm(guide_delta, axis=1)
+                travel = np.linalg.norm(offset, axis=2)
+                along = np.einsum('pij,ij->pi', offset, guide_delta) / np.maximum(guide_length, 1.e-14)
+                excess = np.maximum(travel - guide_length, -along) - reference_travel['uncertainty']
+                key = 'registered_corner_excess' if group == 'corners' else 'registered_facing_excess'
+                out[key] = (max(0., float(excess.max())), dict(maximum_travel=float(travel.max()),
+                            guide_travel=guide_length.tolist(), endpoint_travel=travel[-1].tolist(),
+                            maximum_target_residual=float(np.linalg.norm(P[-1,idx]-goal,axis=1).max()),
+                            uncertainty=reference_travel['uncertainty']))
         if d.get('band') is not None:
             out['band_reach'] = _band(P, d['band'], c, moving_edge, base, n)
         if d.get('lash'):

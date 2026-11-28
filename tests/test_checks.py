@@ -110,6 +110,22 @@ class StandardCheckTests(unittest.TestCase):
                 a, radius = ROWS[r]; skin[k][row(r)] = ring(a - 12. * g, radius)
         self.assertIn('facing_travel_share', self.failing(self.run_on(skin)))
 
+    def test_registered_travel_preserves_legacy_default_and_detects_excess(self):
+        lower = row(LOWER)
+        goal = REST[lower] + [0., 0., .03]
+        self.declaration['closing']['registered_travel'] = {'facing': goal.tolist(), 'uncertainty': .001}
+        skin = hinged().copy()
+        for k, phase in enumerate(PHASES):
+            skin[k][lower, 2] += .03 * phase
+        status = self.status(self.run_on(skin))
+        self.assertEqual(status['registered_facing_excess'], 'pass')
+        self.assertNotIn('facing_travel_share', status)
+        skin[-1][lower, 2] += .02
+        self.assertIn('registered_facing_excess', self.failing(self.run_on(skin)))
+        self.declaration['closing']['registered_travel']['facing'] = [goal[0].tolist()]
+        with self.assertRaises(ValueError):
+            self.run_on(skin)
+
     def test_a_designed_lower_lid_rise_passes_the_closing_checks_once_its_travel_is_allowed(self):
         lift = 20. * (1 - (X / .6) ** 2); skin = hinged().copy()
         for k, g in enumerate(PHASES):
