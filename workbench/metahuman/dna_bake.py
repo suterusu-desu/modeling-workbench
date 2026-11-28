@@ -165,6 +165,290 @@ def write_native(path, reader, vertices, translations, targets, gains, advance=0
     stream.close()
 
 
+def motion_check(bindings, source, candidate, root):
+    """Trace corresponding upper-margin material points throughout native closure."""
+    from mathutils.bvhtree import BVHTree
+
+    from ..layer_review import contact_pairs
+    from .calibration import NativePerformer
+    from .performance import FPS, performance
+
+    root = Path(root)
+    a, b = [NativePerformer(bindings, path, root) for path in (source, candidate)]
+    neutral = a.evaluate({})[0]
+    tri = a.tri["head"]
+    skin = BVHTree.FromPolygons(
+        neutral["head"].tolist(), tri.tolist(), all_triangles=True
+    )
+    points = []
+    for role in ("eyeLeft", "eyeRight"):
+        eye = neutral[role]
+        center = eye.mean(0)
+        radius = np.ptp(eye[:, 1]) / 2
+        globe = BVHTree.FromPolygons(
+            eye.tolist(), a.tri[role].tolist(), all_triangles=True
+        )
+        for y in center[1] + np.linspace(-0.78, 0.78, 13) * radius:
+            exposed = False
+            for z in center[2] + np.linspace(-0.40, 0.85, 240) * radius:
+                hit, _, idx, ds = skin.ray_cast((1, y, z), (-1, 0, 0))
+                dg = globe.ray_cast((1, y, z), (-1, 0, 0))[3]
+                if dg is not None and (ds is None or dg < ds):
+                    exposed = True
+                elif exposed and hit is not None:
+                    vertices = tri[idx]
+                    va, vb, vc = neutral["head"][vertices]
+                    uv = np.linalg.lstsq(
+                        np.stack([vb - va, vc - va], axis=1),
+                        np.asarray(hit) - va,
+                        rcond=None,
+                    )[0]
+                    points.append((vertices, [1 - uv.sum(), *uv]))
+                    break
+    if len(points) < 12:
+        raise ValueError("Insufficient bilateral visible upper margin")
+    ids = np.array([t for t, _ in points])
+    weights = np.array([w for _, w in points])
+    path_errors = []
+    for amount in np.linspace(0, 1, 11):
+        raw = {"CTRL_expressions.eyeBlink" + side: float(amount) for side in "LR"}
+        delta = b.evaluate(raw)[0]["head"] - a.evaluate(raw)[0]["head"]
+        path_errors.append(
+            float(
+                1000
+                * np.linalg.norm(
+                    np.einsum("ij,ijk->ik", weights, delta[ids]), axis=1
+                ).max()
+            )
+        )
+    speech = json.loads((root / "speech.json").read_text())
+    lip_center = np.median(
+        np.asarray(json.loads((root / "anatomy.json").read_text())["lips"]), axis=0
+    )
+    contacts = {}
+    for label, frame in (("neutral", None), ("speech", 277), ("wince", 334)):
+        inputs = ({}, {}) if frame is None else performance(frame / FPS, FPS, speech)
+        row = {}
+        for key, performer in (("previous", a), ("current", b)):
+            posed = performer.evaluate(*inputs)[0]["head"]
+            pairs = contact_pairs(posed, tri)
+            # Select anatomical triangles in bind space, independent of neck motion.
+            support = np.all(
+                abs(neutral["head"][tri].mean(1) - lip_center) < [0.033, 0.042, 0.02],
+                axis=1,
+            )
+            row[key] = int(support[pairs].all(1).sum())
+        contacts[label] = row
+    receipt = {
+        "margin_samples": len(points),
+        "blink_fraction": np.linspace(0, 1, 11).tolist(),
+        "max_margin_path_difference_mm": path_errors,
+        "labial_skin_contact_pairs": contacts,
+    }
+    (root / "motion-check.json").write_text(json.dumps(receipt, indent=2))
+
+
+def performance_contacts(bindings, source, candidate, root):
+    """Compare individual labial triangle pairs in corresponding dialogue frames."""
+    from ..layer_review import contact_pairs
+    from .calibration import NativePerformer
+    from .lid_contacts import visible_contacts
+    from .performance import COUNT, FPS, performance
+
+    root = Path(root)
+    parent, current = [
+        NativePerformer(bindings, path, root) for path in (source, candidate)
+    ]
+    speech = json.loads((root / "speech.json").read_text())
+    center = np.median(json.loads((root / "anatomy.json").read_text())["lips"], axis=0)
+    triangles = parent.tri["head"]
+    lip = np.all(
+        np.abs(parent.rest["head"][triangles].mean(1) - center) < [0.033, 0.042, 0.020],
+        axis=1,
+    )
+    vertices, local = np.unique(triangles[lip], return_inverse=True)
+    local = local.reshape(-1, 3)
+    full_indices = np.flatnonzero(lip)
+    directions = {"front": (1, 0, 0), "three-quarter": (2**-0.5, 2**-0.5, 0)}
+    rows = []
+    for index in range(COUNT):
+        controls, neck = performance(index / FPS, FPS, speech)
+        pairs = []
+        for performer in (parent, current):
+            head = performer.evaluate(controls, neck)[0]["head"]
+            pairs.append({tuple(pair) for pair in contact_pairs(head[vertices], local)})
+        previous, new = pairs
+        differences = np.asarray(sorted(new - previous), dtype=int).reshape(-1, 2)
+        visible, unknown = visible_contacts(
+            head, triangles, full_indices[differences], directions
+        )
+        rows.append(
+            {
+                "frame": index,
+                "previous": len(previous),
+                "current": len(new),
+                "introduced": len(new - previous),
+                "visible_introduced": visible,
+                "unresolved": unknown,
+                "resolved": len(previous - new),
+            }
+        )
+    report = {
+        "frames": COUNT,
+        "frames_with_new_pairs": sum(row["introduced"] > 0 for row in rows),
+        "frames_with_new_visible": {
+            view: sum(row["visible_introduced"][view] > 0 for row in rows)
+            for view in directions
+        },
+        "peak_visible": {
+            view: max(rows, key=lambda row: row["visible_introduced"][view])["frame"]
+            for view in directions
+        },
+        "unresolved": sum(row["unresolved"] for row in rows),
+        "largest_increase": max(row["current"] - row["previous"] for row in rows),
+        "worst_introduced": max(rows, key=lambda row: row["introduced"]),
+        "records": rows,
+    }
+    (root / "dialogue-contacts.json").write_text(json.dumps(report, indent=2))
+
+
+def bake_local(bindings, source, root):
+    """Bake only the measured hood and labial rest field, cancelling the hood edit at full blink."""
+    from .calibration import NativePerformer
+    from .canonical import export_neutral_surface
+    from .measure import poses
+
+    root = Path(root)
+    p = NativePerformer(bindings, source, root)
+    rt, surf = p.rt, p.parts["head"]
+    mesh = next(
+        i
+        for i in rt.reader.getMeshIndicesForLOD(0)
+        if rt.reader.getMeshName(i) == surf.name
+    )
+    reg = json.loads((root / "lookdev/registration.json").read_text())
+    handles = [
+        np.array(json.loads((root / name).read_text())["landmarks"])
+        for name in ("inspect-ue.json", "sculpt-ue.json")
+    ]
+    applied = 0.01 * (handles[1] - handles[0])[:, [1, 0, 2]] @ np.array(reg["rotation"])
+    edits = json.loads((root / "lid-sculpt.json").read_text())
+    ids = [e["index"] for e in edits]
+    requested = np.array([e["depth_mm"] for e in edits])
+    actual = 1000 * applied[ids, 0]
+    if not np.isfinite(actual).all() or np.dot(actual, requested) <= 0:
+        raise ValueError(
+            f"UE crease sculpt differs from the measured request: {actual}"
+        )
+    with np.load(root / "rest-fit.npz") as field:
+        fold = field["fold"].copy()
+        delta = field["delta"] - fold
+    # Transfer the achieved depth on each side across its cage-constrained fold.
+    points = p.rest["head"]
+    for side in ("L", "R"):
+        mask = points[:, 1] > 0 if side == "L" else points[:, 1] < 0
+        local = (handles[0][ids, 0] > 0) if side == "L" else (handles[0][ids, 0] < 0)
+        requested_depth = np.dot(requested[local], requested[local])
+        if requested_depth == 0:
+            raise ValueError(f"Missing measured crease depth on side {side}")
+        ratio = np.dot(actual[local], requested[local]) / requested_depth
+        ue_step = fold[mask] * np.clip(ratio, 0, 1)
+        # Complete the depth residual against the registered cage after the native
+        # landmark solver distributes its edit over adjacent control points.
+        fold[mask] = (
+            ue_step
+            + fair(fold - fold * np.clip(ratio, 0, 1), p.tri["head"], 1)[mask]
+            * np.any(fold[mask] != 0, axis=1)[:, None]
+        )
+    inverse = np.linalg.inv(p.basis)
+    from ..layer_review import contact_pairs
+    from .performance import FPS, performance
+
+    speech = json.loads((root / "speech.json").read_text())
+    center = np.median(json.loads((root / "anatomy.json").read_text())["lips"], axis=0)
+    facial = p.tri["head"]
+    mouth_tri = facial[
+        (np.abs(points[facial].mean(1) - center) < [0.033, 0.042, 0.020]).all(1)
+    ]
+    poses_to_check = [
+        ({}, {}),
+        ({"CTRL_expressions.jawOpen": 0.45}, {}),
+        performance(277 / FPS, FPS, speech),
+        performance(334 / FPS, FPS, speech),
+    ]
+    rest = surf.rest
+    counts = [
+        len(contact_pairs(p.evaluate(*inputs)[0]["head"], mouth_tri))
+        for inputs in poses_to_check
+    ]
+    choices = []
+    for fullness in (1.0, 0.75, 0.5, 0.25, 0.0):
+        trial = delta.copy()
+        trial[:, 0] *= fullness
+        try:
+            surf.rest = rest + trial @ inverse
+            measured = [
+                len(contact_pairs(p.evaluate(*inputs)[0]["head"], mouth_tri))
+                for inputs in poses_to_check
+            ]
+        finally:
+            surf.rest = rest
+        excess = sum(max(0, n - old) for n, old in zip(measured, counts, strict=True))
+        choices.append((excess, -fullness, measured))
+        if excess == 0:
+            break
+    excess, negative_gain, measured = min(choices)
+    if excess:
+        raise ValueError(
+            f"Lip rest calibration added {excess} contact pairs across the qualification poses"
+        )
+    delta[:, 0] *= -negative_gain
+    vertices = {mesh: surf.rest + (delta + fold) @ inverse}
+    targets = []
+    for target, (channel, indices, values) in enumerate(surf.correctives):
+        name = rt.reader.getBlendShapeChannelName(channel)
+        if name not in ("eye_blink_L", "eye_blink_R"):
+            continue
+        side = name[-1]
+        gain = rt.evaluate({"CTRL_expressions.eyeBlink" + side: 1.0})[2][channel]
+        if gain <= 0:
+            raise ValueError("Missing native blink endpoint")
+        change = np.zeros_like(surf.rest)
+        change[indices] = values
+        mask = points[:, 1] > 0 if side == "L" else points[:, 1] < 0
+        change[mask] -= fold[mask] @ inverse / gain
+        keep = np.flatnonzero(np.any(change != 0, axis=1))
+        targets.append((mesh, target, channel, keep, change[keep]))
+    if len(targets) != 2:
+        raise ValueError("Expected bilateral head blink targets")
+    output = root / json.loads((root / "case.json").read_text())["dna_name"]
+    pending = output.with_suffix(".pending.dna")
+    write_native(pending, rt.reader, vertices, rt.neutral[:, :3], targets, {})
+    pending.replace(output)
+    performer = NativePerformer(bindings, output, root)
+    poses(bindings, output, root, performer=performer)
+    export_neutral_surface(
+        bindings, output, root / "poses/neutral.npz", root / "rest.npz"
+    )
+    (root / "local-bake.json").write_text(
+        json.dumps(
+            {
+                "dna_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+                "source_dna_sha256": hashlib.sha256(
+                    Path(source).read_bytes()
+                ).hexdigest(),
+                "ue_fold_depth_mm": actual.tolist(),
+                "blink_targets": len(targets),
+                "fullness_gain": -negative_gain,
+                "lip_pairs_before": counts,
+                "lip_pairs_after": measured,
+                "max_rest_mm": float(1000 * np.linalg.norm(fold + delta, axis=1).max()),
+            },
+            indent=2,
+        )
+    )
+
+
 def bake(bindings, dna_path, showcase, archive, output):
     output = Path(output)
     base = Performer(bindings, dna_path, showcase)

@@ -16,6 +16,8 @@ For a material-only comparison, copy the approved canonical case specification i
 
 The bake imports the registered donor, reprojects base color, tangent normal and roughness into three 4096-square maps, and preserves the DNA's eye calibration. The trial shares read-only poses and DCC inputs with the baseline. The review measures the cage against both material passes with the same camera and includes the full quarter-speed performance with slowed dialogue.
 
+For a measured hood and mouth rest correction, set `portrait_baseline` and `source_dna` to the approved direct pass. Use a new sibling output with private poses. Inspect the duplicate Character with `workbench.metahuman.editor`, then run `local-plan` with the case's frontal seam interval, camera scale, mouth corners and bilateral crease landmark indices. Apply the resulting `lid-sculpt.json` to that duplicate with the editor's `sculpt` action. Run `local-bake`, `proof`, `reel` and `publish`. Use `local-material` to reproject an already baked local DNA. The bake preserves the measured mobile lid margins, resolves visibility from the three neutral cameras, and protects the surrounding direct material. Compare the fixed-exposure autopsy and moving macros alongside the standalone replay receipt before adopting the candidate.
+
 ## Start with a Studio export
 
 Use Python 3.12+ and Blender 5.x. From this checkout on Windows:

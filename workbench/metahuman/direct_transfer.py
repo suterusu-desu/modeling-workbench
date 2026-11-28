@@ -18,7 +18,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def prepare(root, baseline, case):
+def prepare(root, baseline, case, *, private_poses=False):
     """Only share read-only geometry, pose and shader inputs between sibling cases."""
     if (
         root.resolve().parent != baseline.resolve().parent
@@ -43,7 +43,7 @@ def prepare(root, baseline, case):
         dna_name,
         "performance.npz",
         "performance.json",
-        "native-replay.json",
+        *(() if private_poses else ("native-replay.json",)),
         "anatomy.json",
         "speech.json",
         dialogue(baseline).name,
@@ -58,7 +58,12 @@ def prepare(root, baseline, case):
         if not path.resolve().is_relative_to(root.resolve()):
             raise ValueError("Direct transfer input copy would overwrite a shared file")
         shutil.copyfile(baseline / name, path)
-    for name in ("poses", "ue-dcc-export", "lookdev/ue-graphs"):
+    if private_poses and (root / "poses").resolve() != root.resolve() / "poses":
+        raise ValueError("Local rest calibration requires private pose outputs")
+    shared = ["ue-dcc-export", "lookdev/ue-graphs"]
+    if not private_poses:
+        shared.append("poses")
+    for name in shared:
         dest = root / name
         source = (baseline / name).resolve(strict=True)
         if not dest.exists():
@@ -80,7 +85,13 @@ def review(root, case, baseline):
         return json.loads(file.read_text(encoding="utf-8-sig"))
 
     replay = read(root / "appearance/native-replay.json")
-    if replay != read(baseline / "native-replay.json") or replay["blender_loaded"]:
+    expected = read(baseline / "native-replay.json")
+    if case.get("feature_fit"):
+        local_bake = read(root / "local-bake.json")
+        if local_bake["source_dna_sha256"] != expected["dna_sha256"]:
+            raise ValueError("Local fit has a different parent DNA")
+        expected["dna_sha256"] = local_bake["dna_sha256"]
+    if replay != expected or replay["blender_loaded"]:
         raise ValueError("Independent replay differs from the locked baseline")
     pbr = read(root / "lookdev/pbr.json")
     if pbr.get("transfer") != "direct-cage" or set(pbr["maps"]) != {
@@ -121,6 +132,49 @@ def review(root, case, baseline):
         f"<h1>{subject} · Direct 4K</h1>",
         "<p>Visual sign-off pending. Both heads use the same orthographic camera, lighting and AgX display transform. Open any image at native resolution.</p>",
     ]
+    if "autopsy" in case:
+        from .local_parity import autopsy
+
+        parent = Path(case["portrait_baseline"]).name
+        direct = root.parent / parent
+        circles = read(baseline / "identity-measures.json")["image_limbus_circles"]
+        findings = autopsy(
+            root, direct, case["autopsy"], case.get("feature_fit"), circles
+        )
+        folder = root / "autopsy"
+        content.append("<h2>Pixel-aligned facial autopsy</h2><div>")
+        for file, label in (
+            ("cage", "Untouched 4K cage"),
+            ("direct", "Direct 4K MetaHuman"),
+            ("split", "Center-nose split · cage left"),
+            ("diff-4x", "Absolute RGB difference ×4"),
+        ):
+            content.append(figure(folder / (file + ".png"), label))
+        content.append(
+            "</div><p>"
+            + link(
+                folder / "previous-diff-4x.png",
+                "Previous direct transfer at the same 4× scale",
+            )
+            + " · "
+            + link(folder / "measurements.json", "Skin controls and whisker contrast")
+            + "</p>"
+        )
+        content.append(
+            "<table><tr><th>Region</th><th>Previous mean RGB error</th><th>Current mean RGB error</th></tr>"
+        )
+        for label, scores in findings["regions"].items():
+            content.append(
+                f"<tr><td>{html.escape(label)}</td><td>{scores['previous']['mean_abs_rgb']:.2f}</td><td>{scores['current']['mean_abs_rgb']:.2f}</td></tr>"
+            )
+        content.append("</table>")
+        if "seam_median_absolute_mm" in findings:
+            seam_error = findings["seam_median_absolute_mm"]
+            unchanged = findings["changed_outside_fit"]
+            content.append(
+                f"<p>Median absolute mouth-seam step across the measured central span: {seam_error['previous']:.2f} mm before and {seam_error['current']:.2f} mm after. Outside the local edit mask, {max(unchanged.values()):,} of {findings['protected_uv_texels']:,} texels changed on the most affected material channel.</p>"
+            )
+    comparison = direct if "autopsy" in case else baseline
     target = root / "portraits/B"
     differences = root / "differences"
     differences.mkdir(exist_ok=True)
@@ -136,8 +190,8 @@ def review(root, case, baseline):
         filename = camera + ".png"
         cage = root / "portraits/source/neutral" / filename
         current = target / "neutral" / filename
-        previous = baseline / "portraits/B/neutral" / filename
-        repeat = baseline / "portraits/source/neutral" / filename
+        previous = comparison / "portraits/B/neutral" / filename
+        repeat = comparison / "portraits/source/neutral" / filename
         delta = differences / filename
         values = compare(cage, current, delta)
         prior = compare(cage, previous, differences / ("baseline-" + filename))
@@ -166,7 +220,7 @@ def review(root, case, baseline):
         heights = {}
         for label, portrait, band in (
             ("cage", root / "portraits/source/neutral", "cage"),
-            ("baseline", baseline / "portraits/B/neutral", "current"),
+            ("baseline", comparison / "portraits/B/neutral", "current"),
             ("direct", target / "neutral", "current"),
         ):
             top, bottom = margins(
@@ -186,6 +240,42 @@ def review(root, case, baseline):
                 f"<tr><td>{html.escape(camera)}</td><td>{abs(heights['baseline'] - heights['cage']):.2f}</td><td>{abs(heights['direct'] - heights['cage']):.2f}</td></tr>"
             )
         content.append("</table>")
+    if case.get("feature_fit"):
+        motion = read(root / "motion-check.json")
+        contacts = read(root / "dialogue-contacts.json")
+        orbital = read(root / "orbital-visibility.json")
+        visible = contacts["frames_with_new_visible"]
+        content.append(
+            f"<h2>Motion checks</h2><p>The largest displacement from the original lid-margin path was {max(motion['max_margin_path_difference_mm']):.3f} mm across {motion['margin_samples']} corresponding points and {len(motion['blink_fraction'])} blink positions. {contacts['frames_with_new_pairs']} of {contacts['frames']} performance frames contained a labial triangle pair absent from the corresponding baseline frame. The count includes internal lining. At a 0.02 mm visibility tolerance, a new contact reached the frontal view in {visible['front']} frames and the three-quarter view in {visible['three-quarter']} frames. {contacts['unresolved']} intersection segments could not be localized.</p>"
+        )
+        for view, count in visible.items():
+            if count:
+                frame = contacts["peak_visible"][view]
+                file = Path("frames") / view / f"{frame:04}.png"
+                content.append(
+                    "<p>"
+                    + html.escape(view.title())
+                    + f" · peak new lip contacts at frame {frame} · "
+                    + link(comparison / file, "Previous frame")
+                    + " · "
+                    + link(root / file, "Current frame")
+                    + "</p>"
+                )
+        content.append(
+            "<table><tr><th>Pose</th><th>Frontal visible orbital pairs, prior → current</th><th>Three-quarter visible orbital pairs, prior → current</th></tr>"
+        )
+        for key, label in (
+            ("neutral", "Neutral"),
+            ("32", "Partial closure"),
+            ("40", "Closed"),
+        ):
+            counts = [
+                orbital[k][key]["visible_skin_pairs"] for k in ("baseline", "current")
+            ]
+            content.append(
+                f"<tr><td>{label}</td><td>{counts[0]['front']} → {counts[1]['front']}</td><td>{counts[0]['three-quarter']} → {counts[1]['three-quarter']}</td></tr>"
+            )
+        content.append("</table>")
     inspection = read(root / "inspection.json")
     content.extend(
         [
@@ -199,12 +289,38 @@ def review(root, case, baseline):
         ("neutral/beard-three-quarter", "Jaw and mustache"),
         ("32/eye-front", "Partial closure"),
         ("40/eye-front", "Closed"),
+        *(
+            [("40/eye-right", "Closed · other eye"), ("jaw-open/beard", "Jaw open")]
+            if case.get("feature_fit")
+            else []
+        ),
         ("speech/beard", "Speech"),
         ("wince/brow", "Wince · brow"),
         ("wince/beard", "Wince · mouth"),
     ):
         content.append(figure(target / (file + ".png"), caption))
-    content.append("</div><h2>Performance</h2>")
+    content.append("</div>")
+    if case.get("feature_fit"):
+        content.append("<h2>Mustache and chin at native resolution</h2><div>")
+        for sample, caption in (
+            ("cage", "Cage"),
+            ("direct", "Direct transfer"),
+            ("nearest", "Nearest-texel sampling control"),
+        ):
+            content.append(figure(root / "filter-probe" / (sample + ".png"), caption))
+        content.append(
+            "</div><p>"
+            + link(root / "filter-probe/cage-pigment.png", "Cage pigment alone")
+            + " · "
+            + link(root / "filter-probe/direct-pigment.png", "Direct pigment alone")
+            + " · "
+            + link(
+                root / "filter-probe/contrast.json",
+                "Native-pixel contrast in each region",
+            )
+            + "</p>"
+        )
+    content.append("<h2>Performance</h2>")
     for stem, caption in (
         ("front", "Front · 7.5 s"),
         ("three-quarter", "Three-quarter · 7.5 s"),
@@ -225,22 +341,43 @@ def review(root, case, baseline):
     }
     audit = root / "direct-parity.json"
     audit.write_text(json.dumps(receipt, indent=2))
+    fills = (
+        "Hidden upper-lid UVs extend adjacent cage skin. The inner lip and ear canal use the native lining."
+        if case.get("feature_fit")
+        else "Hidden lid, inner lip and ear-canal regions use matched native material."
+    )
     content.append(
-        f"<h2>Evidence</h2><p>Standalone OpenRigLogic {html.escape(replay['runtime'])} reproduced the approved output digest across {replay['frames']} frames. The skin uses the cage color, tangent normal and roughness with the native animated WM and CM layers. Hidden lid, inner lip and ear-canal regions use matched native material. Facial hair and brows come from the cage transfer.</p>"
+        f"<h2>Evidence</h2><p>Standalone OpenRigLogic {html.escape(replay['runtime'])} reproduced the approved output digest across {replay['frames']} frames. The skin uses the cage color, tangent normal and roughness with the native animated WM and CM layers. {fills} Facial hair and brows come from the cage transfer.</p>"
     )
     items = [
         (audit, "Parity measurements"),
         (
-            baseline / "native-optics.json",
+            (root if case.get("feature_fit") else baseline) / "native-optics.json",
             "Locked DNA gaze and geometric iris coverage",
         ),
         (baseline / "lash-contacts.json", "Locked lash-card contact counts"),
         (root / "performance.json", "Controls and animated maps in the reel"),
         (root / "appearance/native-replay.json", "Standalone replay"),
         (root / "movies.json", "Video and audio verification"),
-        (root / case["dna_name"], "Locked DNA"),
+        (root / case["dna_name"], "Reviewed DNA"),
         *((path, key.title()) for key, path in files.items()),
     ]
+    if case.get("feature_fit"):
+        items.extend(
+            [
+                (root / "motion-check.json", "Tracked lid margins and labial contacts"),
+                (
+                    root / "dialogue-contacts.json",
+                    "Labial triangle pairs across all dialogue frames",
+                ),
+                (root / "visibility.json", "Neutral camera visibility"),
+                (root / "limbus-match.json", "Iris and limbal calibration"),
+                (root / "orbital-visibility.json", "Orbital contacts by camera"),
+                (root / "local-bake.json", "Local rest bake"),
+                (root / "sculpt-ue.json", "Committed UE Character sculpt"),
+                (root / "filter-probe/contrast.json", "Whisker filtering comparison"),
+            ]
+        )
     content.append(
         "<p>" + " · ".join(link(path, label) for path, label in items) + "</p>"
     )

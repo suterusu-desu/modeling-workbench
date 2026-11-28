@@ -30,6 +30,93 @@ def operate(project, case, stage):
     root.mkdir(parents=True, exist_ok=True)
     args = [bindings, output, root]
     appearance = local(project, case["appearance"]) if case.get("appearance") else None
+    if case.get("feature_fit"):
+        from . import local_parity
+        from .direct_transfer import digest, prepare
+
+        portrait = local(project, case["portrait_baseline"])
+        if (
+            root.parent != portrait.parent
+            or root == portrait
+            or source != (portrait / case["dna_name"]).resolve()
+        ):
+            raise ValueError(
+                "Use the direct baseline DNA and a separate sibling output"
+            )
+        if (
+            digest(source) != case["approved_dna_sha256"]
+            or not case.get("direct_cage")
+            or appearance != root / "appearance"
+            or any(
+                (root / folder).resolve() != root.resolve() / folder
+                for folder in ("poses", "lookdev", "appearance", "input")
+            )
+        ):
+            raise ValueError(
+                "Local calibration requires the locked direct source and private pose and material directories"
+            )
+        if stage == "local-plan":
+            prepare(root, portrait, case, private_poses=True)
+            run_native(
+                None,
+                "from workbench.metahuman.canonical import export_neutral_surface;export_neutral_surface(*sys.argv[-4:])",
+                [bindings, source, portrait / "poses/neutral.npz", root / "rest.npz"],
+            )
+            return local_parity.fit(root, portrait, archive, case["feature_fit"])
+        if stage == "local-bake":
+            run_native(
+                None,
+                "from workbench.metahuman.dna_bake import bake_local;bake_local(*sys.argv[-3:])",
+                [bindings, source, root],
+                threads=8,
+                timeout=420,
+            )
+        if stage in ("local-bake", "local-material"):
+            baked = json.loads((root / "local-bake.json").read_text())
+            if (
+                digest(output) != baked["dna_sha256"]
+                or digest(source) != baked["source_dna_sha256"]
+            ):
+                raise ValueError(
+                    "Material bake requires the measured local DNA and its parent"
+                )
+            run_native(
+                None,
+                "from workbench.metahuman.cage_project import project_canonical;project_canonical(*sys.argv[-3:],direct=True)",
+                args,
+                threads=8,
+                timeout=1200,
+            )
+            visible = local_parity.visibility(root)
+            local_parity.restrict_bake(root, portrait)
+            run_native(
+                None,
+                "from workbench.metahuman.canonical import verify;"
+                "from workbench.metahuman.lid_contacts import compare;"
+                "from workbench.metahuman.dna_bake import motion_check;"
+                "b,d,r,bd,br=sys.argv[-5:];verify(b,d,r);compare(b,d,r,bd,br);motion_check(b,bd,d,r)",
+                [*args, source, portrait],
+                threads=6,
+                timeout=180,
+            )
+            (root / "visibility.json").write_text(json.dumps(visible, indent=2))
+            measurements = json.loads(
+                (
+                    local(project, case["direct_baseline"]) / "identity-measures.json"
+                ).read_text()
+            )
+            gains = local_parity.match_eyes(root, portrait, measurements)
+            (root / "limbus-match.json").write_text(json.dumps(gains, indent=2))
+            (appearance / "material.json").write_text(
+                json.dumps(
+                    {"transfer": "direct-cage", "visible_skin": "visible-neutral.png"}
+                )
+            )
+            return {"output": str(output)}
+        if stage not in ("proof", "reel", "publish"):
+            raise ValueError(
+                "Use local-plan, local-bake, local-material, proof, reel or publish for a fitted rest"
+            )
     if case.get("direct_cage"):
         if stage not in ("direct-bake", "proof", "reel", "publish"):
             raise ValueError(
@@ -50,10 +137,12 @@ def operate(project, case, stage):
     if case.get("approved_dna_sha256"):
         import hashlib
 
-        if (
-            stage in ("bake", "identity-probe", "identity-solve")
-            or hashlib.sha256(output.read_bytes()).hexdigest()
-            != case["approved_dna_sha256"]
+        if stage in ("bake", "identity-probe", "identity-solve") or hashlib.sha256(
+            output.read_bytes()
+        ).hexdigest() != (
+            json.loads((root / "local-bake.json").read_text())["dna_sha256"]
+            if case.get("feature_fit")
+            else case["approved_dna_sha256"]
         ):
             raise ValueError("This material case requires the approved, read-only DNA")
     if stage == "direct-bake":
@@ -266,6 +355,29 @@ def operate(project, case, stage):
             timeout=3600,
             progress_dir=root / ("frames" if stage == "reel" else "portraits"),
         )
+        if stage == "reel" and case.get("feature_fit"):
+            run_native(
+                None,
+                "from workbench.metahuman.dna_bake import performance_contacts;"
+                "performance_contacts(*sys.argv[-4:])",
+                [bindings, source, output, root],
+                threads=4,
+                timeout=350,
+            )
+        if stage == "proof" and case.get("feature_fit"):
+            run_native(
+                None,
+                "from workbench.metahuman.lookdev import run;"
+                "b,d,r,a,e=sys.argv[-5:];run(b,d,r,None,mode='canonical-whisker-probe',resolution=512,samples=28,appearance=a,evidence=e)",
+                [*args, appearance, root / "filter-probe"],
+                threads=8,
+                timeout=150,
+            )
+            local_parity.filter_check(
+                root / "filter-probe",
+                case["autopsy"]["whisker_macro_regions"],
+                portrait / "portraits/B/neutral/beard-front.png",
+            )
     elif stage == "identity-measure":
         from .identity_review import measure
 
@@ -315,7 +427,10 @@ def operate(project, case, stage):
             from tempfile import TemporaryDirectory
 
             prior = local(project, case["appearance_baseline"]).read_bytes()
-            if (root / "native-replay.json").read_bytes() != prior:
+            if (
+                not case.get("feature_fit")
+                and (root / "native-replay.json").read_bytes() != prior
+            ):
                 raise ValueError(
                     "The approved replay receipt already differs from the material baseline"
                 )
@@ -325,11 +440,18 @@ def operate(project, case, stage):
                     shutil.copyfile(root / name, trial / name)
                 verify_at(trial)
                 data = (trial / "native-replay.json").read_bytes()
-                if json.loads(data) != json.loads(prior):
+                expected = json.loads(prior)
+                if case.get("feature_fit"):
+                    expected["dna_sha256"] = json.loads(
+                        (root / "local-bake.json").read_text()
+                    )["dna_sha256"]
+                if json.loads(data) != expected:
                     raise ValueError(
                         "Appearance review changed the approved native performance"
                     )
                 (appearance / "native-replay.json").write_bytes(data)
+                if case.get("feature_fit"):
+                    (root / "native-replay.json").write_bytes(data)
         else:
             verify_at(root)
         if case.get("direct_cage"):

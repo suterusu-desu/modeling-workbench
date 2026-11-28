@@ -6,10 +6,44 @@ from pathlib import Path
 import numpy as np
 
 
-def audit(bindings, dna, root):
+def visible_contacts(points, tri, pairs, directions):
+    """Count intersection segments visible from each orthographic review camera."""
     from mathutils import Vector
     from mathutils.bvhtree import BVHTree
     from mathutils.geometry import intersect_ray_tri
+
+    if not len(pairs):
+        return dict.fromkeys(directions, 0), 0
+    tree = BVHTree.FromPolygons(points.tolist(), tri.tolist(), all_triangles=True)
+    visible = dict.fromkeys(directions, 0)
+    unresolved = 0
+    for pair in pairs:
+        # Intersect in millimeters to resolve submillimeter eyelid triangles.
+        a, b = [[Vector(v) for v in face] for face in 1000 * points[tri[pair]]]
+        hits = []
+        for edges, face in ((a, b), (b, a)):
+            for i, start in enumerate(edges):
+                edge = edges[(i + 1) % 3] - start
+                if edge.length < 1e-10:
+                    continue
+                hit = intersect_ray_tri(*face, edge.normalized(), start, True)
+                if hit is not None and (hit - start).length <= edge.length + 1e-8:
+                    hits.append(hit * 0.001)
+        if not hits:
+            unresolved += 1
+            continue
+        middle = sum(hits, Vector()) / len(hits)
+        for view, direction in directions.items():
+            direction = Vector(direction)
+            for site in (middle, *hits):
+                front = tree.ray_cast(site + direction, -direction)[0]
+                if front is not None and (front - site).length <= 0.00002:
+                    visible[view] += 1
+                    break
+    return visible, unresolved
+
+
+def audit(bindings, dna, root):
     from ..layer_review import contact_pairs
     from .calibration import NativePerformer
 
@@ -37,32 +71,7 @@ def audit(bindings, dna, root):
                 )
         pairs = contact_pairs(points, tri)
         pairs = pairs[orbital[pairs].all(1)]
-        tree = BVHTree.FromPolygons(points.tolist(), tri.tolist(), all_triangles=True)
-        visible = dict.fromkeys(directions, 0)
-        unresolved = 0
-        for pair in pairs:
-            # Intersect in millimeters to resolve submillimeter eyelid triangles.
-            a, b = [[Vector(v) for v in face] for face in 1000 * points[tri[pair]]]
-            hits = []
-            for edges, face in ((a, b), (b, a)):
-                for i, start in enumerate(edges):
-                    edge = edges[(i + 1) % 3] - start
-                    if edge.length < 1e-10:
-                        continue
-                    hit = intersect_ray_tri(*face, edge.normalized(), start, True)
-                    if hit is not None and (hit - start).length <= edge.length + 1e-8:
-                        hits.append(hit * 0.001)
-            if not hits:
-                unresolved += 1
-                continue
-            middle = sum(hits, Vector()) / len(hits)
-            for view, direction in directions.items():
-                direction = Vector(direction)
-                for site in (middle, *hits):
-                    front = tree.ray_cast(site + direction, -direction)[0]
-                    if front is not None and (front - site).length <= 0.00002:
-                        visible[view] += 1
-                        break
+        visible, unresolved = visible_contacts(points, tri, pairs, directions)
         receipt[phase] = dict(
             orbital_pairs=len(pairs),
             visible_skin_pairs=visible,

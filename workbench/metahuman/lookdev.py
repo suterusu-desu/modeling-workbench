@@ -81,6 +81,40 @@ def optics(role, texture, iris=None):
     return mat
 
 
+def restrict_hidden_fills(material, path):
+    """Keep photographed exterior lid and lip texels on every material channel."""
+    import bpy
+
+    tree = material.node_tree
+    tex = tree.nodes.new("ShaderNodeTexImage")
+    tex.image = bpy.data.images.load(str(path), check_existing=True)
+    tex.image.colorspace_settings.name = "Non-Color"
+    donor = tree.nodes.new("ShaderNodeTexImage")
+    donor.image = bpy.data.images.load(
+        str(path.with_name("lid-donor-coverage.png")), check_existing=True
+    )
+    donor.image.colorspace_settings.name = "Non-Color"
+    inverse = tree.nodes.new("ShaderNodeMath")
+    inverse.operation = "SUBTRACT"
+    inverse.inputs[0].default_value = 1
+    tree.links.new(tex.outputs[0], inverse.inputs[1])
+    for node in list(tree.nodes):
+        if node.type != "ATTRIBUTE" or node.attribute_name not in (
+            "Wet lip interior",
+            "Donor skin coverage",
+            "Donor normal coverage",
+        ):
+            continue
+        previous = [link.to_socket for link in node.outputs["Fac"].links]
+        op = tree.nodes.new("ShaderNodeMath")
+        wet = node.attribute_name == "Wet lip interior"
+        op.operation = "MULTIPLY" if wet else "MAXIMUM"
+        tree.links.new(node.outputs["Fac"], op.inputs[0])
+        tree.links.new(inverse.outputs[0] if wet else donor.outputs[0], op.inputs[1])
+        for socket in previous:
+            tree.links.new(op.outputs[0], socket)
+
+
 def seat_eye_film(shell, neutral):
     """Feather extrapolated film outside the globe, using the unmodified rest meshes."""
     from mathutils.kdtree import KDTree
@@ -446,6 +480,10 @@ def run(
         attr = meshes["head"].data.attributes.new(name, "FLOAT", "POINT")
         attr.data.foreach_set("value", values.astype("f4"))
     if direct:
+        if material_settings.get("visible_skin"):
+            restrict_hidden_fills(
+                b_mat, root / "lookdev" / material_settings["visible_skin"]
+            )
         beard = None
     elif canonical:
         from .cage_groom import strands
@@ -455,7 +493,13 @@ def run(
         beard, move = hair_layer(root, hair, head_tri, rest["eyeLeft"][:, 2].mean())
     export = json.loads((root / "input/export.json").read_text())
     donor = None
-    if mode in ("source", "proof", "reference-eyes", "canonical-proof"):
+    if mode in (
+        "source",
+        "proof",
+        "reference-eyes",
+        "canonical-proof",
+        "canonical-whisker-probe",
+    ):
         donor = registered_scan(
             json.loads((root / "lookdev/source-registration.json").read_text())
         )
@@ -602,6 +646,70 @@ def run(
             ):
                 render(target / label / (cam + ".png"), cam)
         render(target / "repeat/front.png", "front")
+    elif mode == "canonical-fill-probe":
+        # Isolate tangent relief, pigment and native fallback using the same mesh,
+        # light and closed frame as the visible defect.
+        lips = np.asarray(json.loads((root / "anatomy.json").read_text())["lips"])
+        settings["beard"] = (np.median(lips, axis=0) - [0, 0, 0.007], 0.097, 45)
+        next(acting_poses())
+        render(Path(evidence) / "speech.png", "beard")
+        meshes["saliva"].hide_render = True
+        render(Path(evidence) / "without-saliva.png", "beard")
+        apply("40", "B")
+        tree = b_mat.node_tree
+        shader = tree.nodes.get("Principled BSDF")
+        render(Path(evidence) / "combined.png", "eye-front")
+        tree.links.remove(shader.inputs["Normal"].links[0])
+        render(Path(evidence) / "pigment.png", "eye-front")
+        tree.links.remove(shader.inputs["Base Color"].links[0])
+        shader.inputs["Base Color"].default_value = (0.5, 0.35, 0.28, 1)
+        render(Path(evidence) / "clay.png", "eye-front")
+    elif mode == "canonical-whisker-probe":
+        lips = np.asarray(json.loads((root / "anatomy.json").read_text())["lips"])
+        settings["beard-front"] = (np.median(lips, axis=0) - [0, 0, 0.007], 0.097, 0)
+        filters = {}
+        for label, look in (("cage", "source"), ("direct", "B"), ("nearest", "B")):
+            if label == "nearest":
+                for node in b_mat.node_tree.nodes:
+                    if (
+                        node.type == "TEX_IMAGE"
+                        and node.image
+                        and Path(bpy.path.abspath(node.image.filepath)).name
+                        in ("albedo.png", "roughness.png", "normal.png")
+                    ):
+                        filters[node] = node.interpolation
+                        node.interpolation = "Closest"
+            apply("neutral", look)
+            render(Path(evidence) / (label + ".png"), "beard-front")
+        for node, interpolation in filters.items():
+            node.interpolation = interpolation
+        # Isolate sampled pigment from the relief and cast shadows of fused
+        # whiskers. Both emission passes retain the proof camera and AgX.
+        for label, look, materials in (
+            ("cage-pigment", "source", donor.data.materials),
+            ("direct-pigment", "B", [b_mat]),
+        ):
+            for material in materials:
+                tree = material.node_tree
+                shader = next(
+                    node for node in tree.nodes if node.type == "BSDF_PRINCIPLED"
+                )
+                pigment = shader.inputs["Base Color"]
+                emission = tree.nodes.new("ShaderNodeEmission")
+                if pigment.is_linked:
+                    tree.links.new(
+                        pigment.links[0].from_socket, emission.inputs["Color"]
+                    )
+                else:
+                    emission.inputs["Color"].default_value = pigment.default_value
+                output = next(
+                    node
+                    for node in tree.nodes
+                    if node.type == "OUTPUT_MATERIAL" and node.is_active_output
+                )
+                tree.links.new(emission.outputs[0], output.inputs["Surface"])
+            apply("neutral", look)
+            render(Path(evidence) / (label + ".png"), "beard-front")
     elif mode == "canonical-identity-probe":
         from .calibration import NativePerformer
 
@@ -645,6 +753,11 @@ def run(
                 if beard is not None:
                     beard.hide_render = True
                     render(out / "without-fibers/neutral" / (camera + ".png"), camera)
+        if material_settings.get("visible_skin"):
+            apply("jaw-open", "B")
+            render(out / "B/jaw-open/beard.png", "beard")
+            apply("40", "B")
+            render(out / "B/40/eye-right.png", "eye-right")
         for key, geometry in acting_poses():
             if material_settings:
                 settings["acting-brow"] = (

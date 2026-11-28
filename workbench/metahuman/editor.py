@@ -13,7 +13,9 @@ ROOT = Path(os.environ["WORKBENCH_SHOWCASE"])
 SOURCE = os.environ["WORKBENCH_MHC"]
 
 
-TARGET = SOURCE + "_Polish"
+TARGET = os.environ.get("WORKBENCH_MHC_TARGET", SOURCE + "_Polish")
+if SOURCE == TARGET:
+    raise ValueError("Choose a separate Character for sculpting")
 
 
 def editing():
