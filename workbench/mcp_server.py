@@ -89,6 +89,12 @@ def build(root):
         return evaluate(root, dna, bindings, output)
 
     @mcp.tool()
+    def concept_lock(specification: str, stage: str) -> dict:
+        """Render neutral guides, project the registered images, or measure skin continuity."""
+        from .concept_lock import run
+        return run(root, specification, stage)
+
+    @mcp.tool()
     def metahuman_canonical(specification: str, stage: str) -> dict:
         """Bake, render, or publish the named canonical case in this project."""
         from .metahuman.pipeline import run

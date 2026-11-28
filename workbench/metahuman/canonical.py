@@ -122,3 +122,24 @@ def lash_contacts(bindings, dna, root, showcase):
             ),
         }
     (root / "lash-contacts.json").write_text(json.dumps(result, indent=2))
+
+
+def export_neutral_surface(bindings, dna, pose, destination):
+    """Read LOD0 topology and its approved neutral positions for camera-locked materials."""
+    import bpy
+    from .runtime import Runtime, Surface
+    from .smoke import _mesh
+    from ..concept_lock import export_object
+
+    rt = Runtime(bindings, dna)
+    head = next(
+        i
+        for i in rt.reader.getMeshIndicesForLOD(0)
+        if rt.reader.getMeshName(i).startswith("head_")
+    )
+    obj = _mesh(Surface(rt.reader, head), rt, Path(destination).parent)
+    with np.load(pose) as data:
+        obj.data.vertices.foreach_set("co", data["head"].astype("f4").ravel())
+    obj.data.update()
+    bpy.context.view_layer.update()
+    export_object(obj, destination)

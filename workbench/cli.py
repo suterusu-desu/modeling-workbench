@@ -72,9 +72,12 @@ def parser():
     project(
         "inspect", "Read geometry, weights, materials and rig measurements"
     ).add_argument("--candidate")
+    p = project("concept-lock", "Render registered mesh guides and project concept pigment into UV space")
+    p.add_argument("specification")
+    p.add_argument("stage", choices=("guides", "requests", "project", "check"))
     p = project("metahuman-canonical", "Bake and review a native LOD0 DNA character")
     p.add_argument("specification")
-    p.add_argument("stage", choices=("bake","proof","reel","publish"))
+    p.add_argument("stage", choices=("bake","groom","skin-check","proof","reel","publish"))
     p = project("metahuman", "Evaluate a realistic-human DNA rig in isolated Blender")
     p.add_argument("dna", type=Path)
     p.add_argument("--bindings", type=Path, required=True)
@@ -176,6 +179,9 @@ def execute(args):
             return turnaround.register(args.root, args.source)
         case "ingest":
             return tripo.ingest(args.root, args.source, args.label, args.slot)
+        case "concept-lock":
+            from .concept_lock import run
+            return run(args.root, args.specification, args.stage)
         case "metahuman-canonical":
             from .metahuman.pipeline import run
             return run(args.root,args.specification,args.stage)

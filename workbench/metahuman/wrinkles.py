@@ -48,6 +48,7 @@ def skin_graph(
     reprojected=None,
     fallback_gain=None,
     gain_attribute=None,
+    concept_albedo=None,
 ):
     """Use native region weights and wrinkle-minus-neutral deltas on either skin base."""
     import bpy
@@ -91,7 +92,12 @@ def skin_graph(
         neutral = image(texture("head_" + family), is_normal).outputs[0]
         base = (
             image(
-                reprojected / ("normal.png" if is_normal else "albedo.png"), is_normal
+                (
+                    concept_albedo
+                    if concept_albedo and not is_normal
+                    else reprojected / ("normal.png" if is_normal else "albedo.png")
+                ),
+                is_normal,
             ).outputs[0]
             if reprojected
             else neutral
@@ -100,13 +106,21 @@ def skin_graph(
             # Cycles leaves a transparent hole when the open scan cannot supply skin.
             # Fill these occluded UV islands with the matching native DCC channel.
             blend = tree.nodes.new("ShaderNodeMixRGB")
-            coverage = image(reprojected / "albedo.png").outputs["Alpha"]
+            coverage = image(
+                (
+                    concept_albedo
+                    if not is_normal and concept_albedo
+                    else reprojected / "albedo.png"
+                )
+            ).outputs["Alpha"]
             safe = tree.nodes.new("ShaderNodeAttribute")
             safe.attribute_name = (
                 "Donor normal coverage" if is_normal else "Donor skin coverage"
             )
             visible = scalar("MULTIPLY", coverage, safe.outputs["Fac"])
-            if (reprojected / "skin-hair-mask.png").is_file():
+            if (is_normal or not concept_albedo) and (
+                reprojected / "skin-hair-mask.png"
+            ).is_file():
                 # Native pore grain replaces the fused fiber bumps underneath bound hairs.
                 # Preserve part of the scanned follicle pigment in the diffuse base.
                 keep = tree.nodes.new("ShaderNodeMath")

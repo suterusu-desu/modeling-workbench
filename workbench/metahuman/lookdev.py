@@ -169,7 +169,18 @@ def source_registration(root, fit):
     )
 
 
-def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
+def run(
+    bindings,
+    dna,
+    root,
+    hair,
+    *,
+    mode="proof",
+    resolution=512,
+    samples=12,
+    appearance=None,
+    evidence=None,
+):
     import bpy
     from mathutils import Matrix
 
@@ -234,7 +245,9 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         ix, iy = np.clip((coordinates * 256).astype(int), 0, 255).T
         return np.median(px[iy, ix, :3], axis=0)
 
-    gain = samples_at(root / "lookdev/albedo.png") / samples_at(tex("head_color"))
+    appearance = Path(appearance) if appearance else None
+    albedo = appearance / "albedo.png" if appearance else root / "lookdev/albedo.png"
+    gain = samples_at(albedo) / samples_at(tex("head_color"))
     if not np.isfinite(gain).all() or np.any(gain <= 0):
         raise ValueError("Missing matched orbital skin samples")
     (root / "lookdev/lid-color-match.json").write_text(
@@ -253,9 +266,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
             & (v[:, 2] > 0.150)
             & (v[:, 2] < 0.160)
         ]
-        brow_gain = samples_at(root / "lookdev/albedo.png", brow_uv) / samples_at(
-            tex("head_color"), brow_uv
-        )
+        brow_gain = samples_at(albedo, brow_uv) / samples_at(tex("head_color"), brow_uv)
         mix = np.clip((v[:, 2] - 0.128) / 0.009, 0, 1)[:, None]
         gains = gain + (brow_gain - gain) * mix
         # Match the native wet rim to the visible dry vermilion above and below it.
@@ -266,9 +277,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
             & (v[:, 2] < 0.050)
             & (abs(v[:, 2] - 0.041) > 0.003)
         ]
-        lip_gain = samples_at(root / "lookdev/albedo.png", lip_uv) / samples_at(
-            tex("head_color"), lip_uv
-        )
+        lip_gain = samples_at(albedo, lip_uv) / samples_at(tex("head_color"), lip_uv)
         lip_mix = (
             np.clip((0.042 - abs(v[:, 1])) / 0.009, 0, 1)
             * np.clip((0.017 - abs(v[:, 2] - 0.041)) / 0.005, 0, 1)
@@ -284,9 +293,13 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         tex,
         meta["maps"],
         reprojected=root / "lookdev",
+        concept_albedo=albedo if appearance else None,
         fallback_gain=gain.tolist(),
         gain_attribute="Native skin match" if showcase else None,
     )
+    if appearance:
+        # Dry outer skin retains its measured roughness. Separate eye and tear films keep their own IOR.
+        b_mat.node_tree.nodes.get("Principled BSDF").inputs["IOR"].default_value = 1.4
     rest = np.load(pose_dir / "neutral.npz")
     shut = np.load(pose_dir / "40.npz")
     vertices = rest["head"]
@@ -377,7 +390,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
     if canonical:
         from .cage_groom import strands
 
-        beard, move = strands(root)
+        beard, move = strands(appearance if appearance else root)
     else:
         beard, move = hair_layer(root, hair, head_tri, rest["eyeLeft"][:, 2].mean())
     export = json.loads((root / "input/export.json").read_text())
@@ -460,6 +473,18 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         scene.render.filepath = str(path)
         bpy.ops.render.render(write_still=True)
 
+    def acting_poses():
+        from .calibration import NativePerformer
+        from .performance import FPS, performance
+
+        performer = NativePerformer(bindings, dna, root)
+        speech = json.loads((root / "speech.json").read_text())
+        for frame, label in ((277, "speech"), (334, "wince")):
+            controls, neck = performance(frame / FPS, FPS, speech)
+            geom, outputs, _ = performer.evaluate(controls, neck)
+            apply_pose(dict(**geom, weights=outputs[3]), "B")
+            yield label, geom
+
     out = root / "portraits"
     if mode in ("baseline-eyes", "reference-eyes"):
         look = "source" if mode == "reference-eyes" else "B"
@@ -481,6 +506,36 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         render(root / "optics" / "native-skin.png", "eye-front")
         meshes["head"].hide_render = True
         render(root / "optics" / "without-skin.png", "eye-front")
+    elif mode == "canonical-acting-macros":
+        for label, geom in acting_poses():
+            # Track the anatomical eye center through the approved head/neck performance.
+            settings["brow"] = (geom["eyeLeft"].mean(0) + [0, 0, 0.010], 0.065, 45)
+            render(Path(evidence) / label / "brow.png", "brow")
+    elif mode == "canonical-skin-check":
+        target = Path(evidence)
+        lips = np.asarray(json.loads((root / "anatomy.json").read_text())["lips"])
+        mouth = np.median(lips, axis=0) - [0, 0, 0.007]
+        settings.update(
+            {
+                "beard-front": (mouth, 0.097, 0),
+                "beard-three-quarter": (mouth, 0.097, 45),
+                "brow-front": (eye + [0, 0, 0.010], 0.065, 0),
+                "brow-three-quarter": (eye + [0, 0, 0.010], 0.065, 45),
+            }
+        )
+        apply("neutral", "B")
+        for visible, label in ((True, "groomed"), (False, "shaved")):
+            beard.hide_render = not visible
+            for cam in (
+                "front",
+                "three-quarter",
+                "beard-front",
+                "beard-three-quarter",
+                "brow-front",
+                "brow-three-quarter",
+            ):
+                render(target / label / (cam + ".png"), cam)
+        render(target / "repeat/front.png", "front")
     elif mode == "canonical-proof":
         apply("neutral", "source")
         for camera in settings:
@@ -491,17 +546,29 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
                 settings if label == "neutral" else ("eye-front", "eye-profile")
             ):
                 render(out / "B" / label / (camera + ".png"), camera)
-        from .calibration import NativePerformer
-        from .performance import FPS, performance
-
-        performer = NativePerformer(bindings, dna, root)
-        speech = json.loads((root / "speech.json").read_text())
         lips = np.array(json.loads((root / "anatomy.json").read_text())["lips"])
         settings["beard"] = (np.median(lips, axis=0) - [0, 0, 0.007], 0.097, 45)
-        for i, key in ((277, "speech"), (334, "wince")):
-            inputs, neck = performance(i / FPS, FPS, speech)
-            geom, outputs, _ = performer.evaluate(inputs, neck)
-            apply_pose(dict(**geom, weights=outputs[3]), "B")
+        if appearance:
+            for camera, angle in (
+                ("beard-front", 0),
+                ("beard-three-quarter", 45),
+                ("brow-three-quarter", 45),
+            ):
+                center = (
+                    settings["beard"][0]
+                    if camera.startswith("beard")
+                    else eye + [0, 0, 0.010]
+                )
+                settings[camera] = (
+                    center,
+                    0.097 if camera.startswith("beard") else 0.065,
+                    angle,
+                )
+                apply("neutral", "B")
+                render(out / "B/neutral" / (camera + ".png"), camera)
+                beard.hide_render = True
+                render(out / "without-fibers/neutral" / (camera + ".png"), camera)
+        for key, _ in acting_poses():
             render(out / "B" / key / "beard.png", "beard")
             beard.hide_render = True
             render(out / "without-fibers" / key / "beard.png", "beard")

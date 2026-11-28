@@ -8,7 +8,7 @@ from urllib.parse import quote
 from ..portrait_parity import compare
 
 
-def publish(root, subject, dna):
+def publish(root, subject, dna, *, appearance=None):
     root = Path(root).resolve()
     page = root.parent / (root.name + "-review.html")
 
@@ -47,7 +47,11 @@ def publish(root, subject, dna):
     rig = read("rig-verification/evaluation.json")
     bake = read("bake.json")
     optics = read("native-optics.json")
-    groom = read("groom.json")
+    groom = (
+        json.loads((Path(appearance) / "groom.json").read_text())
+        if appearance
+        else read("groom.json")
+    )
     contacts = read("poses/poses.json")["contacts"]["40"]
     fingerprints = {
         replay["dna_sha256"],
@@ -65,6 +69,11 @@ def publish(root, subject, dna):
         raise ValueError(
             "Expected two complete synchronized reels and an independent replay"
         )
+    if appearance:
+        appearance = Path(appearance)
+        from .concept_review import panels
+
+        sections.extend(panels(appearance, root, gallery, url))
     sections.append(
         '<h2 id="performance">Living performance</h2><p>7.5 seconds at 50 fps. Idle and asymmetric blink, suspicion, half-smirk, speech, recoil and recovery.</p><div class="row">'
         + "".join(
@@ -174,7 +183,7 @@ def publish(root, subject, dna):
         + f". A separate process without Blender reproduced all four raw output arrays across {replay['frames']} frames. The DNA carries LOD0 geometry, neutral joints and facial correctives. Primary head and neck animation, bound groom and material textures are companion assets.</p>"
     )
     sections.append(
-        f"<p>{groom['brow_fibers']:,} brow fibers and {groom['beard_fibers']:,} beard and stubble fibers use triangle attachments. Source albedo, tangent normals and roughness use 4096² head UV maps. The 1.5 mm cavity bake samples the original scan geometry. WM1–3 and CM1–3 use the exported MetaHuman expression masks.</p>"
+        f"<p>{groom['brow_fibers']:,} brow fibers and {groom['beard_fibers']:,} beard and stubble fibers use triangle attachments. Albedo, tangent normals and roughness use 4096² head UV maps. The 1.5 mm cavity bake samples the original scan geometry. WM1–3 and CM1–3 use the exported MetaHuman expression masks.</p>"
     )
     lash = read("lash-contacts.json")
     sections.append(
@@ -197,7 +206,7 @@ def publish(root, subject, dna):
     )
     links = [
         (dna, "Canonical head DNA"),
-        (root / "groom.npz", "Bound strand geometry"),
+        ((appearance or root) / "groom.npz", "Bound strand geometry"),
         (
             root / "performance.npz",
             "Rendered controls, wrinkle weights and neck quaternions",
@@ -228,7 +237,10 @@ def publish(root, subject, dna):
         "scan-hair",
         "skin-hair-mask",
     ):
-        links.append((root / "lookdev" / (key + ".png"), key.replace("-", " ").title()))
+        path = (appearance if appearance and key == "albedo" else root / "lookdev") / (
+            key + ".png"
+        )
+        links.append((path, key.replace("-", " ").title()))
     sections.append(
         '<p class="links">'
         + "".join(f'<a href="{url(p)}">{s}</a>' for p, s in links)
