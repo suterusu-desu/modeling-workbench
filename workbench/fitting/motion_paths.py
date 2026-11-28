@@ -707,3 +707,49 @@ def hinge_carry(
         "attached point leaves its host by the end pose. The host motion must itself be a roll about the "
         "same hinge at the same fraction. No contact or appearance qualification.",
     }
+def lift_orthographic(front_xz, profile_yz, *, vertical_weight=(1.0, 1.0)):
+    """Least-squares world displacement from two calibrated orthogonal measurements."""
+    import numpy as np
+
+    front, side = np.asarray(front_xz), np.asarray(profile_yz)
+    weights = np.asarray(vertical_weight, float)
+    if (
+        front.shape != side.shape
+        or front.shape[-1] != 2
+        or weights.shape != (2,)
+        or np.any(weights < 0)
+        or weights.sum() <= 0
+    ):
+        raise ValueError(
+            "Expected paired orthographic samples and nonnegative vertical weights"
+        )
+    return np.stack(
+        (
+            front[..., 0],
+            side[..., 0],
+            (weights[0] * front[..., 1] + weights[1] * side[..., 1]) / weights.sum(),
+        ),
+        axis=-1,
+    )
+
+
+def roll_on_globe(points, target, center, radius, depth_slack):
+    """Transport the front lid surface in X/Z at its current radial clearance.
+
+    A profile measurement can add anterior clearance. Near the cornea it may
+    withdraw by at most the declared depth slack.
+    """
+    current = np.asarray(points) - center
+    moved = np.asarray(target) - center
+    radial2 = np.sum(current**2, axis=-1)
+    depth2 = radial2 - moved[..., 0] ** 2 - moved[..., 2] ** 2
+    depth = -np.sqrt(np.maximum(depth2, 0))
+    weight = np.clip((-current[..., 1] / radius - 0.12) / 0.48, 0, 1)
+    extent = np.sqrt(current[..., 0] ** 2 + current[..., 2] ** 2)
+    weight *= np.clip((1.35 - extent / radius) / 0.42, 0, 1)
+    weight = weight * weight * (3 - 2 * weight)
+    out = np.array(target, copy=True)
+    out[..., 1] += weight * (
+        np.minimum(moved[..., 1], depth + depth_slack) - moved[..., 1]
+    )
+    return out

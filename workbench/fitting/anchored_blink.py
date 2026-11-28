@@ -181,3 +181,51 @@ def cage_midpoint(points, rows, charts, sections):
         ]
         out[np.asarray(row["lower"])] = points[np.asarray(row["lower"])]
     return out
+def video_path(
+    baseline, phases, rows, front, profile, tissue, cameras, mm, *, frontal_flow=None
+):
+    """Fit a phase-registered multi-view trial on a previously cleared orbital path."""
+    from .video_sections import fit_path
+
+    return fit_path(
+        baseline,
+        phases,
+        rows,
+        front,
+        profile,
+        tissue,
+        cameras,
+        mm,
+        frontal_flow=frontal_flow,
+    )
+
+
+def bridge_support(neutral, rows, ridge):
+    """Keep the central nasal bridge stationary and taper continuously toward the medial canthi."""
+    tips = []
+    for row in rows.values():
+        corners = neutral[np.asarray(row["lower"])[[0, -1]], 0]
+        tips.append(corners[np.argmin(abs(corners))])
+    if len(tips) != 2 or min(tips) >= 0 or max(tips) <= 0:
+        raise ValueError("Expected a medial canthus on either side of the bridge")
+    half = 0.5 * np.ptp(tips)
+    # Complete the transition on the nasal side of the medial rim. Extending it
+    # onto the folded inner lining can force opposite surfaces through one another.
+    distance = np.full(len(neutral), np.inf)
+    for a, b in zip(ridge, ridge[1:]):
+        axis = b - a
+        t = np.clip((neutral - a) @ axis / (axis @ axis), 0, 1)
+        distance = np.minimum(
+            distance, np.linalg.norm(neutral - a - t[:, None] * axis, axis=1)
+        )
+    return fade(distance - 0.35 * half, 0.29 * half)
+
+
+def anchor_bridge(baseline, proposal, rows, ridge):
+    neutral = baseline[0]
+    weight = bridge_support(neutral, rows, ridge)
+    result = (proposal + weight[None, :, None] * (neutral - proposal)).astype(
+        baseline.dtype
+    )
+    result[:, weight == 1] = neutral[weight == 1]
+    return result

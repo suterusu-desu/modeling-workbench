@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def capture(guide, center, width, output, views, *, size=1024, samples=24, illumination="studio",
-            arms=("source", "ict"), registration=None, sequence=None):
+            arms=("source", "ict"), registration=None, sequence=None, denoise=False):
     """Render the registered source and live ICT meshes through one fixed studio rig."""
     import math
     import bpy
@@ -24,8 +24,8 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
     if details:
         actor.discard(bpy.data.objects["Wrapped skin"])
         actor.update(details)
-    scan = registered_scan(guide)
-    if registration is not None:
+    scan = registered_scan(guide) if "source" in arms else None
+    if registration is not None and scan is not None:
         from mathutils import Matrix
         rotation = Matrix(registration["rotation"]).to_4x4()
         scan.matrix_world = (Matrix.Translation(registration["translation"]) @ rotation @
@@ -37,7 +37,7 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
     scene.cycles.device = "CPU"
     scene.cycles.samples = samples
     scene.cycles.use_adaptive_sampling = False
-    scene.cycles.use_denoising = False
+    scene.cycles.use_denoising = denoise
     scene.cycles.seed = 0
     scene.render.resolution_x = scene.render.resolution_y = size
     scene.render.resolution_percentage = 100
@@ -51,11 +51,19 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
     bounds = [list(center - Vector([width / 2] * 3)), list(center + Vector([width / 2] * 3))]
     if illumination == "studio":
         studio_lighting(scene, bounds, center)
-    elif illumination == "uniform":
+    elif illumination == "uniform" or isinstance(illumination, dict):
         # A unit white environment supplies a reproducible diffuse reflectance reference.
         world = scene.world.node_tree.nodes["Background"]
         world.inputs["Color"].default_value = (1, 1, 1, 1)
-        world.inputs["Strength"].default_value = 1
+        world.inputs["Strength"].default_value = 1 if illumination=="uniform" else illumination["environment"]
+        if isinstance(illumination, dict):
+            light=bpy.data.lights.new("Reference softbox","AREA")
+            key=bpy.data.objects.new("Reference softbox",light)
+            scene.collection.objects.link(key)
+            key.location=center+width*Vector(illumination["offset"])
+            key.rotation_euler=(center-key.location).to_track_quat("-Z","Y").to_euler()
+            light.energy=illumination["power_per_square_unit"]*width**2
+            light.shape="DISK";light.size=illumination["diameter"]*width
         scene.view_settings.view_transform = "Standard"
         scene.view_settings.look = "None"
         scene.view_settings.exposure = 0
@@ -71,7 +79,7 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
     camera.ortho_scale = width
     camera.clip_start = width / 100
     camera.clip_end = width * 10
-    receipt = dict(illumination=illumination, blender=bpy.app.version_string, resolution=size, samples=samples, denoise=False,
+    receipt = dict(illumination=illumination, blender=bpy.app.version_string, resolution=size, samples=samples, denoise=denoise,
                    camera_width=width, center=list(center), view_transform=scene.view_settings.view_transform,
                    look=scene.view_settings.look, exposure=scene.view_settings.exposure,
                    gamma=scene.view_settings.gamma, display=scene.display_settings.display_device,
@@ -94,7 +102,7 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
         for arm, visible in (("source", {scan}), ("ict", actor)):
             if arm not in arms:
                 continue
-            for mesh in actor | {scan}:
+            for mesh in actor | ({scan} if scan is not None else set()):
                 mesh.hide_render = mesh not in visible
             if sequence is None:
                 scene.render.filepath = str(output / f"{label}-{arm}.png")
@@ -225,7 +233,7 @@ def albedo_reference(guide, center, width, output, *, size=1024):
         tile[visible, 3] = 255
     Image.fromarray(result).save(output)
 
-def write_review(output, *, findings, galleries, tables, evidence, title, movies=()):
+def write_review(output, *, findings, galleries, tables, evidence, title, movies=(), native_pixels=False):
     """Publish diagnostic triplets and their measurements as a portable local HTML page."""
     from html import escape
     from urllib.parse import quote
@@ -245,6 +253,8 @@ def write_review(output, *, findings, galleries, tables, evidence, title, movies
             'img{display:block;width:100%;background:#999}figcaption,small{color:#c5c9cb}a{color:#9bcdf4}'
             'table{border-collapse:collapse}td,th{border-bottom:1px solid #555;text-align:left;vertical-align:top;padding:.4rem .8rem}'
             '.scroll{overflow-x:auto}details{margin:1rem 0}summary{cursor:pointer;color:#9bcdf4}</style><main><h1>'+escape(title)+'</h1>']
+    if native_pixels:
+        html.append('<style>.row img{width:auto;max-width:100%}</style>')
     html.append('<ul>'+''.join('<li>'+escape(x)+'</li>' for x in findings)+'</ul>')
     for caption, path in movies:
         href = quote(str(path).replace(chr(92), "/"), safe="/.-")

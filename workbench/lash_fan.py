@@ -18,6 +18,7 @@ def build(
     seed=0,
     stations=12,
     sides=6,
+    profile=None,
 ):
     if count < 3 or stations < 4 or sides < 3 or units <= 0:
         raise ValueError("Invalid lash fan dimensions")
@@ -27,6 +28,10 @@ def build(
     if np.any(np.diff(arc) <= 0):
         raise ValueError("Degenerate material edge")
     t = (np.arange(count) + 0.5 + rng.uniform(-0.19, 0.19, count)) / count
+    if profile is not None:
+        # Shared follicles give neighboring fibers a short cluster with a longer gap between groups.
+        gaps = rng.lognormal(0, 0.72, count)
+        t = (gaps.cumsum() - gaps * 0.5) / gaps.sum()
     station = (0.008 + 0.984 * t) * arc[-1]
     k = np.searchsorted(arc, station).clip(1, len(row) - 1)
     u = (station - arc[k - 1]) / (arc[k] - arc[k - 1])
@@ -52,6 +57,8 @@ def build(
         * (1 if upper else 0.36)
     )
     curl_scale = rng.uniform(0.82, 1.18, count)[:, None, None]
+    if profile is not None:
+        length *= profile["length_scale"] * rng.uniform(0.69, 1.12, count)
     # Adjacent roots belong to a continuous fan. Limit the variation in tip x
     # so adjacent shafts can turn outward without crossing one another.
     direction = 1 if side == "L" else -1
@@ -76,8 +83,19 @@ def build(
         # upward in neutral and only the distal portion points down at closure.
         zbase = (0.34 if upper else -0.28) if not shut else (-0.15 if upper else -0.28)
         curl = (0.92 if upper else -0.17) if not shut else (-0.23 if upper else -0.17)
+        if profile is not None and upper:
+            zbase, curl = profile["closed"] if shut else profile["open"]
         z = length[:, None, None] * (zbase * s + curl_scale * curl * s**2)
         y = -length[:, None, None] * (1.12 * s - 0.34 * s**2)
+        if profile is not None and "forward_mm" in profile:
+            # Bound the frontal reach against the side-view silhouette while keeping the curved shaft.
+            reach = profile["forward_mm"][int(shut)] / units
+            y *= np.minimum(1.0, reach / np.maximum(-y[:, -1:, :], 1e-12))
+        if profile is not None and "vertical_mm" in profile:
+            reach = profile["vertical_mm"][int(shut)] / units
+            z *= np.minimum(
+                1.0, reach / np.maximum(np.max(abs(z), axis=1, keepdims=True), 1e-12)
+            )
         line = root[:, None, :] + np.concatenate(
             [sideways[:, None, None] * (0.70 * s + 0.30 * s**2), y, z], axis=2
         )

@@ -278,3 +278,23 @@ def seat_anterior(scene_poses, reference, targets, *, local_clearance=False):
                 local_limits=limits if local_clearance else {},
             )
     raise ValueError("Accepted optical baseline collides with the declared skin states")
+def separate_wet_surface(globe, cornea):
+    """Keep donor pigment on the intraocular tissue and the air/tear reflection on the cornea."""
+    for slot in globe.material_slots:
+        tree = slot.material.node_tree
+        for shader in tree.nodes:
+            if shader.type != "BSDF_PRINCIPLED":
+                continue
+            # An unsegmented donor's gloss and optical normals describe its wet outer surface.
+            for name, value in [
+                ("Metallic", 0.0),
+                ("Roughness", 0.58),
+                ("Specular IOR Level", 0.08),
+            ]:
+                socket = shader.inputs[name]
+                for link in list(socket.links):
+                    tree.links.remove(link)
+                socket.default_value = value
+            for link in list(shader.inputs["Normal"].links):
+                tree.links.remove(link)
+    clear_cornea(cornea, ior=1.376, roughness=0.035)

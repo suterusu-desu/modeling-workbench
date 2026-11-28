@@ -215,3 +215,58 @@ def clear_motion_contacts(points, faces, obstacles, *, clearance, rounds=60):
             result[ia, 1] += dy / 2
             result[ib, 1] -= dy / 2
     raise ValueError("Motion clearance did not converge")
+def refit_path(obj, control_key, phases, positions, *, tolerance=1e-6):
+    """Rebind an existing full, uniformly sampled orbital roll in its native attributes."""
+    import bpy
+    from .reopen_poses import evaluated
+
+    phases = np.asarray(phases)
+    if len(phases) < 3 or not np.allclose(phases, np.linspace(0, 1, len(phases))):
+        raise ValueError("Refit requires the complete uniform phase lattice")
+    modifier = obj.modifiers.get("Measured orbital roll")
+    if modifier is None:
+        raise ValueError("Missing measured orbital roll")
+    fields = [
+        n.inputs["Name"].default_value
+        for n in modifier.node_group.nodes
+        if n.bl_idname == "GeometryNodeInputNamedAttribute"
+    ]
+    if len(fields) != len(phases):
+        raise ValueError("Motion lattice differs from the requested phases")
+    previous = control_key.value
+    old = []
+    updated = []
+
+    def set_phase(h):
+        control_key.value = float(h)
+        bpy.context.view_layer.update()
+
+    try:
+        for h, field, want in zip(phases, fields, positions, strict=True):
+            set_phase(h)
+            actual, _ = evaluated(obj.name)
+            data = obj.data.attributes[field].data
+            offset = np.empty(actual.size, "f4")
+            data.foreach_get("vector", offset)
+            old.append(offset)
+            updated.append(
+                np.ascontiguousarray(offset + (want - actual).astype("f4").ravel())
+            )
+        for field, offset in zip(fields, updated, strict=True):
+            obj.data.attributes[field].data.foreach_set("vector", offset)
+        obj.data.update()
+        error = []
+        for h, want in zip(phases, positions, strict=True):
+            set_phase(h)
+            actual, _ = evaluated(obj.name)
+            error.append(float(np.max(abs(actual - want))))
+        if max(error) > tolerance:
+            raise ValueError(f"Rebound path residual {max(error)}")
+        return error
+    except BaseException:
+        for field, offset in zip(fields, old):
+            obj.data.attributes[field].data.foreach_set("vector", offset)
+        obj.data.update()
+        raise
+    finally:
+        set_phase(previous)

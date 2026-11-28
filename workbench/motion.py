@@ -12,7 +12,7 @@ def schedule(phases, fps=30, *, close=.24, hold=.12, reopen=.24, rest=.25, speed
     p = np.asarray(phases, dtype=float)
     if (p.ndim != 1 or len(p)<2 or p[0]!=0 or p[-1]!=1 or not (np.diff(p)>0).all()
             or not all(np.isfinite([close, hold, reopen, rest, speed])) or min(close,reopen,speed)<=0
-            or min(hold,rest)<0 or not isinstance(fps,int) or not 1<=fps<=120):
+            or min(hold,rest)<0 or not isinstance(fps,int) or not 1<=fps<=240):
         raise ValueError('Provide increasing phases from zero to one and finite positive playback timing')
     result=[]
     for frame in range(max(1,round((close+hold+reopen+rest)*fps/speed))):
@@ -22,30 +22,35 @@ def schedule(phases, fps=30, *, close=.24, hold=.12, reopen=.24, rest=.25, speed
     return result
 
 
-def encode(columns, phases, output, *, fps=30, speed=1., **timing):
+def encode(columns, phases, output, *, fps=30, speed=1., labels=True, reopening=None, **timing):
     """Encode actual captured panels and verify every frame can be decoded."""
     import av
     if not columns or any(len(seq)!=len(phases) for seq in columns.values()):
         raise ValueError('Every column needs one frame per pose')
+    if reopening is not None and (list(reopening)!=list(columns) or any(len(seq)!=len(phases) for seq in reopening.values())):
+        raise ValueError('Reopening columns must match the closing views and phase count')
     target=Path(output)
     target.parent.mkdir(parents=True,exist_ok=True)
     indices=schedule(phases,fps,speed=speed,**timing)
     with Image.open(next(iter(columns.values()))[0]) as first:
         w,h=first.size
-    size=((w*len(columns)+1)//2*2,(h+33)//2*2)
+    header = 32 if labels else 0
+    size=((w*len(columns)+1)//2*2,(h+header+1)//2*2)
     fd,name=tempfile.mkstemp(dir=target.parent,suffix='.mp4');os.close(fd)
     try:
         with av.open(name,'w') as video:
             stream=video.add_stream('libx264',rate=fps)
             stream.width,stream.height=size;stream.pix_fmt='yuv420p'
             stream.thread_count=2
-            for i in indices:
+            for frame,i in enumerate(indices):
                 panel=Image.new('RGB',size,(28,30,32));draw=ImageDraw.Draw(panel)
-                for col,(label,seq) in enumerate(columns.items()):
+                after_contact = frame*speed/fps>=timing.get('close',.24)+timing.get('hold',.12)
+                current=reopening if reopening is not None and after_contact else columns
+                for col,(label,seq) in enumerate(current.items()):
                     with Image.open(seq[i]) as im:
                         if im.size!=(w,h):raise ValueError('Review cameras must use the same output size')
-                        panel.paste(im.convert('RGB'),(col*w,32))
-                    draw.text((col*w+7,8),label,fill='white')
+                        panel.paste(im.convert('RGB'),(col*w,header))
+                    if labels:draw.text((col*w+7,8),label,fill='white')
                 for packet in stream.encode(av.VideoFrame.from_image(panel)):video.mux(packet)
             for packet in stream.encode():video.mux(packet)
         with av.open(name) as video:

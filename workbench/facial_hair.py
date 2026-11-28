@@ -330,3 +330,168 @@ def join_lateral_roots(
         original_faces=np.flatnonzero(added),
         transition=~selected[added],
     )
+def translation_binding(points, skin, eligible, support, spacing):
+    """Smooth the motion of a measured hair sheet over multiple dermal support samples."""
+    from scipy.spatial import cKDTree
+
+    ids = np.flatnonzero(support)
+    if spacing <= 0 or len(ids) < 8:
+        raise ValueError("Need at least eight local skin supports")
+    _, first = np.unique(
+        np.rint(skin[ids] / spacing).astype(int), axis=0, return_index=True
+    )
+    chosen = ids[first]
+    if len(chosen) < 8:
+        raise ValueError("Insufficient independent dermal samples")
+    distance, index = cKDTree(skin[chosen]).query(points[eligible], k=8)
+    weight = np.exp(-0.5 * (distance**2 - distance[:, :1] ** 2) / spacing**2)
+    weight /= weight.sum(1, keepdims=True)
+    hosts = np.zeros((len(points), 8), dtype="i4")
+    hosts[eligible] = chosen[index]
+    weights = np.zeros_like(hosts, dtype="f4")
+    weights[eligible] = weight
+    offsets = points - np.einsum("ij,ijk->ik", weights, skin[hosts])
+    return dict(hosts=hosts, weights=weights, offsets=offsets, eligible=eligible)
+
+
+def follow_translation(obj, carrier, binding):
+    """Carry selected hairs by skin displacement while keeping their original measured relief."""
+    import bpy
+
+    mesh = obj.data
+    mod = obj.modifiers.new("Smooth dermal translation", "NODES")
+    group = bpy.data.node_groups.new(
+        "Measured hair sheet translation", "GeometryNodeTree"
+    )
+    mod.node_group = group
+    for direction in ("INPUT", "OUTPUT"):
+        group.interface.new_socket(
+            name="Geometry", in_out=direction, socket_type="NodeSocketGeometry"
+        )
+    nodes = group.nodes
+    link = group.links.new
+
+    def field(name, kind, values):
+        a = mesh.attributes.new(name, kind, "POINT")
+        key = "vector" if kind == "FLOAT_VECTOR" else "value"
+        dtype = {"BOOLEAN": "bool", "INT": "i4"}.get(kind, "f4")
+        a.data.foreach_set(key, np.ascontiguousarray(values, dtype=dtype).ravel())
+        n = nodes.new("GeometryNodeInputNamedAttribute")
+        n.data_type = kind
+        n.inputs["Name"].default_value = a.name
+        return n.outputs["Attribute"]
+
+    source = nodes.new("GeometryNodeObjectInfo")
+    source.transform_space = "RELATIVE"
+    source.inputs["Object"].default_value = carrier
+    position = nodes.new("GeometryNodeInputPosition").outputs[0]
+    out = field("Rest hair offset", "FLOAT_VECTOR", binding["offsets"])
+    for i in range(binding["hosts"].shape[1]):
+        sample = nodes.new("GeometryNodeSampleIndex")
+        sample.data_type = "FLOAT_VECTOR"
+        sample.domain = "POINT"
+        link(source.outputs["Geometry"], sample.inputs["Geometry"])
+        link(position, sample.inputs["Value"])
+        link(
+            field(f"Dermal support {i}", "INT", binding["hosts"][:, i]),
+            sample.inputs["Index"],
+        )
+        scale = nodes.new("ShaderNodeVectorMath")
+        scale.operation = "SCALE"
+        link(sample.outputs["Value"], scale.inputs[0])
+        link(
+            field(f"Dermal share {i}", "FLOAT", binding["weights"][:, i]),
+            scale.inputs["Scale"],
+        )
+        add = nodes.new("ShaderNodeVectorMath")
+        add.operation = "ADD"
+        link(out, add.inputs[0])
+        link(scale.outputs[0], add.inputs[1])
+        out = add.outputs[0]
+    setpos = nodes.new("GeometryNodeSetPosition")
+    link(nodes.new("NodeGroupInput").outputs["Geometry"], setpos.inputs["Geometry"])
+    link(
+        field("Use dermal translation", "BOOLEAN", binding["eligible"]),
+        setpos.inputs["Selection"],
+    )
+    link(out, setpos.inputs["Position"])
+    link(setpos.outputs[0], nodes.new("NodeGroupOutput").inputs["Geometry"])
+
+
+def signed_skin_depth(points, triangles, samples):
+    """Find frontal skin depth at each hair point, preserving the sign of buried roots."""
+    from .skin_transfer import EmbreeScene, TriangleMesh, cast
+
+    scene = EmbreeScene()
+    surface = TriangleMesh(
+        scene, np.ascontiguousarray(points, "f4"), np.ascontiguousarray(triangles, "i4")
+    )
+    origins = np.asarray(samples, "f4").copy()
+    origins[:, 1] = points[:, 1].min() - 0.01
+    hit, _, depth = cast(scene, origins, np.broadcast_to([0, 1, 0], origins.shape))
+    if (hit < 0).any():
+        raise ValueError("Selected hair points leave the skin chart")
+    return origins[:, 1] + depth
+
+
+def conform_translation(points, poses, triangles, binding):
+    """Retain each brow root's measured skin clearance on the animated dermal sheet."""
+    ix = np.flatnonzero(binding["eligible"])
+    hosts = binding["hosts"][ix]
+    weights = binding["weights"][ix]
+    neutral = signed_skin_depth(poses[0], triangles, points[ix])
+    clear = points[ix, 1] - neutral
+    rows = []
+    for pose in poses:
+        p = binding["offsets"][ix] + np.einsum("ij,ijk->ik", weights, pose[hosts])
+        rows.append(signed_skin_depth(pose, triangles, p) + clear - p[:, 1])
+    return ix, np.array(rows, dtype="f4")
+
+
+def attach_depth_samples(obj, control, phases, ids, offsets):
+    """Correct dermal depth after the interpolated sheet translation in Geometry Nodes."""
+    data = obj.data
+    group = obj.modifiers["Smooth dermal translation"].node_group
+    setpos = next(n for n in group.nodes if n.type == "SET_POSITION")
+    base = setpos.inputs["Position"].links[0].from_socket
+    total = None
+    for i, h in enumerate(phases):
+        if np.max(abs(offsets[i])) < 1e-8:
+            continue
+        values = np.zeros(len(data.vertices), "f4")
+        values[ids] = offsets[i]
+        field = data.attributes.new(f"Hair depth {i}", "FLOAT", "POINT")
+        field.data.foreach_set("value", values)
+        attr = group.nodes.new("GeometryNodeInputNamedAttribute")
+        attr.data_type = "FLOAT"
+        attr.inputs["Name"].default_value = field.name
+        val = group.nodes.new("ShaderNodeValue")
+        drv = val.outputs[0].driver_add("default_value").driver
+        var = drv.variables.new()
+        var.name = "blink"
+        var.type = "SINGLE_PROP"
+        var.targets[0].id_type = "KEY"
+        var.targets[0].id = control.id_data
+        var.targets[0].data_path = control.path_from_id("value")
+        drv.expression = f"max(0.,1.-abs(blink-{float(h):.12g})*{len(phases) - 1})"
+        mul = group.nodes.new("ShaderNodeMath")
+        mul.operation = "MULTIPLY"
+        group.links.new(val.outputs[0], mul.inputs[0])
+        group.links.new(attr.outputs["Attribute"], mul.inputs[1])
+        if total is None:
+            total = mul.outputs[0]
+        else:
+            add = group.nodes.new("ShaderNodeMath")
+            add.operation = "ADD"
+            group.links.new(total, add.inputs[0])
+            group.links.new(mul.outputs[0], add.inputs[1])
+            total = add.outputs[0]
+    if total is None:
+        return
+    vec = group.nodes.new("ShaderNodeCombineXYZ")
+    group.links.new(total, vec.inputs["Y"])
+    add = group.nodes.new("ShaderNodeVectorMath")
+    add.operation = "ADD"
+    group.links.new(base, add.inputs[0])
+    group.links.new(vec.outputs[0], add.inputs[1])
+    group.links.new(add.outputs[0], setpos.inputs["Position"])

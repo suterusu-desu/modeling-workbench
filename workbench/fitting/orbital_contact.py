@@ -77,3 +77,49 @@ def solve(reference, start, faces, obstacles, contacts, ordering, fixed, margin)
     out = reference.copy()
     out[ids, 1] += ans.x[:n]
     return out
+def guard_path(baseline, candidate, faces, obstacles, radius):
+    """Backtrack with a continuous material-space envelope shared by neighboring poses.
+
+    The accepted native path supplies a feasible origin. All vertices inside a
+    contact patch receive a smooth limit extending to both surfaces of the lid.
+    """
+    from mathutils.kdtree import KDTree
+
+    if radius <= 0 or candidate.shape != baseline.shape:
+        raise ValueError("Need corresponding paths and a positive material radius")
+    delta = candidate.astype(float) - baseline
+    active = np.flatnonzero(np.any(delta != 0, axis=(0, 2)))
+    if not len(active):
+        return baseline.copy(), []
+    scale = np.ones(candidate.shape[:2])
+    history = []
+    for _ in range(24):
+        out = (baseline + scale[:, :, None] * delta).astype(baseline.dtype)
+        limits = scale.copy()
+        counts = []
+        for i, points in enumerate(out):
+            pairs = native_pairs(points, faces, obstacles)
+            counts.append(sum(map(len, pairs.values())))
+            if not counts[-1]:
+                continue
+            hit = np.concatenate(
+                [p.ravel() if name == "skin" else p[:, 0] for name, p in pairs.items()]
+            )
+            touched = np.unique(faces[hit])
+            tree = KDTree(len(touched))
+            for j, co in enumerate(baseline[0, touched]):
+                tree.insert(co, j)
+            tree.balance()
+            distance = np.fromiter(
+                (tree.find(co)[2] for co in baseline[0, active]), float, len(active)
+            )
+            t = np.clip(distance / radius, 0, 1)
+            limits[i, active] *= 0.35 + 0.65 * t * t * (3 - 2 * t)
+        history.append(counts)
+        if max(counts) == 0:
+            return out, history
+        scale = limits.copy()
+        scale[1:] = np.minimum(scale[1:], limits[:-1])
+        scale[:-1] = np.minimum(scale[:-1], limits[1:])
+        scale[scale < 1e-5] = 0
+    raise ValueError("Could not clear the recorded native contacts")

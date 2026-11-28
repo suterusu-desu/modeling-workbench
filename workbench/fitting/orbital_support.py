@@ -689,3 +689,29 @@ def fit_corner_tissue(
     for r in rings:
         out[r[1:]] = p[r[1:]] + (out[r[0]] - p[r[0]])
     return out, reports
+def guard_projected_motion(reference, target, triangles, fixed, pitch):
+    """Retain material winding, then separate measured frontal double-hit witnesses."""
+    from .lid_orientation import retain_front_chart
+    from ..construction_diagnostics import front_fold_rays
+
+    if np.array_equal(reference, target):
+        return target.copy()
+    free = (np.linalg.norm(target - reference, axis=1) > 1e-10) & ~fixed
+    if not free.any():
+        return reference.copy()
+    out = retain_front_chart(reference, target, triangles, ~free)
+    stable = reference.copy()
+    stable[:, 0] = out[:, 0]
+    pairs = []
+    best = out.copy()
+    count = float("inf")
+    for _ in range(6):
+        audit = front_fold_rays(out, triangles, pitch, witnesses=True)
+        if audit["double_hits"] < count:
+            best = out.copy()
+            count = audit["double_hits"]
+        if not count:
+            break
+        pairs.extend(triangles[np.unique(audit["triangle_pairs"], axis=0)])
+        out = ordered_height(stable, out, triangles, free, {}, pairs=pairs)
+    return best

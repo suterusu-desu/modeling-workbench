@@ -443,7 +443,8 @@ def untangle_depth(
 
 
 def untangle_patch(
-    reference, start, triangles, fixed, rings, exterior_quads, units, *, iterations=80
+    reference, start, triangles, fixed, rings, exterior_quads, units, *, iterations=80,
+    phases=(0.25, 0.5, 0.75, 1.0)
 ):
     """Correct the remaining reversed material triangles through all sampled linear poses.
 
@@ -483,7 +484,6 @@ def untangle_patch(
     best = pose.copy()
     record = np.inf
     for iteration in range(iterations):
-        phases = (0.25, 0.5, 0.75, 1.0)
         samples = [condition(rest + f * (pose - rest)) for f in phases]
         value = np.concatenate([v for v, g in samples])
         gradient = np.concatenate([g * f for (v, g), f in zip(samples, phases)])

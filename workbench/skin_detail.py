@@ -298,3 +298,55 @@ def fit_attachment_rest(obj, carrier, target, *, attribute_prefix=""):
     if error > 1e-6:
         raise ValueError(f"Rest attachment residual {error:.6g}")
     return error
+def fair_orbital_sheet(
+    points, triangles, exterior, rows, reference, *, mm, radius_mm=1.15
+):
+    """Reconstruct the front skin depth continuously around a closed aperture.
+
+    The separate lining retains its thickness. The visible marginal row stays
+    seated while the surrounding cheek, brow and both canthi approach the
+    measured skin envelope. The reference contains the observed donor skin.
+    """
+    from .fitting.anchored_blink import depth_chart, fade
+
+    result = points.copy()
+    outer_ids = np.unique(triangles[exterior])
+    shell = np.zeros(len(points), bool)
+    shell[outer_ids] = True
+    for name, row in rows.items():
+        lower = points[row["lower"]]
+        upper = points[row["upper"]]
+        width = np.ptp(lower[:, 0])
+        center = lower.mean(0)
+        x, z = points[:, 0], points[:, 2]
+        box = [
+            lower[0, 0] - width * 0.92,
+            lower[-1, 0] + width * 0.92,
+            center[2] - width * 1.05,
+            center[2] + width * 1.65,
+        ]
+        smooth = depth_chart(
+            points, triangles[exterior], box, 0.21 / mm, smoothing=radius_mm / mm
+        )
+        target = depth_chart(*reference, box, 0.21 / mm, smoothing=radius_mm / mm)
+        X = (x - center[0]) / width
+        Z = (z - center[2]) / width
+        support = fade(abs(X) - 0.72, 0.53) * fade(abs(Z - 0.19) - 0.63, 0.45)
+        support *= fade(abs(points[:, 1] - center[1]) - 0.6 * width, 0.25 * width)
+        ids = np.flatnonzero(shell & (support > 0))
+        pos = points[ids][:, [2, 0]]
+        sur = smooth(pos)
+        goal = target(pos)
+        # Outside the measured donor footprint only the receiver envelope is defined.
+        blend = fade(abs(goal - sur) - 0.45 / mm, 1.25 / mm)
+        y = sur + np.nan_to_num((goal - sur) * blend)
+        line = np.interp(x[ids], lower[:, 0], lower[:, 2])
+        horizontal = np.maximum(lower[0, 0] - x[ids], x[ids] - lower[-1, 0]).clip(0)
+        rim = np.hypot(line - z[ids], horizontal)
+        w = support[ids] * (1 - fade(rim, 0.65 / mm))
+        w *= fade(abs(y - points[ids, 1]) - 1.8 / mm, 1.9 / mm)
+        good = np.isfinite(y)
+        result[ids[good], 1] += w[good] * (y[good] - points[ids[good], 1])
+        result[row["lower"]] = points[row["lower"]]
+        result[row["upper"]] = points[row["upper"]]
+    return result
