@@ -28,7 +28,7 @@ def expressions():
     }
 
 
-def poses(bindings, dna, root):
+def poses(bindings, dna, root, *, performer=None):
     from mathutils.bvhtree import BVHTree
     from .layer_review import contact_pairs, tessellate
 
@@ -62,12 +62,15 @@ def poses(bindings, dna, root):
         if raw == last:
             manifest[name] = previous
             continue
-        output = rt.evaluate(raw)
-        skel = rt.global_joints(output[0]) @ inv
-        geom = {
-            k: (s.deform(skel, output[2]) @ rt.to_blender @ r + t).astype("f4")
-            for k, s in parts.items()
-        }
+        if performer is None:
+            output = rt.evaluate(raw)
+            skel = rt.global_joints(output[0]) @ inv
+            geom = {
+                k: (s.deform(skel, output[2]) @ rt.to_blender @ r + t).astype("f4")
+                for k, s in parts.items()
+            }
+        else:
+            geom, output, _ = performer.evaluate(raw)
         head = geom["head"]
         tri = triangles["head"]
         pairs = contact_pairs(head, tri)

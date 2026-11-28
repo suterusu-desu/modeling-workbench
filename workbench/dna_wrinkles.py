@@ -39,7 +39,16 @@ def channels(folder):
     return result
 
 
-def skin_graph(mat, graph_dir, texture, names, *, reprojected=None, fallback_gain=None):
+def skin_graph(
+    mat,
+    graph_dir,
+    texture,
+    names,
+    *,
+    reprojected=None,
+    fallback_gain=None,
+    gain_attribute=None,
+):
     """Use native region weights and wrinkle-minus-neutral deltas on either skin base."""
     import bpy
 
@@ -105,6 +114,10 @@ def skin_graph(mat, graph_dir, texture, names, *, reprojected=None, fallback_gai
                 tint.operation = "MULTIPLY"
                 links.new(neutral, tint.inputs[0])
                 tint.inputs[1].default_value = fallback_gain
+                if gain_attribute:
+                    gain = tree.nodes.new("ShaderNodeVertexColor")
+                    gain.layer_name = gain_attribute
+                    links.new(gain.outputs["Color"], tint.inputs[1])
                 fallback = tint.outputs[0]
             links.new(fallback, blend.inputs[1])
             links.new(base, blend.inputs[2])

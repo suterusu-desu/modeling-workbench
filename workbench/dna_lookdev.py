@@ -223,13 +223,13 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         )
     uv_samples = skin_surface.uv[lids[np.concatenate(skin_surface.faces)]]
 
-    def samples_at(path):
+    def samples_at(path, coordinates=uv_samples):
         im = bpy.data.images.load(str(path), check_existing=False)
         im.scale(256, 256)
         px = np.empty((256, 256, 4), "f4")
         im.pixels.foreach_get(px.ravel())
         bpy.data.images.remove(im)
-        ix, iy = np.clip((uv_samples * 256).astype(int), 0, 255).T
+        ix, iy = np.clip((coordinates * 256).astype(int), 0, 255).T
         return np.median(px[iy, ix, :3], axis=0)
 
     gain = samples_at(root / "lookdev/albedo.png") / samples_at(tex("head_color"))
@@ -238,6 +238,43 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
     (root / "lookdev/lid-color-match.json").write_text(
         json.dumps({"sample_count": len(uv_samples), "linear_gain": gain.tolist()})
     )
+    showcase = mode.startswith("showcase-")
+    if showcase:
+        gids = np.concatenate(skin_surface.faces)
+        v = verts[gids]
+        # Adjacent forehead samples give the clean brow under-skin its own exposure.
+        brow_uv = skin_surface.uv[
+            (v[:, 0] > 0.080)
+            & (abs(v[:, 1]) < 0.056)
+            & (abs(v[:, 1]) > 0.019)
+            & (v[:, 2] > 0.150)
+            & (v[:, 2] < 0.160)
+        ]
+        brow_gain = samples_at(root / "lookdev/albedo.png", brow_uv) / samples_at(
+            tex("head_color"), brow_uv
+        )
+        mix = np.clip((v[:, 2] - 0.128) / 0.009, 0, 1)[:, None]
+        gains = gain + (brow_gain - gain) * mix
+        # Match the native wet rim to the visible dry vermilion above and below it.
+        lip_uv = skin_surface.uv[
+            (abs(v[:, 1]) < 0.017)
+            & (v[:, 0] > 0.110)
+            & (v[:, 2] > 0.033)
+            & (v[:, 2] < 0.050)
+            & (abs(v[:, 2] - 0.041) > 0.003)
+        ]
+        lip_gain = samples_at(root / "lookdev/albedo.png", lip_uv) / samples_at(
+            tex("head_color"), lip_uv
+        )
+        lip_mix = (
+            np.clip((0.042 - abs(v[:, 1])) / 0.009, 0, 1)
+            * np.clip((0.017 - abs(v[:, 2] - 0.041)) / 0.005, 0, 1)
+        )[:, None]
+        colors = np.c_[gains * (1 - lip_mix) + lip_gain * lip_mix, np.ones(len(v))]
+        attr = meshes["head"].data.color_attributes.new(
+            name="Native skin match", type="FLOAT_COLOR", domain="CORNER"
+        )
+        attr.data.foreach_set("color", colors.astype("f4").ravel())
     b = skin_graph(
         b_mat,
         root / "lookdev/ue-graphs",
@@ -245,6 +282,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         meta["maps"],
         reprojected=root / "lookdev",
         fallback_gain=gain.tolist(),
+        gain_attribute="Native skin match" if showcase else None,
     )
     rest = np.load(pose_dir / "neutral.npz")
     shut = np.load(pose_dir / "40.npz")
@@ -265,6 +303,39 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
             (vertices[:, 2] - center[2] - 0.40 * radius) / (0.28 * radius), 0, 1
         )
         normal_coverage = np.minimum(normal_coverage, 1 - orbital * brow)
+    if showcase:
+        from .showcase_groom import masks, hair as brow_hair, trim
+
+        clean, mucosa = masks(root, vertices)
+        for role, sign in (("eyeLeft", 1), ("eyeRight", -1)):
+            eye_points = rest[role]
+            c = eye_points.mean(0)
+            rad = np.ptp(eye_points[:, 1]) / 2
+            u = (vertices - c) / rad
+            medial = -sign * u[:, 1]
+            corner = (
+                np.clip((medial - 0.48) / 0.27, 0, 1)
+                * np.clip((1.56 - medial) / 0.28, 0, 1)
+                * np.clip((0.67 - abs(u[:, 2] + 0.13)) / 0.22, 0, 1)
+                * np.clip((u[:, 0] - 0.08) / 0.28, 0, 1)
+            )
+            clean = np.minimum(clean, 1 - corner)
+        coverage *= clean
+        normal_coverage *= clean
+        wet = meshes["head"].data.attributes.new("Wet lip interior", "FLOAT", "POINT")
+        wet.data.foreach_set("value", mucosa.astype("f4"))
+        tree = b_mat.node_tree
+        region = tree.nodes.new("ShaderNodeAttribute")
+        region.attribute_name = wet.name
+        gloss = tree.nodes.new("ShaderNodeMapRange")
+        gloss.inputs["To Min"].default_value = 0.48
+        gloss.inputs["To Max"].default_value = 0.28
+        tree.links.new(region.outputs["Fac"], gloss.inputs[0])
+        tree.links.new(
+            gloss.outputs[0], tree.nodes.get("Principled BSDF").inputs["Roughness"]
+        )
+        update_brow = brow_hair(root, vertices, head_tri)
+        trim_lashes = trim(meshes["eyelashes"], rest["eyelashes"], vertices, head_tri)
     for name, values in (
         ("Donor skin coverage", coverage),
         ("Donor normal coverage", np.minimum(coverage, normal_coverage)),
@@ -274,7 +345,7 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
     beard, move = hair_layer(root, hair, head_tri, rest["eyeLeft"][:, 2].mean())
     export = json.loads((root / "input/export.json").read_text())
     donor = None
-    if mode in ("source", "proof"):
+    if mode in ("source", "proof", "reference-eyes"):
         donor = registered_scan(
             json.loads((root / "lookdev/source-registration.json").read_text())
         )
@@ -283,6 +354,8 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
     xyz = np.load(pose_dir / "neutral.npz")
     center, width = (0.015, 0, 0.113), 0.275
     eye = xyz["eyeLeft"].mean(0)
+    if showcase:
+        eye = np.load(root.parent / "poses/neutral.npz")["eyeLeft"].mean(0)
     scene = studio(center, width, resolution, samples)
     scene.cycles.transparent_max_bounces = 12
     scene.render.use_persistent_data = True
@@ -302,13 +375,28 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         "eye-front": (eye, 0.046, 0),
         "eye-profile": (eye, 0.046, 90),
     }
+    if showcase or mode in ("baseline-eyes", "reference-eyes"):
+        ref_root = root.parent if showcase else root
+        original = np.load(ref_root / "poses/neutral.npz")
+        settings["eye-right"] = (original["eyeRight"].mean(0), 0.046, 0)
+    if mode == "showcase-wrinkles":
+        settings["glabella"] = (eye + np.array([0, -eye[1], 0.019]), 0.080, 0)
+        settings["crow-feet"] = (eye + np.array([-0.006, 0.010, 0.002]), 0.068, 32)
     scene.view_settings.view_transform = "AgX"
     scene.view_settings.look = "None"
 
     def apply(label, look):
         pose = np.load(pose_dir / (meta["poses"][label] + ".npz"))
+        apply_pose(pose, look)
+
+    def apply_pose(pose, look):
         for role, obj in meshes.items():
-            obj.data.vertices.foreach_set("co", pose[role].ravel())
+            points = (
+                trim_lashes(pose[role])
+                if showcase and role == "eyelashes"
+                else pose[role]
+            )
+            obj.data.vertices.foreach_set("co", np.asarray(points, "f4").ravel())
             obj.data.update()
             obj.hide_render = look == "source" or role == "cartilage"
         for role in donor_eyes:
@@ -320,6 +408,8 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
             donor.hide_render = look != "source"
         if look == "B":
             move(pose["head"])
+            if showcase:
+                update_brow(pose["head"])
         meshes["head"].data.materials[0] = b_mat if look == "B" else skin
         for name, val in zip(meta["maps"], pose["weights"]):
             (b if look == "B" else a)[name].default_value = float(val)
@@ -334,7 +424,62 @@ def run(bindings, dna, root, hair, *, mode="proof", resolution=512, samples=12):
         bpy.ops.render.render(write_still=True)
 
     out = root / "veteran-frames"
-    if mode == "source":
+    if mode in ("baseline-eyes", "reference-eyes"):
+        look = "source" if mode == "reference-eyes" else "B"
+        target = (
+            root / "veteran-showcase" / ("reference" if look == "source" else "before")
+        )
+        for label in (
+            ("neutral",) if look == "source" else ("neutral", "32", "40", "jaw-open")
+        ):
+            apply(label, look)
+            render(target / label / "eye-right.png", "eye-right")
+    elif mode == "showcase-optics":
+        apply("neutral", "B")
+        for role in ("all", "eyeEdge", "eyeshell", "eyelashes"):
+            if role != "all":
+                meshes[role].hide_render = True
+            render(root / "optics" / (role + ".png"), "eye-front")
+            if role != "all":
+                meshes[role].hide_render = False
+        meshes["head"].data.materials[0] = skin
+        render(root / "optics" / "native-skin.png", "eye-front")
+        meshes["head"].hide_render = True
+        render(root / "optics" / "without-skin.png", "eye-front")
+    elif mode == "showcase-proof":
+        for label in ("neutral", "32", "40", "jaw-open", "gaze-left", "gaze-right"):
+            apply(label, "B")
+            for camera in (
+                settings
+                if label == "neutral"
+                else ("front", "eye-front", "eye-profile", "eye-right")
+                if label in ("32", "40")
+                else ("front", "eye-right")
+            ):
+                render(out / "B" / label / (camera + ".png"), camera)
+    elif mode == "showcase-wrinkles":
+        from .showcase_geometry import Performer
+        from .showcase_pose import performance
+        from .showcase_render import FPS
+
+        performer = Performer(bindings, dna, root)
+        speech = json.loads((root / "speech.json").read_text())
+        for index, camera in ((122, "glabella"), (191, "crow-feet")):
+            raw, neck = performance(index / FPS, FPS, speech)
+            geom, outputs, _ = performer.evaluate(raw, neck)
+            apply_pose(dict(**geom, weights=outputs[3]), "B")
+            for arm in ("active", "repeat", "disabled"):
+                if arm == "disabled":
+                    for socket in b.values():
+                        socket.default_value = 0.0
+                render(root / "wrinkles" / camera / (arm + ".png"), camera)
+    elif mode in ("showcase-motion", "showcase-preview"):
+        from .showcase_render import sequence
+
+        sequence(
+            bindings, dna, root, apply_pose, render, preview=mode == "showcase-preview"
+        )
+    elif mode == "source":
         apply("neutral", "source")
         for camera in settings:
             render(out / "source" / "neutral" / (camera + ".png"), camera)
