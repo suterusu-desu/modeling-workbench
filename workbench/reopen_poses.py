@@ -5,7 +5,7 @@ def pose(reference, values):
     """Set custom-property and shape-key controls, then update the scene."""
     import bpy
     if reference.get('arkit'):
-        from .face_native import set_expression
+        from .shape_rig import set_expression
         set_expression(values or {})
         return
     c = reference.get('controls') or {}; s = reference.get('shape_keys') or {}

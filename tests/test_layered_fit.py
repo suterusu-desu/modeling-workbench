@@ -3,7 +3,7 @@ import numpy as np
 from workbench.facial_hair import bind_points, split_luminance
 from workbench.sheet_contact import separate
 from workbench.skin_detail import subdivide
-from workbench.closed_endpoint import trace_seam
+
 
 
 def test_hair_binding_transports_signed_offsets_under_rotation():
@@ -52,14 +52,6 @@ def test_separating_axis_resolves_crossing_without_moving_disjoint_tissue():
     np.testing.assert_array_equal(separate(a + 2 * move, b, 1e-6), np.zeros(3))
 
 
-def test_measured_closed_lashline_follows_a_sloped_dark_feature():
-    x = np.linspace(0, 1, 64)
-    z = np.linspace(-1, 1, 64)
-    row = np.arange(len(x)) // 8 + 23
-    color = np.full((64, 64, 3), 170.0)
-    color[row, np.arange(64)] = 25.0
-    curves = [np.c_[x, np.full(64, 0.4)], np.c_[x, np.full(64, -0.1)]]
-    np.testing.assert_allclose(trace_seam((x, z, color), curves), z[row])
 
 
 def test_brow_ownership_excludes_the_upper_lid_on_each_side():
@@ -80,60 +72,8 @@ def test_brow_ownership_excludes_the_upper_lid_on_each_side():
     )
 
 
-def test_closed_depth_chart_preserves_a_stationary_reference():
-    from workbench.orbital_warp import transport
-
-    x, z = np.meshgrid(np.linspace(-2, 2, 45), np.linspace(-2, 2, 45))
-    points = np.c_[x.ravel(), np.zeros(x.size), z.ravel()]
-    grid = np.arange(x.size).reshape(x.shape)
-    a, b, c, d = [
-        v.ravel() for v in (grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1])
-    ]
-    triangles = np.vstack((np.c_[a, b, c], np.c_[c, d, a]))
-    upper, lower = grid[24, 16:29], grid[20, 16:29]
-    line = np.c_[points[upper, 0], np.zeros(len(upper))]
-    fixed = points[:, 0] < -0.4
-    out, w, _ = transport(
-        points,
-        triangles,
-        points,
-        triangles,
-        {"L": line},
-        {"L": {"upper": upper.tolist(), "lower": lower.tolist()}},
-        fixed,
-        grid=40,
-    )
-    np.testing.assert_array_equal(out[fixed], points[fixed])
-    assert not w[fixed].any()
-    assert np.linalg.norm(out[upper[-3]] - out[lower[-3]]) < np.linalg.norm(
-        points[upper[-3]] - points[lower[-3]]
-    )
 
 
-def test_registered_residual_translates_core_and_respects_protected_vertices():
-    from workbench.orbital_warp import registered_depth_residual
-
-    x, z = np.meshgrid(np.linspace(-1, 1, 5), np.linspace(-1, 1, 5))
-    surface = np.c_[x.ravel(), 0.03 * x.ravel(), z.ravel()]
-    target = surface + np.array([0.0, 0.01, 0.0])
-    grid = np.arange(x.size).reshape(x.shape)
-    a, b, c, d = [
-        v.ravel() for v in (grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1])
-    ]
-    triangles = np.vstack((np.c_[a, b, c], np.c_[c, d, a]))
-    core = abs(surface[:, 0]) <= 0.5
-    protected = surface[:, 0] < 0
-    out = registered_depth_residual(
-        surface,
-        triangles,
-        np.ones(len(triangles), bool),
-        target,
-        triangles,
-        core,
-        protected,
-    )
-    np.testing.assert_allclose(out[12], target[12], atol=1e-6)
-    np.testing.assert_array_equal(out[protected], surface[protected])
 
 
 def test_native_optical_clearance_includes_buried_lining():
@@ -174,34 +114,8 @@ assert np.array_equal(q[:2],p[:2]) and np.all((q[2:,1]>0)&(q[2:,1]<.8))
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def test_mismatched_margin_stations_keep_a_positive_piecewise_clearance():
-    from workbench.fitting.lid_orientation import crease_rows
-
-    upper = np.array([0.0, 0.17, 0.49, 0.66, 1.0])
-    lower = np.array([0.0, 0.31, 0.46, 0.83, 1.0])
-    x = np.r_[upper, lower]
-    points = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
-    rows = {"upper": np.arange(5), "lower": np.arange(5, 10)}
-    knots = np.linspace(0, 1, 120)
-    z = 0.2 * np.sin(2 * np.pi * knots)
-    u, l = crease_rows(points, rows, np.c_[knots, z], 100.0)
-    union = np.unique(x)
-    clear = np.interp(union, upper, u) - np.interp(union, lower, l)
-    assert (clear[1:-1] > 0).all()
-    np.testing.assert_allclose(clear[[0, -1]], 0.0, atol=1e-10)
 
 
-def test_frontal_chart_limits_inversion_and_preserves_depth_target():
-    from workbench.fitting.lid_orientation import retain_front_chart
-
-    rest = np.array([[0.0, 0, 0], [1, 0, 0], [0, 0, 1]])
-    goal = rest.copy()
-    goal[2] = [0, 0.8, -0.3]
-    actual = retain_front_chart(
-        rest, goal, np.array([[0, 1, 2]]), np.array([True, True, False])
-    )
-    assert actual[2, 2] > 0 and actual[2, 1] == 0.8
-    np.testing.assert_array_equal(actual[:2], rest[:2])
 
 
 def test_scleral_fit_leaves_the_wet_cap_and_iris_in_place():
@@ -223,28 +137,3 @@ def test_scleral_fit_leaves_the_wet_cap_and_iris_in_place():
     out = scleral_target(p, np.array([[3, 4, 5]]), cornea, goal)
     np.testing.assert_array_equal(out[:3], p[:3])
     np.testing.assert_array_equal(out[3:], goal[3:])
-
-
-def test_foreground_contour_uses_a_depth_jump_to_find_the_face_edge():
-    from workbench.layered_skin import fit_foreground_contour
-
-    front = np.array([[0.0, 0, 0], [1, 0, 0], [1, 0, 2], [0, 0, 2]])
-    background = front.copy()
-    background[:, 1] = 5
-    background[:2, 2] = -2
-    source = np.vstack((front, background))
-    f = np.array([[0, 1, 2], [0, 2, 3]])
-    scan = np.vstack((f, f + 4))
-    probe = np.array([[0.2, 0, -0.15], [0.8, 0, -0.15], [0.5, 0, 0.3]])
-    out = fit_foreground_contour(
-        probe,
-        np.array([[0, 1, 2]]),
-        np.ones(3, bool),
-        source,
-        scan,
-        view_axis=1,
-        lift_axis=2,
-        pitch=0.025,
-    )
-    assert out[:2, 2].min() >= -1e-6
-    np.testing.assert_array_equal(out[:, :2], probe[:, :2])

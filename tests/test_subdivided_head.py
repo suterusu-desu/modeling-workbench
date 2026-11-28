@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from workbench.head_subdivision import QuadSubdivision, subdivide_skin
-from workbench.face_rig import ICT, SHAPES
+
 from workbench.skin_gate import REGIONS, passed, require_geometry
 
 
@@ -18,32 +18,6 @@ def test_catmull_clark_moves_boundary_corners_and_commutes_with_expression():
     np.testing.assert_allclose(s.apply(p + d) - out, s.apply(d), atol=1e-12)
 
 
-def test_ict_subdivision_transports_all_keys_and_keeps_udim_seams():
-    with np.load(ICT / "light.npz") as a:
-        data = dict(a)
-    pos = data["basis"]
-    new, parts, jac = subdivide_skin(
-        data, pos, np.broadcast_to(np.eye(3), (len(pos), 3, 3)), SHAPES
-    )
-    assert new["skin_faces"] == 44576
-    np.testing.assert_allclose(parts, new["basis"])
-    count = 4 * 44576
-    uv = new["uv"][new["texcoords"][:count]].reshape(-1, 4, 2)
-    assert np.max(np.ptp(uv[:, :, 0], axis=1)) < 1
-    assert np.any(uv[:, :, 0] > 1)
-    original = data["corners"][: 11144 * 4]
-    _, reps, idx = np.unique(
-        pos[original], axis=0, return_index=True, return_inverse=True
-    )
-    stencil = QuadSubdivision(idx.reshape(-1, 4), len(reps))
-    for shape in SHAPES:
-        old = np.zeros_like(pos)
-        old[data[shape + "_idx"]] = data[shape]
-        after = np.zeros_like(parts)
-        after[new[shape + "_idx"]] = new[shape]
-        np.testing.assert_allclose(
-            after[len(pos) :], stencil.apply(old[original[reps]]), atol=1e-8
-        )
 
 
 def test_exterior_acceptance_requires_complete_measured_regions_in_both_directions():

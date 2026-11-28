@@ -1,10 +1,11 @@
 """Publish the clothing comparison against the exact face-tested character."""
 
 import json
+from pathlib import Path
 import shutil
 
 from . import blender, workspace as ws
-from .face_rig import contact_sheet
+from .shape_rig import contact_sheet
 from .tripo import digest
 from .turnaround import sheet
 
@@ -12,11 +13,8 @@ from .turnaround import sheet
 def build(root, key, garment, *, translucent):
     state = ws.read(root)
     candidate = state["candidates"][key]
-    face = candidate["face_test"]
-    source = ws.local(root, face["glb"])
-    report = json.loads(ws.local(root, face["report"]).read_text(encoding="utf-8"))
-    if report["export_sha256"] != digest(source) or report["source_sha256"] != key:
-        raise ValueError("The registered facial export changed on disk")
+    from .shape_rig import rig_source
+    source, source_hash = rig_source(root, candidate, key)
     with ws.artifact(root, "edits") as folder:
         result = blender.run(
             {
@@ -58,11 +56,12 @@ def build(root, key, garment, *, translucent):
                     root, directory / (kind + ".png")
                 )
         result["garment_sha256"] = digest(garment)
-        result["facial_export_sha256"] = report["export_sha256"]
+        result["facial_export_sha256"] = source_hash
         (folder / "layer-report.json").write_text(
             json.dumps(result, indent=2), encoding="utf-8"
         )
-        shutil.copyfile(ws.local(root, face["license"]), folder / "ICT-LICENSE.txt")
+        if license_path := candidate.get("face_test", {}).get("license"):
+            shutil.copyfile(ws.local(root, license_path), folder / Path(license_path).name)
         output["blend"] = ws.relative(root, folder / "layered.blend")
         output["report"] = ws.relative(root, folder / "layer-report.json")
         with ws.change(root, state["revision"]) as new:

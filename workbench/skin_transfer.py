@@ -11,7 +11,7 @@ from scipy.spatial import cKDTree
 from embreex.mesh_construction import TriangleMesh
 from embreex.rtcore_scene import EmbreeScene
 
-from .face_rig import read_glb
+from .shape_rig import read_glb
 
 
 def unit(v):

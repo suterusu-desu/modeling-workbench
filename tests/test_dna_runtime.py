@@ -1,6 +1,6 @@
 import numpy as np
 
-from workbench.dna_runtime import Surface, controls, envelope
+from workbench.metahuman.runtime import Surface, controls, envelope
 
 
 def test_asymmetric_timing_and_gaze():
@@ -43,7 +43,7 @@ def test_blender_reprojects_color_and_rotates_tangent_normal(tmp_path):
     # Source U follows +X. Rotate the receiver UVs so +X is its -V tangent.
     code = """
 import bpy
-from workbench.dna_reproject import bake_skin
+from workbench.metahuman.cage_project import bake_skin
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.mesh.primitive_plane_add()
 source = bpy.context.object

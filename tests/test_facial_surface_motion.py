@@ -165,19 +165,3 @@ def test_teeth_that_move_nonrigidly_fail_the_measured_audit():
     assert audit(poses)["passed"]
     poses[-1][2, 0] += 0.09
     assert not audit(poses)["checks"]["jaw_rigid_residual"]["passed"]
-
-
-def test_expression_overlay_rejects_replaced_neutral(tmp_path):
-    import json
-    from hashlib import sha256
-    from workbench.cage_review import expression_overlay
-
-    scene = tmp_path / "seamless.blend"
-    scene.write_bytes(b"replacement pose scene")
-    settings = tmp_path / "registration.json"
-    settings.write_text(json.dumps({
-        "fit_directory": str(tmp_path),
-        "clean_scene_sha256": sha256(b"accepted neutral scene").hexdigest(),
-    }))
-    with pytest.raises(ValueError, match="approved neutral"):
-        expression_overlay(tmp_path, tmp_path / "cage.glb", settings, tmp_path / "pose.npz")

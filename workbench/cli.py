@@ -72,14 +72,10 @@ def parser():
     project(
         "inspect", "Read geometry, weights, materials and rig measurements"
     ).add_argument("--candidate")
-    p = project(
-        "face-test",
-        "Fit facial bones and ARKit morphs and render six CPU expression panels",
-    )
-    p.add_argument("--candidate")
-    p.add_argument(
-        "--fit", type=Path, help="Optional Blender world-space registration overrides"
-    )
+    p = project("metahuman", "Evaluate a realistic-human DNA rig in isolated Blender")
+    p.add_argument("dna", type=Path)
+    p.add_argument("--bindings", type=Path, required=True)
+    p.add_argument("--output", type=Path, required=True)
     p = project(
         "derive-part",
         "Build a runtime mesh from a segmented source and bake tangent normals",
@@ -120,11 +116,7 @@ def parser():
     p.add_argument("--candidate")
     p = project("overlay", "Compare a registered guide wire with the candidate")
     p.add_argument("guide", type=Path)
-    option = p.add_mutually_exclusive_group()
-    option.add_argument("--candidate")
-    option.add_argument("--cage-fit", type=Path, help="Native whole-head fit directory for registered four-view verification")
-    option.add_argument("--expression-fit", nargs=2, type=Path, metavar=("REGISTRATION", "POSE"),
-                        help="Registered expression JSON and evaluated actor pose NPZ")
+    p.add_argument("--candidate")
     p = project("view", "Render an orthographic view in Blender world coordinates")
     p.add_argument("--candidate")
     p.add_argument("--azimuth", type=float, required=True)
@@ -181,15 +173,9 @@ def execute(args):
             return turnaround.register(args.root, args.source)
         case "ingest":
             return tripo.ingest(args.root, args.source, args.label, args.slot)
-        case "face-test":
-            from .face_rig import face_test
-
-            fit = (
-                json.loads(args.fit.read_text(encoding="utf-8-sig"))
-                if args.fit
-                else None
-            )
-            return face_test(args.root, candidate(args.root, args.candidate), fit)
+        case "metahuman":
+            from .metahuman import evaluate
+            return evaluate(args.root, args.dna, args.bindings, args.output)
         case "inspect":
             return inspection(args.root, args.candidate)
         case "derive-part":
@@ -242,12 +228,6 @@ def execute(args):
                 args.root, candidate(args.root, args.candidate), edit=spec
             )
         case "overlay":
-            if args.expression_fit:
-                from .cage_review import expression_overlay
-                return expression_overlay(args.root, args.guide, *args.expression_fit)
-            if args.cage_fit:
-                from .cage_review import review
-                return review(args.root, args.guide, args.cage_fit)
             return tripo.trial(
                 args.root, candidate(args.root, args.candidate), guide=args.guide
             )
@@ -281,8 +261,6 @@ def main():
         result = execute(args)
         if result is not None:
             print(json.dumps(result, indent=2, ensure_ascii=True))
-            if args.cmd == "face-test" and not result["geometry_pass"]:
-                sys.exit(2)
     except httpx.HTTPError:
         sys.exit(
             "Tripo transport failed. Check account task history before repeating a submission."

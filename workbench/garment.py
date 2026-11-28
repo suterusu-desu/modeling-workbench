@@ -4,7 +4,7 @@ from pathlib import Path
 import bpy
 import numpy as np
 from mathutils import Vector, Matrix
-from . import face_fit, inspect, face_native
+from . import face_fit, inspect, shape_rig
 from .blender import load_asset
 
 
@@ -14,14 +14,14 @@ def review(out, result):
     x, y = result["center"]
     target = [x, y, result["floor"] + 0.907 * h]
     outer = bpy.data.collections["Outerwear"]
-    expressions = face_native.REVIEW_EXPRESSIONS + [
+    expressions = shape_rig.REVIEW_EXPRESSIONS + [
         {"eyeLookInLeft": 1, "eyeLookOutRight": 1}
     ]
     for folder, hidden in [("bare", True), ("dressed", False)]:
         path = out / folder
         path.mkdir()
         outer.hide_render = hidden
-        face_native.set_expression({})
+        shape_rig.set_expression({})
         inspect.render(
             path,
             {"bounds": bounds},
@@ -29,12 +29,12 @@ def review(out, result):
         )
         (path / "view.png").rename(path / "face-0.png")
         for i, values in enumerate(expressions[1:], 1):
-            face_native.set_expression(values)
+            shape_rig.set_expression(values)
             bpy.context.scene.render.filepath = str(
                 path / (f"face-{i}.png" if i < 6 else "gaze-right.png")
             )
             bpy.ops.render.render(write_still=True)
-    face_native.set_expression({})
+    shape_rig.set_expression({})
     outer.hide_render = False
 
 

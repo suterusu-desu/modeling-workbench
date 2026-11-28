@@ -91,7 +91,7 @@ def decide(root, gate, action, candidate, note, revision):
                 "assembled_parts"
             ):
                 entry = state["candidates"][candidate]
-                if not entry.get("face_test", {}).get("geometry_pass") or not entry.get(
+                if not (entry.get("pose") or entry.get("face_test", {}).get("geometry_pass")) or not entry.get(
                     "layers", {}
                 ).get("deformation"):
                     raise ValueError(
@@ -197,7 +197,7 @@ def server(root, port):
             expected = f"http://127.0.0.1:{self.server.server_port}"
             if not self.local_host() or self.headers.get("Origin") != expected:
                 return self.send(403, {"error": "Local review origin required"})
-            if self.path not in ("/api/decision", "/api/face-test", "/api/assembly"):
+            if self.path not in ("/api/decision", "/api/assembly"):
                 return self.send(404, {"error": "Unknown operation"})
             try:
                 size = int(self.headers.get("Content-Length", 0))
@@ -231,20 +231,6 @@ def server(root, port):
                         {**old["fit"], "head_scale": scale, "neck_offset": offset},
                         revision=current["revision"],
                     )
-                    return self.send(200, ws.read(root))
-                if self.path == "/api/face-test":
-                    from .face_rig import face_test
-
-                    current = ws.read(root)
-                    if (
-                        current["revision"] != body.get("revision")
-                        or not current["selected"]
-                        or current["selected"] != body.get("candidate")
-                    ):
-                        raise ValueError(
-                            "Reload Gate 3 and select the current candidate"
-                        )
-                    face_test(root, current["selected"], revision=current["revision"])
                     return self.send(200, ws.read(root))
                 self.send(200, decide(root, **body))
             except (

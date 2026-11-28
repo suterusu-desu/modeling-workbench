@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 
-from .face_rig import SHAPES
+from .shape_rig import SHAPES
 
 CANONICAL = {s.casefold(): s for s in SHAPES}
 
@@ -190,18 +190,14 @@ def encode(folder, name, fps):
 
 
 def publish(root, key, path, model=None, fps=30):
-    import av
-    from PIL import Image
-    from . import blender, workspace as ws
+    from . import blender
+    from . import workspace as ws
     from .tripo import digest
 
     state = ws.read(root)
     entry = state["candidates"][key]
-    face = entry["face_test"]
-    src = ws.local(root, face["glb"])
-    params = json.loads(ws.local(root, face["report"]).read_text(encoding="utf-8"))
-    if params["export_sha256"] != digest(src):
-        raise ValueError("Facial export changed")
+    from .shape_rig import rig_source
+    src, source_hash = rig_source(root, entry, key)
     frames = video_track(path, model) if model else coefficients(path, fps)
     if len(frames) < 2 or frames[-1]["time"] <= 0:
         raise ValueError("Motion preview requires two or more samples")
@@ -230,7 +226,7 @@ def publish(root, key, path, model=None, fps=30):
             reference = out / ("reference" + Path(path).suffix.lower())
             shutil.copyfile(path, reference)
             result["reference"] = ws.relative(root, reference)
-        result.update(input_sha256=digest(path), face_sha256=params["export_sha256"])
+        result.update(input_sha256=digest(path), face_sha256=source_hash)
         with ws.change(root, state["revision"]) as updated:
             updated["candidates"][key]["motion"] = result
         return result
@@ -239,8 +235,8 @@ def publish(root, key, path, model=None, fps=30):
 def animate(options, out):
     import bpy
     import numpy as np
+
     from . import inspect
-    from .face_native import set_expression
 
     frames = options["frames"]
     fps = options["fps"]

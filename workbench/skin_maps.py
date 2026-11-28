@@ -4,7 +4,7 @@ from io import BytesIO
 
 from PIL import Image, UnidentifiedImageError
 
-from .face_rig import read_glb
+from .shape_rig import read_glb
 
 
 def inspect(path):

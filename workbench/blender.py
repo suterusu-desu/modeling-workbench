@@ -146,18 +146,13 @@ def worker(config):
 
     job = json.loads(config.read_text(encoding="utf-8"))
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    if (job.get("deformation") or job.get("cage_review")) and Path(job["source"]).suffix.lower() == ".blend":
+    if job.get("deformation") and Path(job["source"]).suffix.lower() == ".blend":
         bpy.ops.wm.open_mainfile(
             filepath=str(job["source"]), load_ui=False, use_scripts=False
         )
     else:
         load_asset(Path(job["source"]))
     out = Path(job["output"])
-    if "cage_review" in job:
-        from workbench.cage_inspect import measure
-        result = measure(out, job["cage_review"])
-        (config.parent / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
-        return
     if "hero_triangles" in job or "ultra_rig_donor" in job:
         from workbench import hero
 
@@ -189,14 +184,6 @@ def worker(config):
 
         result = construct(job["poncho"], out)
         review(out, result)
-        (config.parent / "result.json").write_text(
-            json.dumps(result, allow_nan=False), encoding="utf-8"
-        )
-        return
-    if "face_rig" in job:
-        from workbench.face_native import author
-
-        result = author(out, job["face_rig"])
         (config.parent / "result.json").write_text(
             json.dumps(result, allow_nan=False), encoding="utf-8"
         )

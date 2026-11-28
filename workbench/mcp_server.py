@@ -83,12 +83,10 @@ def build(root):
         return tripo.trial(root, candidate, contact=[first, second])
 
     @mcp.tool()
-    def face_test(candidate: str | None = None, fit: dict | None = None) -> dict:
-        """Fit and export a facial rig and run the CPU Gate 3 expression check."""
-        from .cli import candidate as resolve
-        from .face_rig import face_test as run
-
-        return run(root, resolve(root, candidate), fit)
+    def metahuman_evaluate(dna: str, bindings: str, output: str) -> dict:
+        """Evaluate a realistic-human DNA rig and save its LOD0 coverage receipt."""
+        from .metahuman import evaluate
+        return evaluate(root, dna, bindings, output)
 
     @mcp.tool()
     def export_contract(kind: str) -> dict:

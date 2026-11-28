@@ -228,57 +228,6 @@ def wrap_target(
     return delta * mask[:, None], signal["public_metrics"]
 
 
-def fit_actor_guide(subject, companion, feature_ids, feature_targets, family, **charts):
-    """Entry point for transferring a generated guide after both neutral reviews."""
-    from .tripo import digest
-
-    masters = set()
-    for folder in map(Path, (subject, companion)):
-        out = folder / "overlay"
-        measurement = json.loads((out / "measurement.json").read_text())
-        master = json.loads((folder / "master-cage/master.json").read_text())
-        if (
-            digest(master["guide"]["path"]) != measurement["master_sha256"]
-            or digest(folder / "master-cage/skin-target.npy")
-            != measurement["filtered_target_sha256"]
-            or digest(folder / "seamless.blend") != measurement["native_fitted_scene"]
-            or digest(folder / "master-cage/fitted.npy") != measurement["fitted_sha256"]
-            or digest(folder / "master-cage/seed.npz") != measurement["seed_sha256"]
-        ):
-            raise ValueError("Neutral changed after cage measurement")
-        from .skin_gate import require_geometry
-
-        require_geometry(measurement)
-        if measurement.get("texture_size") != [[4096, 4096]] * 3:
-            raise ValueError("The pilot requires the registered 4K neutral skin")
-        expected = (
-            "front.png",
-            "three-quarter.png",
-            "left.png",
-            "right.png",
-            "master-vs-fit.png",
-            "corrected-vs-fit.png",
-        )
-        for name in expected:
-            if digest(out / name) != measurement["evidence_sha256"][name]:
-                raise ValueError("Neutral evidence changed after measurement")
-        review = json.loads((out / "visual-review.json").read_text())
-        if (
-            review.get("status") != "accepted"
-            or review.get("defects") != []
-            or review.get("measurement_sha256") != digest(out / "measurement.json")
-        ):
-            raise ValueError("Neutral is awaiting native-resolution visual acceptance")
-        masters.add(measurement["master_sha256"])
-    if len(masters) != 2:
-        raise ValueError("The pilot needs both distinct protagonists")
-    cage = Path(subject) / "master-cage"
-    neutral = np.load(cage / "fitted.npy")
-    with np.load(cage / "seed.npz") as seed:
-        canonical = seed["rest"]
-    return wrap_target(
-        neutral, canonical, feature_ids, feature_targets, family, **charts
-    )
 
 
 def coefficients(weight):
@@ -312,32 +261,3 @@ def wrinkle_delta(neutral_normal, peak_normal, zone):
     ) * zone[..., None]
     v = np.concatenate((slopes, np.ones_like(slopes[..., :1])), axis=-1)
     return v / np.linalg.norm(v, axis=-1, keepdims=True)
-
-
-def riglogic(families, combos, wrinkles, jaw_reference):
-    return {
-        "schema": "workbench.facs-riglogic.v1",
-        "space": "glTF local POSITION deltas",
-        "families": {
-            name: {
-                "mid": name + "_50",
-                "peak": name + "_100",
-                "controls": FAMILIES[name],
-            }
-            for name in families
-        },
-        "mid_weight": "1 - abs(2*w - 1)",
-        "peak_weight": "max(0,2*w-1)",
-        "combos": {
-            name: {
-                "morph": name + "_residual",
-                "controls": COMBOS[name],
-                "weight": "w_a*w_b",
-            }
-            for name in combos
-        },
-        "jaw_reference": jaw_reference,
-        "wrinkle_zones": wrinkles,
-        "wrinkle_evaluation": "slope = n.xy/n.z + sum(w_i * detail_i.xy/detail_i.z); normalize(float3(slope,1))",
-        "secondary_channels": "Add independent ICT asymmetry and secondary motion after subtracting any matching bilateral ICT contribution.",
-    }

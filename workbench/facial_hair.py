@@ -145,7 +145,7 @@ def bind_points(points, skin, triangles):
 def attach_native(archive, guide, skin):
     """Sample the evaluated deforming carrier in Geometry Nodes, including shape keys and rig."""
     import bpy
-    from .seamless_head import registered_scan
+    from .mesh_io import registered_scan
 
     data = np.load(archive)
     donor = registered_scan(guide)

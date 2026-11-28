@@ -2,15 +2,13 @@
 
 A small offline authoring kit for Blender. Import a self-contained Studio GLB or FBX, measure the geometry Blender actually imported, and review eight CPU-rendered views. Each character has one private project folder. The toolkit and its synthetic fixtures are MIT licensed. Art, Studio exports and credentials stay outside this checkout.
 
-## Hero Character Authoring Workflow (Tripo Studio Agentic Canvas + H3.5)
+## Facial authoring by character style
 
-Veteran's expression pilot starts with four pose references generated from the approved neutral reconstructed as independent, unsegmented H3.5 head cages with 4K PBR materials. Capture a calm blink, a relaxed "Ah", a closed smile and an open smile. Inspect the front and both profiles, then register each exported mesh to the approved neutral using stationary cranium, ears and nasal root. Measure drift outside the moving feature and inspect each cage against its reference views. Use the registered lids and lip borders to fit the blink hinge, jaw, smile and combination. Compare the posed orange skin with the blue cage in front, three-quarter and profile views before a production bake.
+Use MetaHuman Character and its exported head DNA for every `realistic-human` face. The native MIT OpenRigLogic runtime evaluates the joint, corrective shape and animated material channels. Keep character inputs, engine bindings, textures, grooms, and review receipts in the private project. Preserve the original 4K scan for registration and matched-camera comparison.
 
-For these protagonists the clean neutral commit is `36c0f80`. Veteran uses `cage-skin-orbits` and Overlook uses `cage-temporal-groom`. Start each fit from its approved neutral scene. Keep previous unguided rig trials, lid color edits, mouth probes and their bakes in the project archive. The shared mathematical foundations and oral material authoring remain available independently.
+Import the measured head into Unreal, track and inspect the Identity, conform the Character with its eyes and teeth, rig with joints and blendshapes, and export the DCC package. The Python operations live in `workbench.metahuman.ue_bridge`. Run `workbench metahuman PROJECT path/to/head.dna --bindings BINDINGS --output exports/rig-check` or call the project-bound `metahuman_evaluate` tool to reopen the DNA in Blender. DNA and output paths are relative to PROJECT. Inspect the regional distances, texture transfer, eyes at rest and through closure, and moving expressions against the approved source.
 
-For protagonist production, start in **Tripo Studio → Agentic Canvas**. The reusable node template covers the multipart base body, a dedicated dry bare-head bust and independent sculpted hair, and an independently generated outer garment. Each uses H3.5 Preview at Ultra detail with 4K PBR, with Detailed Part Segmentation reserved for body, hair sources and outerwear. Inspect the unsegmented bare face’s material for 4096² base color and at least 2048² normals. Preserve the full-detail segmented GLBs before building an 80k–150k-triangle runtime character. If Studio simplifies for auto-rigging, transfer only the skeleton and weights to the hero. [Reusable Canvas node template](workbench/templates/hero-character-canvas.md)
-
-Join the replacement bust inside the turtleneck collar, keep 3D hair separate, and fit the seamless ICT neutral to the approved full-resolution bare-head cage. The authoring fit uses one Catmull-Clark subdivision (44,576 quads) and measures visible skin in both directions. Each anatomical region must meet p95 ≤ 0.40 mm against the independently spike-filtered skin target. Use area-weighted samples over the outward-visible surface. Retain the sample-count percentile and maximum as diagnostics. Enable `beard_fringe` for projecting facial hair. Inspect the smooth skin, ear folds and eyes at native resolution. Use a 1024 diagnostic bake first, then set `reviewed_cage` to the passing fit directory when requesting the 4096 bake. Skin the garment exported from Canvas over the body. Gate 3 includes real poncho-off and poncho-on turntables, expression checks and timed playback. The import commands below also support standalone inspection of existing assets.
+Use the general Blender bone and shape-key workflow for stylized, creature and non-human characters. Import the authored rig, inspect its weights and shape keys, then use pose, face-motion, assemble, and the Gate 3 review tools. Historical trials are retained in their private projects.
 
 ## Start with a Studio export
 
@@ -45,38 +43,6 @@ Refresh the board to compare imported and posed images and record feedback. Miss
 ## Independent candidates and collar fitting
 
 Import with `workbench ingest PROJECT FILE --slot body`, `--slot head` or `--slot garment`. Gate 2 records a choice for each slot. For a proportion trial run `workbench assemble PROJECT fit.json`. The fit file names the body head and hair to replace in `body_head_parts`, the bust’s `bare_head` and its `hair` objects. Adjust `head_scale`, `neck_offset` (Blender XYZ metres), `collar_z` and `bust_join_z` to seat the neck inside the standing collar. Optional `--body`, `--head` and `--garment` candidate hashes preview alternatives. Inspect the collar crop and both silhouettes on the **Assembly & proportion** tab before binding. Keep each source and trial for comparison.
-
-## Facial rig and Gate 3
-
-Select an imported character at Gate 2, then use **Run CPU face test** in Gate 3 or run:
-
-```sh
-workbench face-test PROJECT
-workbench face-test PROJECT --candidate FULL_SHA256 --fit fit.json
-```
-
-For a hero with an approved 4K bare head, install the `seamless` extra and use a fit specification with `whole_head`, `neutral_only`, `source_skin` (untouched GLB path, mesh, uniform scale and translation), its accepted `master_sha256`, and measured landmarks and collar. The neutral-only trial returns a directory for `workbench overlay PROJECT MASTER.glb --cage-fit TRIAL_DIRECTORY`. Inspect all four registered views and both native-resolution portraits. The measurement records both directions, the anatomical regions, and the physical scale assumption. Review a failed fit locally before allocating any expression generation. The untouched GLB is the measurement authority. A wireframe alone cannot establish appearance.
-
-For parity against the original triangles, set `surface_target` to `"raw"` and `source_pbr` to `true` in the same fit specification. The overlay then checks a 0.30 mm regional p95 in both directions, frontal lid and lip folds, and intersections with each globe and cornea. The material transfer preserves the imported skin shader and its packed metallic and roughness channels. Use `workbench.portrait_parity.capture` in an isolated native trial for matched Cycles views and `compare` on the host for foreground RGB error, luminance SSIM and signed color drift. Keep the visual decision with the measured scene before requesting its production bake.
-
-For a legacy front-mask trial, the command grafts an expressive USC ICT Face Model Light front mask onto the selected skin. The original ears, cranium, neck and collar survive the graft, and the separate 3D hair follows the head joint. The fit bakes source skin albedo, tangent normal and roughness onto the expressive region. Jaw, dual-layer eyes and the upper and lower lid controls bind to the head. Inspect both the neutral pose and the open mouth at the graft perimeter.
-
-Supply a fit JSON for the upright neutral body facing Blender −Y.
-
-| Field | Meaning |
-| --- | --- |
-| `mesh`, `head_bone` | Exact source skin object and head joint names |
-| `head_height`, `hair_objects` | Crown-to-chin distance in metres and the names of the separate hair meshes to bind to the head |
-| `landmarks` | World XYZ triples keyed by zero-based Multi-PIE 68-point index. Indices 68/69 are the negative/positive X ear extrema. Unspecified points are fitted automatically. |
-| `keep_materials` | Named source slots to preserve as separate geometry, for example a beard |
-| `replace_objects`, `replace_materials` | Original eye or mouth components to remove when replacing their geometry |
-| `texture_size` | Power of two from 64 through 4096. Default 1024 per facial material. |
-
-Each run records a source-hashed trial under `edits/`. Keep `face.glb`, `clean-face.json` and `ICT-LICENSE.txt` together. The GLB carries the skinned body, separate optical surfaces, mouth interior and 52 named ARKit position targets. The public Light model supplies the expressions, with combined bilateral inner-brow and cheek-puff targets and a workbench-authored tongue protrusion. The packer and original notice document the exact upstream revision. [Template provenance](workbench/ict/NOTICE.md)
-
-Gate 3 shows a six-panel CPU contact sheet. Its report checks exported displacement data, intersections against the globe and wet cornea in each sampled pose, eye visibility at neutral and full blink, and sight lines into the open mouth. The bone-driven blink is available as a separate render. A failed fit retains the original candidate. A completed trial with failed geometric checks retains its evidence and the CLI exits with status 2. Check facial likeness and material quality visually before sign-off.
-
-For Bureau's existing procedural blink, set `CLEAN_FACE` to the fitted character's `clean-face.json` when loading its GLB. The binding describes the head, eye joints, lid prefixes and glTF anatomical axes. The current `clean_face.rs` animates the lids. Eye bones and ARKit gaze targets are available to a gaze driver. Apply each eyelid or gaze motion through one driver at a time to avoid double deformation. The exported names can be bound to ARKit coefficient sources such as Audio2Face. Runtime compute skinning and provider integration require separate execution in their consumers.
 
 ### Moving face preview
 

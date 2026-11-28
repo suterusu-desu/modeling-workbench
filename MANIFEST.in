@@ -1,2 +1,0 @@
-include tools/pack_face_template.py
-include tests/face_fixture.py

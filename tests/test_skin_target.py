@@ -91,28 +91,3 @@ def test_visible_area_percentile_is_independent_of_duplicate_surface_samples():
     d = np.r_[np.full(100, 0.15), np.full(1000, 3.0)]
     w = np.r_[np.full(100, 0.99 / 100), np.full(1000, 0.01 / 1000)]
     assert weighted_percentile(d, w, 0.95) == pytest.approx(0.15)
-
-
-def test_orbital_chart_recovers_front_skin_depth_and_pins_posterior_lining():
-    from workbench.orbital_chart import fair_orbits
-
-    x, z = np.meshgrid(np.linspace(-0.05, 0.05, 101), np.linspace(-0.04, 0.04, 81))
-    flat = np.column_stack((x.ravel(), np.full(x.size, -0.08), z.ravel()))
-    grid = np.arange(len(flat)).reshape(x.shape)
-    quads = np.stack(
-        (grid[:-1, :-1], grid[:-1, 1:], grid[1:, 1:], grid[1:, :-1]), -1
-    ).reshape(-1, 4)
-    faces = np.vstack((quads[:, [0, 1, 2]], quads[:, [0, 2, 3]])).astype("i4")
-    landmarks = np.zeros((68, 3))
-    landmarks[36, 0], landmarks[45, 0] = -0.045, 0.045
-    raised = flat.copy()
-    raised[np.abs(flat[:, 2]) < 0.003, 1] -= 0.004
-    lining = np.zeros(len(quads), dtype=bool)
-    lining[len(quads) // 2 + 59] = True
-    result = fair_orbits(
-        raised, flat, quads, flat.astype("f4"), faces, landmarks, {}, lining
-    )
-    np.testing.assert_array_equal(result[quads[lining]], raised[quads[lining]])
-    center = np.argmin(np.linalg.norm(flat[:, [0, 2]], axis=1))
-    assert abs(result[center, 1] - flat[center, 1]) < 0.0001
-    np.testing.assert_array_equal(result[0], raised[0])

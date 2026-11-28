@@ -474,22 +474,3 @@ def keep_in_front(depth, obstacle, margin, *, softness=0., front='min'):
                                'max_push': float(push.max()) if push.size else 0.},
             'limits': 'The obstacle and margin are the caller\'s anatomy; the result says where a surface may lie, not '
                       'what it should look like there.'}
-
-def local_orbital_registration(neutral_chart, closed_chart, support, *, radius, search, stride, tolerance, min_score=0.65):
-    """Fit a rigid closed-to-neutral transform on reciprocal stationary texture landmarks.
-
-    The returned XYZ residuals include spatially withheld landmarks. Callers decide whether
-    these resolve the required motion at the scale and coverage of the observed feature.
-    """
-    from .orbital_support import stationary_matches, stationary_rigid
-
-    nxyz, nrgb = neutral_chart
-    cxyz, crgb = closed_chart
-    matches = stationary_matches(nrgb, crgb, support, radius=radius, search=search, stride=stride, min_score=min_score)
-    ip, jp = matches[:, :2].astype(int).T
-    ic, jc = matches[:, 2:4].astype(int).T
-    n, c = nxyz[ip, jp], cxyz[ic, jc]
-    holdout = ((ip // (2*stride) + jp // (2*stride)) % 3) == 0
-    rotation, translation, train, residual = stationary_rigid(n, c, tolerance=tolerance, holdout=holdout)
-    return dict(rotation=rotation, translation=translation, neutral=n, closed=c, matches=matches,
-                train=train, holdout=holdout, residual=residual)

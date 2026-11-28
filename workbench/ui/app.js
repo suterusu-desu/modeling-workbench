@@ -203,21 +203,6 @@ function draw() {
       players.append(clip);
       work.append(players);
     }
-    const runFace = document.createElement("button");
-    runFace.type = "button";
-    runFace.textContent = "Run CPU face test";
-    runFace.onclick = async () => {
-      runFace.disabled = true;
-      $("message").textContent = "Fitting the face and rendering expressions…";
-      try {
-        state = await request("/api/face-test", {candidate: row.id, revision: state.revision});
-        draw();
-      } catch (error) {
-        $("message").textContent = error.message;
-        runFace.disabled = false;
-      }
-    };
-    if (row.id === state.selected) work.append(runFace);
     if (row.layers) {
       const link = document.createElement("a");
       link.href = media(row.layers.blend);
@@ -282,7 +267,7 @@ function draw() {
       .catch((e) => {
         facts.textContent = e.message;
       });
-    if (!row.pose && !(row.assembled_parts && row.face_test?.geometry_pass && row.layers?.deformation)) {
+    if (!row.pose && !(row.assembled_parts && row.layers?.deformation && (row.pose || row.face_test?.geometry_pass))) {
       work.insertAdjacentHTML(
         "beforeend",
         "<p>Capture a named bone with <code>workbench pose</code> before sign-off, or record the missing rig as a requested change.</p>",

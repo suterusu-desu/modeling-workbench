@@ -4,7 +4,7 @@ import numpy as np
 
 
 def bake(obj):
-    from .face_native import material
+    from .shape_rig import material
 
     mesh = obj.data
     xyz = np.array([v.co[:] for v in mesh.vertices])

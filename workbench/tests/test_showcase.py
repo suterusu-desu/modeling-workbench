@@ -1,9 +1,9 @@
 from fractions import Fraction
 import numpy as np
 from PIL import Image
-from workbench.showcase_movies import encode, soundtrack
-from workbench.showcase_groom import smooth
-from workbench.showcase_pose import beat
+from workbench.metahuman.movies import encode, soundtrack
+from workbench.metahuman.groom import smooth
+from workbench.metahuman.performance import beat
 
 
 def test_acting_envelopes_return_to_rest():
