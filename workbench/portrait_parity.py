@@ -19,6 +19,11 @@ def capture(guide, center, width, output, views, *, size=1024, samples=24, illum
     actor = {bpy.data.objects[name] for name in (
         "Wrapped skin", "Mouth cavity and dentition", "Globe.L", "Globe.R", "Cornea.L", "Cornea.R")}
     actor.update(o for o in scene.objects if o.name.startswith("Lid waterline"))
+    actor.update(o for o in scene.objects if o.get("workbench_role") == "facial_hair")
+    details = {o for o in scene.objects if o.get("workbench_role") == "ict_skin_detail"}
+    if details:
+        actor.discard(bpy.data.objects["Wrapped skin"])
+        actor.update(details)
     scan = registered_scan(guide)
     if registration is not None:
         from mathutils import Matrix

@@ -1,0 +1,132 @@
+"""Transfer the measured exposed ocular surface and its material response to the rigid eye."""
+
+from pathlib import Path
+import numpy as np
+
+
+def chart(guide, curves, center, radius, size, out):
+    from PIL import Image
+    from .skin_transfer import (
+        scanned_surface,
+        cast,
+        EmbreeScene,
+        TriangleMesh,
+        lookup,
+        unit,
+    )
+    from .skin_gate import inside
+
+    p, n, f, uv, images = scanned_surface(guide)
+    scene = EmbreeScene()
+    geometry = TriangleMesh(scene, p, f)
+    out = Path(out)
+    out.mkdir(exist_ok=True, parents=True)
+    u = (np.arange(size) + 0.5) / size
+    x, z = np.meshgrid(
+        center[0] + (u - 0.5) * 2 * radius, center[2] + (0.5 - u) * 2 * radius
+    )
+    up, lo = map(np.asarray, curves)
+    pol = np.vstack((up, lo[-2:0:-1]))
+    mask = inside(np.c_[x.ravel(), z.ravel()], pol)
+    origins = np.c_[
+        x.ravel()[mask],
+        np.full(mask.sum(), p[:, 1].min() - np.ptp(p[:, 1])),
+        z.ravel()[mask],
+    ]
+    hit, b, d = cast(scene, origins, np.broadcast_to([0, 1, 0], origins.shape))
+    if (hit < 0).any():
+        raise ValueError("Unobserved optical samples")
+    idx = f[hit]
+    tex = np.einsum("ij,ijk->ik", b, uv[idx])
+
+    def save(label, values):
+        rgba = np.zeros((size * size, 4), "u1")
+        rgba[mask, :3] = np.rint(values).clip(0, 255)
+        rgba[mask, 3] = 255
+        Image.fromarray(rgba.reshape(size, size, 4)).save(out / (label + ".png"))
+
+    save("color", lookup(images[0], tex))
+    save("mr", lookup(images[2], tex))
+    # Resolve the normal in the original UV's tangent frame before transfer.
+    st = uv[idx]
+    sp = p[idx]
+    e, g = sp[:, 1] - sp[:, 0], sp[:, 2] - sp[:, 0]
+    s, t = st[:, 1] - st[:, 0], st[:, 2] - st[:, 0]
+    h = np.where(s[:, 0] * t[:, 1] - s[:, 1] * t[:, 0] >= 0, 1.0, -1.0)[:, None]
+    norm = unit(np.einsum("ij,ijk->ik", b, n[idx]))
+    tan = unit((e * t[:, 1, None] - g * s[:, 1, None]) * h)
+    tan = unit(tan - norm * (norm * tan).sum(1)[:, None])
+    bit = unit(np.cross(norm, tan)) * (-h)
+    detail = lookup(images[1], tex) / 127.5 - 1
+    normal = unit(
+        tan * detail[:, 0, None] + bit * detail[:, 1, None] + norm * detail[:, 2, None]
+    )
+    save("normal-object", (normal + 1) * 127.5)
+    np.savez_compressed(
+        out / "surface.npz",
+        center=center,
+        radius=radius,
+        mask=mask.reshape(size, size),
+        depth=(origins[:, 1] + d).astype("f4"),
+        source_faces=np.unique(hit),
+    )
+
+
+def bind(obj, folder):
+    """Apply full measured PBR on the observed anterior footprint and retain the unseen material."""
+    import bpy
+    from .face_fit import points
+
+    folder = Path(folder)
+    data = np.load(folder / "surface.npz")
+    center, radius = data["center"], float(data["radius"])
+    mesh = obj.data
+    pts = points(obj)
+    uv = mesh.uv_layers.new(name="Measured optical surface")
+    coords = (pts[:, [0, 2]] - center[[0, 2]]) / (2 * radius) + 0.5
+    loops = coords[[loop.vertex_index for loop in mesh.loops]].astype("f4")
+    # Only forward-facing polygons may receive the measured optical surface.
+    for face in mesh.polygons:
+        if pts[list(face.vertices), 1].mean() >= center[1] or (
+            obj.name.startswith("Cornea.") and face.normal.y >= 0
+        ):
+            loops[face.loop_start : face.loop_start + face.loop_total] = -1
+    uv.uv.foreach_set("vector", loops.ravel())
+    images = {}
+    for role in ("color", "mr", "normal-object"):
+        image = bpy.data.images.load(str(folder / (role + ".png")))
+        image.colorspace_settings.name = "sRGB" if role == "color" else "Non-Color"
+        image.pack()
+        images[role] = image
+    for slot in obj.material_slots:
+        mat = slot.material.copy()
+        slot.material = mat
+        t = mat.node_tree
+        out = next(
+            n for n in t.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output
+        )
+        old = out.inputs["Surface"].links[0].from_socket
+        coords = t.nodes.new("ShaderNodeUVMap")
+        coords.uv_map = uv.name
+        maps = {}
+        for role, image in images.items():
+            tex = t.nodes.new("ShaderNodeTexImage")
+            tex.image = image
+            tex.extension = "CLIP"
+            t.links.new(coords.outputs["UV"], tex.inputs["Vector"])
+            maps[role] = tex
+        bs = t.nodes.new("ShaderNodeBsdfPrincipled")
+        t.links.new(maps["color"].outputs["Color"], bs.inputs["Base Color"])
+        channels = t.nodes.new("ShaderNodeSeparateColor")
+        t.links.new(maps["mr"].outputs["Color"], channels.inputs[0])
+        t.links.new(channels.outputs["Green"], bs.inputs["Roughness"])
+        t.links.new(channels.outputs["Blue"], bs.inputs["Metallic"])
+        normal = t.nodes.new("ShaderNodeNormalMap")
+        normal.space = "OBJECT"
+        t.links.new(maps["normal-object"].outputs["Color"], normal.inputs["Color"])
+        t.links.new(normal.outputs[0], bs.inputs["Normal"])
+        mix = t.nodes.new("ShaderNodeMixShader")
+        t.links.new(maps["color"].outputs["Alpha"], mix.inputs[0])
+        t.links.new(old, mix.inputs[1])
+        t.links.new(bs.outputs[0], mix.inputs[2])
+        t.links.new(mix.outputs[0], out.inputs["Surface"])

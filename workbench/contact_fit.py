@@ -200,3 +200,56 @@ def seat_optics(skin, rig, eyes, optical, exterior):
             bpy.ops.object.mode_set(mode="OBJECT")
         bpy.context.view_layer.update()
     return report
+
+def retain_disjoint(base,goal,quads):
+    """Keep all unaffected fit updates when an active contacting patch cannot advance."""
+    if len(contacts(base, quads)):
+        raise ValueError("Starting surface already contacts itself")
+    held = np.zeros(len(base), bool)
+    current = goal.copy()
+    while True:
+        ids = contacts(current, quads)
+        if not len(ids):
+            return current
+        new = ids[~held[ids]]
+        if not len(new):
+            raise ValueError(
+                "Contact among vertices identical to the disjoint baseline"
+            )
+        held[new] = True
+        current[new] = base[new]
+
+
+def clear_posterior_rows(points, triangles, rings, optical_surfaces):
+    """Retract intersecting posterior lining columns toward their own fixed exterior crest."""
+    objects = [
+        BVHTree.FromPolygons(
+            np.asarray(v).tolist(), np.asarray(f).tolist(), all_triangles=True
+        )
+        for v, f in optical_surfaces
+    ]
+    rows = np.asarray(rings)
+    if rows.ndim != 2 or len(rows) < 2 or len(np.unique(rows)) != rows.size:
+        raise ValueError("Expected disjoint material rows following the exterior crest")
+    columns = np.full(len(points), -1)
+    columns[rows[1:]] = np.broadcast_to(np.arange(rows.shape[1]), rows[1:].shape)
+    faces = triangles[(columns[triangles] >= 0).any(1)]
+    scale = np.ones(rows.shape[1])
+    origin = points[rows[0]]
+    offset = points[rows[1:]] - origin
+    history = []
+    for _ in range(26):
+        placed = points.copy()
+        placed[rows[1:]] = origin + scale[None, :, None] * offset
+        tree = BVHTree.FromPolygons(placed.tolist(), faces.tolist(), all_triangles=True)
+        pairs = [pair[0] for obj in objects for pair in tree.overlap(obj)]
+        history.append(len(pairs))
+        if not pairs:
+            return placed, dict(
+                contact_history=history,
+                adjusted_columns=int((scale < 1).sum()),
+                min_retained_depth=float(scale.min()),
+            )
+        touched = columns[faces[np.unique(pairs)]]
+        scale[np.unique(touched[touched >= 0])] *= 0.75
+    raise ValueError("Optical envelope reaches the fixed exterior crest")

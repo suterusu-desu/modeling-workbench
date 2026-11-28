@@ -1,0 +1,230 @@
+"""Separate measured facial hair from a fused, textured scan and bind it to ICT triangles."""
+
+import numpy as np
+
+
+from .skin_gate import inside
+
+
+def split_luminance(values):
+    """Otsu threshold on the two observed albedo populations in a hair-bearing region."""
+    hist = np.bincount(np.rint(values).astype(int).clip(0, 255), minlength=256).astype(
+        float
+    )
+    n = hist.cumsum()
+    sums = (hist * np.arange(256)).cumsum()
+    denom = n * (n[-1] - n)
+    score = np.divide(
+        (n * sums[-1] - n[-1] * sums) ** 2, denom, out=np.zeros(256), where=denom > 0
+    )
+    if not score.max():
+        raise ValueError("No separable albedo populations")
+    return float(np.flatnonzero(score == score.max()).mean())
+
+
+def partition(
+    points, faces, uv, albedo, envelope, landmarks, collar, *, apertures=None
+):
+    """Select original donor triangles by anatomical support, albedo and source-only relief."""
+    from .skin_transfer import lookup
+
+    lm = landmarks
+    p = points[faces].mean(1)
+    x, y, z = p.T
+    mouth_width = np.linalg.norm(lm[54] - lm[48])
+    # Exclude the actual lip polygon, and keep the lateral beard up to the measured mandible.
+    lip = inside(p[:, [0, 2]], lm[48:60][:, [0, 2]])
+    beard = (
+        (z < lm[33, 2]) & (z > lm[8, 2] - mouth_width) & (y < np.max(lm[:17, 1])) & ~lip
+    )
+    brow = np.zeros(len(faces), bool)
+    brow_width = np.mean(
+        [np.linalg.norm(lm[i] - lm[i + 1]) for i in (17, 18, 19, 20, 22, 23, 24, 25)]
+    )
+    for chain in (lm[17:22], lm[22:27]):
+        for a, b in zip(chain, chain[1:]):
+            segment = b - a
+            t = np.clip((p - a) @ segment / (segment @ segment), 0, 1)
+            brow |= np.linalg.norm(p - (a + t[:, None] * segment), axis=1) < brow_width
+    relief = np.linalg.norm(points - envelope, axis=1)[faces].mean(1)
+    color = lookup(albedo, uv[faces].mean(1)) @ [0.2126, 0.7152, 0.0722]
+    # Registration UV seams duplicate vertex indices. Trace across identical source positions.
+    _, weld = np.unique(points, axis=0, return_inverse=True)
+    welded = weld.ravel()[faces]
+    longest = np.maximum.reduce(
+        [
+            np.linalg.norm(points[faces[:, k]] - points[faces[:, (k + 1) % 3]], axis=1)
+            for k in range(3)
+        ]
+    )
+    selected = np.zeros(len(faces), bool)
+    report = {}
+    for name, mask in [("beard", beard), ("brows", brow)]:
+        mask &= ~collar[faces].any(1)
+        threshold = split_luminance(color[mask])
+        # Color separates roots even when fused flush with the tissue. Include
+        # brighter hair facets contiguous with the dark root at positive relief.
+        dark = mask & (color <= threshold)
+        root = np.zeros(welded.max() + 1, bool)
+        root[welded[dark]] = True
+        keep = dark | (mask & root[welded].any(1) & (relief > np.finfo("f4").eps))
+        # Follow the connected protrusion around bright sides and along its tip.
+        # A displacement larger than the local sampling edge resolves the protrusion
+        # in geometry independently of the texture or of any receiver fit error.
+        resolved = mask & (relief > longest)
+        while True:
+            root[welded[keep]] = True
+            more = resolved & ~keep & root[welded].any(1)
+            if not more.any():
+                break
+            keep |= more
+        if name == "brows" and apertures is not None:
+            keep &= brow_ownership(p, lm, apertures)
+        selected |= keep
+        report[name] = dict(triangles=int(keep.sum()), luminance_threshold=threshold)
+    return selected, report
+
+
+def bind_points(points, skin, triangles):
+    """Store the full affine tangent and signed unit-normal offset on the nearest skin face."""
+    from scipy.spatial import cKDTree
+    from .skin_transfer import nearest_triangle, unit
+
+    domain = cKDTree(skin[triangles].mean(1))
+    parents, bary = nearest_triangle(points, skin, triangles, domain)
+    hosts = triangles[parents]
+    a, b, c = skin[hosts].transpose(1, 0, 2)
+    e, f = b - a, c - a
+    n = unit(np.cross(e, f))
+    basis = np.stack((e, f, n), axis=2)
+    if np.any(abs(np.linalg.det(basis)) < np.finfo(float).eps):
+        raise ValueError("Degenerate carrier triangle")
+    coefficients = np.linalg.solve(basis, (points - a)[..., None])[..., 0]
+    return hosts, coefficients
+
+
+def attach_native(archive, guide, skin):
+    """Sample the evaluated deforming carrier in Geometry Nodes, including shape keys and rig."""
+    import bpy
+    from .seamless_head import registered_scan
+
+    data = np.load(archive)
+    donor = registered_scan(guide)
+    mesh = bpy.data.meshes.new("Facial hair")
+    mesh.from_pydata(data["points"].tolist(), [], data["faces"].tolist())
+    mesh.update()
+    obj = bpy.data.objects.new("Facial hair", mesh)
+    bpy.context.collection.objects.link(obj)
+    obj["workbench_role"] = "facial_hair"
+    mesh.materials.append(donor.data.materials[0])
+    bpy.data.objects.remove(donor, do_unlink=True)
+    uv = mesh.uv_layers.new(name="Source UV")
+    loops = np.array([l.vertex_index for l in mesh.loops])
+    coords = data["uv"].copy()
+    coords[:, 1] = 1 - coords[:, 1]
+    uv.uv.foreach_set("vector", coords[loops].astype("f4").ravel())
+    mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), bool))
+    mesh.normals_split_custom_set_from_vertices(data["normals"].tolist())
+    follow(obj, skin, data["skin"], data["hosts"], data["coefficients"])
+    return obj
+
+
+def follow(obj, skin, reference, bindings, coefficients):
+    import bpy
+    from .face_fit import points
+
+    mesh = obj.data
+    # Resolve the welded template index to Blender's native vertex order once.
+    coords = points(skin)
+    distance, native = cKDTree_native(reference, coords)
+    if distance > 1e-6 or len(np.unique(native)) != len(coords):
+        raise ValueError("Carrier position or topology differs from its fit")
+    hosts = native[bindings]
+    for k in range(3):
+        attr = mesh.attributes.new(f"host{k}", "INT", "POINT")
+        attr.data.foreach_set("value", np.ascontiguousarray(hosts[:, k], dtype="i4"))
+        attr = mesh.attributes.new(f"component{k}", "FLOAT", "POINT")
+        attr.data.foreach_set(
+            "value", np.ascontiguousarray(coefficients[:, k], dtype="f4")
+        )
+    group = bpy.data.node_groups.new("Follow ICT surface", "GeometryNodeTree")
+    for io in ("INPUT", "OUTPUT"):
+        group.interface.new_socket(
+            name="Geometry", in_out=io, socket_type="NodeSocketGeometry"
+        )
+    nodes, links = group.nodes, group.links
+
+    def node(t):
+        return nodes.new(t)
+
+    def link(out, inp):
+        links.new(out, inp)
+
+    source = node("GeometryNodeObjectInfo")
+    source.transform_space = "RELATIVE"
+    source.inputs["Object"].default_value = skin
+    pos = node("GeometryNodeInputPosition")
+
+    def attr(name, kind):
+        a = node("GeometryNodeInputNamedAttribute")
+        a.data_type = kind
+        a.inputs["Name"].default_value = name
+        return a.outputs["Attribute"]
+
+    def at(k):
+        sample = node("GeometryNodeSampleIndex")
+        sample.data_type = "FLOAT_VECTOR"
+        sample.domain = "POINT"
+        link(source.outputs["Geometry"], sample.inputs["Geometry"])
+        link(pos.outputs["Position"], sample.inputs["Value"])
+        link(attr(f"host{k}", "INT"), sample.inputs["Index"])
+        return sample.outputs["Value"]
+
+    def op(kind, a, b=None):
+        n = node("ShaderNodeVectorMath")
+        n.operation = kind
+        link(a, n.inputs[0])
+        if b is not None:
+            link(b, n.inputs["Scale"] if kind == "SCALE" else n.inputs[1])
+        return n.outputs["Vector"]
+
+    a, b, c = map(at, range(3))
+    e = op("SUBTRACT", b, a)
+    f = op("SUBTRACT", c, a)
+    normal = op("NORMALIZE", op("CROSS_PRODUCT", e, f))
+    result = a
+    for k, axis in enumerate((e, f, normal)):
+        result = op("ADD", result, op("SCALE", axis, attr(f"component{k}", "FLOAT")))
+    setpos = node("GeometryNodeSetPosition")
+    link(node("NodeGroupInput").outputs["Geometry"], setpos.inputs["Geometry"])
+    link(result, setpos.inputs["Position"])
+    link(setpos.outputs[0], node("NodeGroupOutput").inputs["Geometry"])
+    mod = obj.modifiers.new("ICT surface attachment", "NODES")
+    mod.node_group = group
+    bpy.context.view_layer.update()
+    return obj
+
+
+def cKDTree_native(reference, native):
+    from mathutils.kdtree import KDTree
+
+    tree = KDTree(len(native))
+    for i, p in enumerate(native):
+        tree.insert(p, i)
+    tree.balance()
+    pairs = [tree.find(p) for p in reference]
+    return max(hit[2] for hit in pairs), np.array([hit[1] for hit in pairs])
+
+
+def brow_ownership(centers, landmarks, apertures):
+    """Assign the brow side of the measured inter-feature boundary in the frontal chart."""
+    centers = np.asarray(centers)
+    owner = np.zeros(len(centers), bool)
+    for side, arc in (("R", landmarks[17:22]), ("L", landmarks[22:27])):
+        lid = np.asarray(apertures[side][0])
+        x = centers[:, 0]
+        brow_height = np.interp(x, arc[:, 0], arc[:, 2])
+        lid_height = np.interp(x, lid[:, 0], lid[:, 1])
+        on_side = np.sign(x) == np.sign(arc[:, 0].mean())
+        owner |= on_side & (centers[:, 2] >= (brow_height + lid_height) / 2)
+    return owner

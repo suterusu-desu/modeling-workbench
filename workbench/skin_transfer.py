@@ -175,6 +175,12 @@ def bake(folder):
         if target.shape != p.shape:
             raise ValueError("Filtered scan topology differs from texture source")
         displaced = np.linalg.norm(target - p, axis=1)
+    if config.get("separate_hair_faces"):
+        with np.load(config["separate_hair_faces"], allow_pickle=False) as partition:
+            hair = partition["hair"]
+        if hair.dtype != bool or hair.shape != (len(faces),) or hair.all():
+            raise ValueError("Facial hair partition differs from the source primitive")
+        faces = np.ascontiguousarray(faces[~hair])
     geo = np.load(folder / "receiver.npz")
     dst, atlas, tri = geo["pos"], geo["uv"], geo["tri"]
     normal, tangent, sign = geo["normal"], geo["tangent"], geo["sign"]

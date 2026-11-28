@@ -187,3 +187,70 @@ def bind_optical_albedo(globe, image_path, center, radius):
         links.new(tex.outputs["Alpha"], mix.inputs[0])
         links.new(tex.outputs["Color"], mix.inputs[2])
         links.new(mix.outputs[0], color)
+
+
+def bind_endpoint_pbr(skin, neutral, closed, key_name):
+    """Drive packed registered lid maps with the same control as the closed endpoint."""
+    import bpy
+    from pathlib import Path
+
+    paths = {"DIFFUSE": "albedo", "NORMAL": "normal", "ROUGHNESS": "metallic-roughness"}
+    current = skin.data.materials[0]
+    maps = bind_transferred_pbr(skin, current, Path(neutral))
+    mat = skin.data.materials[0]
+    tree = mat.node_tree
+    key = skin.data.shape_keys.key_blocks[key_name]
+    for role, image in maps.items():
+        base = next(
+            n for n in tree.nodes if n.type == "TEX_IMAGE" and n.image.name == image
+        )
+        dst = list(base.outputs["Color"].links)
+        img = bpy.data.images.load(str(Path(closed) / (paths[role] + ".png")))
+        img.colorspace_settings.name = base.image.colorspace_settings.name
+        img.pack()
+        pose = tree.nodes.new("ShaderNodeTexImage")
+        pose.image = img
+        blend = tree.nodes.new("ShaderNodeMixRGB")
+        drv = blend.inputs[0].driver_add("default_value").driver
+        var = drv.variables.new()
+        var.name = "closure"
+        var.type = "SINGLE_PROP"
+        var.targets[0].id_type = "KEY"
+        var.targets[0].id = skin.data.shape_keys
+        var.targets[0].data_path = key.path_from_id("value")
+        drv.expression = "closure"
+        tree.links.new(base.outputs["Color"], blend.inputs[1])
+        tree.links.new(pose.outputs["Color"], blend.inputs[2])
+        for link in dst:
+            tree.links.new(blend.outputs[0], link.to_socket)
+    return mat
+
+
+def refresh_endpoint_pbr(material, neutral, closed):
+    """Refresh the paired packed maps on a material with driven endpoint mixes."""
+    import bpy
+    from pathlib import Path
+
+    names = {"albedo.png", "normal.png", "metallic-roughness.png"}
+    found = set()
+    for blend in material.node_tree.nodes:
+        if blend.type != "MIX_RGB" or not all(
+            blend.inputs[i].is_linked for i in (1, 2)
+        ):
+            continue
+        nodes = [blend.inputs[i].links[0].from_node for i in (1, 2)]
+        if any(node.type != "TEX_IMAGE" for node in nodes):
+            continue
+        roles = [Path(node.image.filepath).name for node in nodes]
+        if roles[0] not in names or roles[0] != roles[1]:
+            continue
+        if roles[0] in found:
+            raise ValueError("Ambiguous endpoint image binding")
+        found.add(roles[0])
+        for node, folder in zip(nodes, (neutral, closed), strict=True):
+            image = bpy.data.images.load(str(Path(folder) / roles[0]))
+            image.colorspace_settings.name = node.image.colorspace_settings.name
+            image.pack()
+            node.image = image
+    if found != names:
+        raise ValueError("Incomplete endpoint material")
