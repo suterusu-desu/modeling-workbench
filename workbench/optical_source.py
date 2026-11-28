@@ -132,6 +132,56 @@ def bind(obj, folder):
         t.links.new(mix.outputs[0], out.inputs["Surface"])
 
 
+def clear_cornea(obj, *, ior=1.376, roughness=0.035, normal_image=None):
+    """Keep source pigmentation on the globe and Fresnel reflection on its tear film."""
+    import bpy
+
+    material = bpy.data.materials.new(obj.name + " tear film")
+    material.use_nodes = True
+    tree = material.node_tree
+    tree.nodes.clear()
+    out = tree.nodes.new("ShaderNodeOutputMaterial")
+    transparent = tree.nodes.new("ShaderNodeBsdfTransparent")
+    glossy = tree.nodes.new("ShaderNodeBsdfGlossy")
+    glossy.inputs["Roughness"].default_value = roughness
+    weight = tree.nodes.new("ShaderNodeFresnel")
+    weight.inputs["IOR"].default_value = ior
+    if normal_image is not None:
+        image = bpy.data.images.load(str(normal_image), check_existing=True)
+        image.colorspace_settings.name = "Non-Color"
+        image.pack()
+        coords = tree.nodes.new("ShaderNodeUVMap")
+        coords.uv_map = "Measured optical surface"
+        tex = tree.nodes.new("ShaderNodeTexImage")
+        tex.extension = "CLIP"
+        tex.image = image
+        tree.links.new(coords.outputs[0], tex.inputs["Vector"])
+        normal = tree.nodes.new("ShaderNodeNormalMap")
+        normal.space = "OBJECT"
+        tree.links.new(tex.outputs["Color"], normal.inputs["Color"])
+        tree.links.new(tex.outputs["Alpha"], normal.inputs["Strength"])
+        tree.links.new(normal.outputs[0], glossy.inputs["Normal"])
+        tree.links.new(normal.outputs[0], weight.inputs["Normal"])
+    # Apply the air/tear interface once. Exit faces on a closed optical shell
+    # otherwise reflect the dark interior under total internal reflection.
+    geometry = tree.nodes.new("ShaderNodeNewGeometry")
+    front = tree.nodes.new("ShaderNodeMath")
+    front.operation = "SUBTRACT"
+    front.inputs[0].default_value = 1
+    tree.links.new(geometry.outputs["Backfacing"], front.inputs[1])
+    reflection = tree.nodes.new("ShaderNodeMath")
+    reflection.operation = "MULTIPLY"
+    tree.links.new(front.outputs[0], reflection.inputs[0])
+    tree.links.new(weight.outputs[0], reflection.inputs[1])
+    mix = tree.nodes.new("ShaderNodeMixShader")
+    tree.links.new(reflection.outputs[0], mix.inputs[0])
+    tree.links.new(transparent.outputs[0], mix.inputs[1])
+    tree.links.new(glossy.outputs[0], mix.inputs[2])
+    tree.links.new(mix.outputs[0], out.inputs["Surface"])
+    for slot in obj.material_slots:
+        slot.material = material
+
+
 def seat_anterior(scene_poses, reference, targets, *, local_clearance=False):
     """Realize an optical fit at rest and check exact native meshes against every supplied skin pose."""
     import bpy
@@ -186,6 +236,7 @@ def seat_anterior(scene_poses, reference, targets, *, local_clearance=False):
             targets[name] = fitted
 
     def assign(scale):
+        hits = {}
         for name, arrays in old.items():
             obj = bpy.data.objects[name]
             for collection, original in arrays:
@@ -196,7 +247,7 @@ def seat_anterior(scene_poses, reference, targets, *, local_clearance=False):
             obj.data.update()
         bpy.context.view_layer.update()
         for name, goal in targets.items():
-            actual, _ = evaluated(name)
+            actual, faces = evaluated(name)
             error = np.max(
                 abs(
                     actual
@@ -212,10 +263,8 @@ def seat_anterior(scene_poses, reference, targets, *, local_clearance=False):
                 raise ValueError(
                     "Native optical geometry did not realize the requested fit"
                 )
-        hits = {
-            name: [len(o.overlap(tree(*evaluated(name)))) for o in obstacles]
-            for name in old
-        }
+            optic = tree(actual, faces)
+            hits[name] = [len(obstacle.overlap(optic)) for obstacle in obstacles]
         return hits
 
     history = []

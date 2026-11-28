@@ -40,7 +40,7 @@ def rolled_surface(neutral, closed, phases, weights, sides, pivots, *, axis=(1, 
     return both
 
 
-def attach_path(obj, control, key, phases, positions, *, tolerance=1.0e-6):
+def attach_path(obj, control, key, phases, positions, *, tolerance=1.0e-6, fit_endpoints=False):
     """Add sampled hinge corrections relative to the live skin, preserving both authored endpoints."""
     import bpy
     from .reopen_poses import evaluated
@@ -66,7 +66,7 @@ def attach_path(obj, control, key, phases, positions, *, tolerance=1.0e-6):
         if goal.shape != current.shape:
             raise ValueError("Hinge target topology differs")
         delta.append(goal - current)
-    if max(np.abs(delta[0]).max(), np.abs(delta[-1]).max()) > tolerance:
+    if not fit_endpoints and max(np.abs(delta[0]).max(), np.abs(delta[-1]).max()) > tolerance:
         raise ValueError("Hinge endpoints differ from the saved scene")
     group = bpy.data.node_groups.new("Measured orbital roll", "GeometryNodeTree")
     for io in ("INPUT", "OUTPUT"):
@@ -77,7 +77,8 @@ def attach_path(obj, control, key, phases, positions, *, tolerance=1.0e-6):
     start = nodes.new("NodeGroupInput")
     end = nodes.new("NodeGroupOutput")
     offset = None
-    for k in range(1, len(phases) - 1):
+    knots = range(len(phases)) if fit_endpoints else range(1, len(phases) - 1)
+    for k in knots:
         name = f"Orbital roll {k}"
         attr = obj.data.attributes.new(name, "FLOAT_VECTOR", "POINT")
         attr.data.foreach_set(
@@ -94,10 +95,15 @@ def attach_path(obj, control, key, phases, positions, *, tolerance=1.0e-6):
         v.targets[0].id_type = "KEY"
         v.targets[0].id = control.data.shape_keys
         v.targets[0].data_path = key.path_from_id("value")
-        a, b, c = phases[k - 1 : k + 2]
-        drv.expression = (
-            f"max(0.0,min((blink-{a:.12g})/{b - a:.12g},({c:.12g}-blink)/{c - b:.12g}))"
-        )
+        if k == 0:
+            drv.expression = f"max(0.0,1.0-blink/{phases[1]:.12g})"
+        elif k == len(phases) - 1:
+            drv.expression = f"max(0.0,(blink-{phases[-2]:.12g})/{1-phases[-2]:.12g})"
+        else:
+            a, b, c = phases[k - 1 : k + 2]
+            drv.expression = (
+                f"max(0.0,min((blink-{a:.12g})/{b - a:.12g},({c:.12g}-blink)/{c - b:.12g}))"
+            )
         mul = nodes.new("ShaderNodeVectorMath")
         mul.operation = "SCALE"
         links.new(field.outputs["Attribute"], mul.inputs[0])

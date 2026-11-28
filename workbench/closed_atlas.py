@@ -72,7 +72,7 @@ def bake(guide, registration, receiver, corner_weights, neutral_maps, dest, *, s
         strength = interp(corner_weights[:, None])
         if upper_charts:
             from .lash_transfer import upper_skin_origins
-            upper = None if upper_material is None else interp(upper_material[:, None]).ravel() >= .5
+            upper = None if upper_material is None else interp(upper_material[:, None]).ravel()
             ori = upper_skin_origins(xyz, upper_charts, upper)
         else:
             ori = xyz.copy()

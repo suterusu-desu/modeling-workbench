@@ -6,6 +6,45 @@ import numpy as np
 from .skin_gate import inside
 
 
+def boundary_coverage(points, faces, eligible, width):
+    """Feather exposed cut edges of the donor sheet in physical surface units."""
+    from scipy.spatial import cKDTree
+
+    if width <= 0:
+        raise ValueError("Expected a positive edge width")
+    _, weld = np.unique(points, axis=0, return_inverse=True)
+    tri = weld.ravel()[faces]
+    edges = np.sort(np.concatenate((tri[:, :2], tri[:, 1:], tri[:, ::2])), axis=1)
+    unique, counts = np.unique(edges, axis=0, return_counts=True)
+    boundary = np.isin(weld.ravel(), unique[counts == 1]) & eligible
+    coverage = np.ones(len(points), dtype=np.float32)
+    if boundary.any():
+        distance = cKDTree(points[boundary]).query(points[eligible])[0]
+        t = np.clip(distance / width, 0, 1)
+        coverage[eligible] = t * t * (3 - 2 * t)
+    return coverage
+
+
+def bind_coverage(obj, values):
+    """Apply interpolated donor-edge coverage without changing shaft topology."""
+    field = obj.data.attributes.new("Donor edge coverage", "FLOAT", "POINT")
+    field.data.foreach_set("value", np.ascontiguousarray(values, "f4"))
+    for slot in obj.material_slots:
+        material = slot.material.copy()
+        slot.material = material
+        tree = material.node_tree
+        out = next(n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output)
+        surface = out.inputs["Surface"].links[0].from_socket
+        mask = tree.nodes.new("ShaderNodeAttribute")
+        mask.attribute_name = field.name
+        mix = tree.nodes.new("ShaderNodeMixShader")
+        transparent = tree.nodes.new("ShaderNodeBsdfTransparent")
+        tree.links.new(mask.outputs["Fac"], mix.inputs[0])
+        tree.links.new(transparent.outputs[0], mix.inputs[1])
+        tree.links.new(surface, mix.inputs[2])
+        tree.links.new(mix.outputs[0], out.inputs["Surface"])
+
+
 def split_luminance(values):
     """Otsu threshold on the two observed albedo populations in a hair-bearing region."""
     hist = np.bincount(np.rint(values).astype(int).clip(0, 255), minlength=256).astype(

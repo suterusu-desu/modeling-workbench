@@ -366,12 +366,16 @@ def upper_skin_origins(xyz, charts, upper=None):
         relative = z - margin
         lower_z = bottom - np.abs(z - bottom)
         lower_z = np.where(relative > 0, bottom - np.abs(margin - bottom), lower_z)
-        sampled = np.where(upper, upper_z, lower_z)
+        blend = np.clip((np.asarray(upper, dtype=float) - .32) / .36, 0, 1)
+        blend = blend * blend * (3 - 2 * blend)
+        sampled = lower_z + blend * (upper_z - lower_z)
         shift = np.interp(x, ch["x"], ch["crease"]) - margin
         local = np.clip(1 - abs(relative) / (span * 0.5), 0, 1)
         direct = z + shift * local * local * (3 - 2 * local)
         fringe = np.interp(x, ch["x"], ch["fringe"])
         lateral = np.interp(x, ch["x"], ch["lateral"])
+        boundary = np.clip(np.minimum(x-ch["x"][0], ch["x"][-1]-x) / (.12 * span), 0, 1)
+        lateral *= boundary * boundary * (3 - 2 * boundary)
         out[active, 2] = (z + lateral * (direct + fringe * (sampled - direct) - z))[
             active
         ]
