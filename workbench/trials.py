@@ -27,7 +27,8 @@ def run_native(scene, expression, arguments=(), *, timeout=300, threads=2):
             folder.mkdir()
             env['BLENDER_USER_' + key] = str(folder)
         prefix = f"import sys; sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r}); "
-        cmd = [executable(), '--factory-startup', '-b', str(Path(scene).resolve(strict=True)),
+        scene_args = [] if scene is None else [str(Path(scene).resolve(strict=True))]
+        cmd = [executable(), '--factory-startup', '-b', *scene_args,
                '--disable-autoexec', '-t', str(threads), '--python-exit-code', '7',
                '--python-expr', prefix + expression, '--', *map(str, arguments)]
         proc = subprocess.run(cmd, cwd=directory, env=env, capture_output=True,
