@@ -147,6 +147,26 @@ def build(root):
         """Run the local hair inspect stage in this character workspace."""
         return run_hair(root,"inspect",case)
 
+    @mcp.tool()
+    def hair_refine(case: str = DEFAULT_CASE) -> dict:
+        """Refine the approved guides in an isolated Phase 2 branch."""
+        return run_hair(root, "refine", case)
+
+    @mcp.tool()
+    def hair_synthesize(case: str = DEFAULT_CASE) -> dict:
+        """Build fibers from qualified guides."""
+        return run_hair(root, "synthesize", case)
+
+    @mcp.tool()
+    def hair_export(case: str = DEFAULT_CASE) -> dict:
+        """Export and verify production LSS geometry."""
+        return run_hair(root, "export", case)
+
+    @mcp.tool()
+    def hair_render(case: str = DEFAULT_CASE) -> dict:
+        """Photograph the bound hair and publish the local and shareable review."""
+        return run_hair(root, "render", case)
+
     return mcp
 
 

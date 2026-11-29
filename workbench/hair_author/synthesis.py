@@ -1,0 +1,803 @@
+"""Expand measured lock sections and photographed root density into bound damp hair curves."""
+
+import hashlib
+import json
+import os
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from scipy.spatial import cKDTree
+
+from ..strand_binding import GROUPS, rooted, triangle_feet, unit
+from ..strand_clearance import Probe, finish_candidate, qualify
+from .edits import arc, atomic
+from .envelopes import directions
+
+LAYERS = ("underfill", "main", "front", "back")
+
+
+@dataclass(frozen=True)
+class Budget:
+    underfill: int = 21000
+    main: int = 53500
+    front: int = 3350
+    back: int = 2420
+    guides: int = 2300
+    points: int = 24
+    seed: int = 42517
+
+    @property
+    def render(self):
+        return self.underfill + self.main + self.front + self.back
+
+
+def sha(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def ease(t):
+    t = np.clip(t, 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def allocation(total, weights, minimum=0):
+    weights = np.array(weights, dtype=float)
+    minimum = np.broadcast_to(np.asarray(minimum, dtype=int), weights.shape)
+    spare = total - minimum.sum()
+    if spare < 0 or weights.sum() <= 0 or np.any(weights < 0):
+        raise ValueError("Insufficient assembly budget for lock families")
+    ideal = spare * weights / weights.sum()
+    shares = np.floor(ideal).astype(int)
+    order = np.argsort(-(ideal - shares), kind="stable")
+    shares[order[: spare - shares.sum()]] += 1
+    return shares + minimum
+
+
+def sample_uv(image, uv):
+    from scipy.ndimage import map_coordinates
+
+    h, w = image.shape[:2]
+    xy = np.array(
+        [(1 - np.clip(uv[:, 1], 0, 1)) * (h - 1), np.clip(uv[:, 0], 0, 1) * (w - 1)]
+    )
+    if image.ndim == 3:
+        return np.column_stack(
+            [
+                map_coordinates(c, xy, order=1, mode="nearest")
+                for c in image.transpose(2, 0, 1)
+            ]
+        )
+    return map_coordinates(image, xy, order=1, mode="nearest")
+
+
+class Follicles:
+    """Area-weighted scalp triangle samples with exact barycentrics, independent of UV texel area."""
+
+    def __init__(self, rest, density, flow, part, count, rng):
+        tri = rest["triangles"]
+        self.v = rest["xyz"]
+        self.tri = tri
+        xyz = self.v[tri]
+        uv = rest["uv"]
+        self.face_uv = uv
+        self.mask = density
+        cross = np.cross(xyz[:, 1] - xyz[:, 0], xyz[:, 2] - xyz[:, 0])
+        sizes = np.linalg.norm(cross, axis=1)
+        # Boundary triangles can contain the hairline even when their center is outside.
+        area = sizes * np.maximum.reduce(
+            [sample_uv(density, uv[:, i]) for i in range(3)]
+            + [sample_uv(density, uv.mean(1))]
+        )
+        if area.sum() <= 0:
+            raise ValueError("The hairline atlas has no occupied scalp triangles")
+        host = rng.choice(len(tri), count, p=area / area.sum())
+        a, b = rng.random((2, count))
+        r = np.sqrt(a)
+        bary = np.stack([1 - r, r * (1 - b), r * b], axis=1)
+        root_uv = np.einsum("ni,nij->nj", bary, uv[host])
+        weight = sample_uv(density, root_uv)
+        valid = np.flatnonzero(weight > 0.01)
+        if len(valid) < 3:
+            raise ValueError("Density atlas has inadequate support for a bound groom")
+        self.host = host[valid].astype("u4")
+        self.bind = np.column_stack([bary[valid, 1:], np.zeros(len(valid))]).astype(
+            "f4"
+        )
+        self.uv = root_uv[valid].astype("f4")
+        self.density = weight[valid]
+        self.p = rooted(self.v, tri, self.host, self.bind)
+        self.n = unit(cross[self.host])
+        self.tree = cKDTree(self.p)
+        part_tree = cKDTree(part)
+        part_dist, i = part_tree.query(self.p)
+        away = self.p - part[i]
+        self.away = unit(away - self.n * np.sum(away * self.n, axis=1)[:, None])
+        self.part_dist = part_dist
+        axial = sample_uv(flow, self.uv)
+        theta = 0.5 * np.arctan2(axial[:, 1], axial[:, 0])
+        uv_tangent = np.column_stack([np.cos(theta), np.sin(theta)])
+        # UV tangent from the actual mirrored/split face UV, transported in metres.
+        uve = uv[self.host, 1:] - uv[self.host, :1]
+        basis = np.einsum(
+            "nij,njk->nik", np.linalg.pinv(uve), xyz[self.host, 1:] - xyz[self.host, :1]
+        )
+        self.flow = unit(np.einsum("ni,nij->nj", uv_tangent, basis))
+        self.conf = (
+            np.clip(axial[:, 2], 0, 1) if axial.shape[1] >= 3 else np.ones(len(valid))
+        )
+
+    def jitter(self, ids, rng):
+        host = self.host[ids]
+        b = self.bind[ids].copy()
+        u = np.sqrt(rng.random(len(ids)))
+        v = rng.random(len(ids))
+        alpha = rng.uniform(0.10, 0.43, len(ids))
+        b[:, :2] = (
+            b[:, :2] * (1 - alpha[:, None])
+            + np.column_stack((u * (1 - v), u * v)) * alpha[:, None]
+        )
+        uv = np.einsum(
+            "ni,nij->nj", np.c_[1 - b[:, :2].sum(1), b[:, :2]], self.face_uv[host]
+        ).astype("f4")
+        # Preserve independent roots inside the measured density even at a UV boundary.
+        outside = sample_uv(self.mask, uv) <= 0.01
+        for _ in range(8):
+            if not outside.any():
+                break
+            b[outside, :2] = (b[outside, :2] + self.bind[ids[outside], :2]) * 0.5
+            uv[outside] = np.einsum(
+                "ni,nij->nj",
+                np.c_[1 - b[outside, :2].sum(1), b[outside, :2]],
+                self.face_uv[host[outside]],
+            )
+            outside = sample_uv(self.mask, uv) <= 0.01
+        if outside.any():
+            b[outside], uv[outside] = self.bind[ids[outside]], self.uv[ids[outside]]
+        return host, b, uv, rooted(self.v, self.tri, host, b)
+
+    def choose(self, n, weight, rng):
+        weight = np.maximum(weight, 0)
+        if np.count_nonzero(weight) < 1:
+            raise ValueError("Empty root field for this layer")
+        return rng.choice(len(weight), n, p=weight / weight.sum())
+
+    def local(self, lock, n, rng):
+        p = np.asarray(lock["points_m"])
+        reach = max(0.003, np.median(np.asarray(lock["width_mm"])) * 0.0004)
+        idx = np.array(
+            self.tree.query_ball_point(p[0], min(0.023, max(0.009, 2 * reach))),
+            dtype=int,
+        )
+        if len(idx) < 12:
+            idx = np.atleast_1d(self.tree.query(p[0], k=min(100, len(self.p)))[1])
+        d = np.linalg.norm(self.p[idx] - p[0], axis=1)
+        w = self.density[idx] * np.exp(-0.5 * ((d - d.min()) / max(reach, 0.004)) ** 2)
+        return rng.choice(idx, n, p=w / w.sum())
+
+
+def metadata(p, attachments, layer, lock, clump, fly, rng):
+    host, bind, uv, _ = attachments
+    n, k = p.shape[:2]
+    upper = 35e-6 if layer >= 2 else 52e-6
+    lower = 18e-6 if layer >= 2 else 32e-6
+    rad = rng.uniform(lower, upper, n)[:, None] * (
+        0.023 + 0.977 * (1 - np.linspace(0, 1, k)) ** 0.60
+    )
+    return {
+        "": p.astype("f4"),
+        "_radius": rad.astype("f4"),
+        "_host": host,
+        "_bind": bind,
+        "_uv": uv,
+        "_silver": rng.random(n) < 0.0045,
+        "_roughness": np.clip(rng.normal(0.21, 0.016, n), 0.15, 0.28).astype("f4"),
+        "_pigment": np.clip(rng.lognormal(-0.005, 0.11, n), 0.69, 1.39).astype("f4"),
+        "_layer": np.full(n, layer, "u1"),
+        "_lock": np.broadcast_to(lock, (n,)).astype("i4"),
+        "_subclump": np.broadcast_to(clump, (n,)).astype("i2"),
+        "_flyaway": np.asarray(fly, bool),
+        "_micro_wisp": np.full(n, -1, "i4"),
+        "_escape_m": np.zeros(n, "f4"),
+    }
+
+
+def interpolate(axis, values, t):
+    arr = np.asarray(values)
+    if arr.ndim == 1:
+        return np.interp(t, axis, arr)
+    return np.stack([np.interp(t, axis, a) for a in arr.T], axis=-1)
+
+
+def escape_arcs(
+    shaft, axis, lateral, depth, width, thickness, clump, root, center, rng
+):
+    """Arc outside each lock envelope, including pairs/triples sharing a flight path."""
+    n, k = shaft.shape[:2]
+    selected = rng.random(n) < 0.056
+    family = np.full(n, -1, "i4")
+    amplitude = np.zeros(n)
+    t = np.linspace(0, 1, k)
+    ramp = np.sin(np.pi * t * 0.86) ** 1.3
+    leader = np.arange(n)
+    for ci in np.unique(clump[selected]):
+        ix = np.flatnonzero(selected & (clump == ci))
+        rng.shuffle(ix)
+        pair_count = int(np.ceil(len(ix) * 0.47))
+        while pair_count >= 2 and len(ix) >= 2:
+            lead = ix[0]
+            size = 2 if pair_count == 2 else rng.integers(2, min(3, len(ix)) + 1)
+            # Shared micro-wisps use nearby rooted daughters within the same bundle.
+            nearest = np.argsort(np.linalg.norm(root[ix] - root[lead], axis=1))[:size]
+            members = ix[nearest]
+            family[members] = lead
+            leader[members] = lead
+            ix = np.delete(ix, nearest)
+            pair_count -= size
+    active = np.flatnonzero(selected)
+    if len(active):
+        unique = np.unique(leader[active])
+        amplitude[unique] = rng.uniform(0.005, 0.0195, len(unique))
+        amplitude[active] = amplitude[leader[active]]
+        source = leader[active]
+        original = shaft[active].copy()
+        guide = shaft[source]
+        transit = ease(t / 0.44)
+        # The crown-outward direction is transverse to this section's tangent.
+        outward = axis[source] - center
+        da = np.sum(outward * lateral[source], axis=2)
+        db = np.sum(outward * depth[source], axis=2)
+        outward = unit(
+            da[:, :, None] * lateral[source] + db[:, :, None] * depth[source]
+        )
+        la = np.sum(outward * lateral[source], axis=2)
+        lb = np.sum(outward * depth[source], axis=2)
+        edge = np.sqrt((la * width[source]) ** 2 + (lb * thickness[source]) ** 2)
+        from_axis = np.sum((guide - axis[source]) * outward, axis=2)
+        lift = (amplitude[active, None] + np.maximum(0, edge - from_axis)) * ramp
+        # Retain separate roots with fine (sub-mm) spread toward the shared arc.
+        shaft[active] = original + (guide - original) * (0.95 * transit[None, :, None])
+        shaft[active] += lift[:, :, None] * outward
+    return selected, family, amplitude.astype("f4")
+
+
+def macro(lock, layout, counts, fol, center, k, rng, guide=False):
+    p = np.array(lock["points_m"])
+    s = arc(p)
+    s /= s[-1]
+    lateral, depth = directions(p, center)
+    angle = np.asarray(lock["twist_rad"])
+    a = np.cos(angle[:, None]) * lateral + np.sin(angle[:, None]) * depth
+    b = -np.sin(angle[:, None]) * lateral + np.cos(angle[:, None]) * depth
+    clearance = np.asarray(lock.get("profile_clearance_scale", np.ones(len(p))))
+    wa = np.asarray(lock["width_mm"]) * 0.0005 * clearance
+    wb = np.asarray(lock["thickness_mm"]) * 0.0005 * clearance
+    n = sum(counts)
+    clus = np.repeat(np.arange(len(counts)), counts)
+    rng.shuffle(clus)
+    ids = fol.local(lock, n, rng)
+    t = np.linspace(0, 1, k)[None, :]
+    # Each wet bundle has a coherent tip length, low-frequency twist and wave phase.
+    extent = np.clip(layout[clus, 3] + rng.normal(0, 0.026, (n,)), 0.79, 1.025)
+    u = np.minimum(t * extent[:, None], 1)
+    axis = interpolate(s, p, u)
+    axis += (
+        np.maximum(0, t * extent[:, None] - 1)[:, :, None]
+        * (p[-1] - p[-2])
+        / (s[-1] - s[-2])
+    )
+    A = unit(interpolate(s, a, u))
+    B = unit(interpolate(s, b, u))
+    w = interpolate(s, wa, u)
+    h = interpolate(s, wb, u)
+    ph = layout[clus, 2, None]
+    twist = 0.17 * np.sin(2 * np.pi * u + ph) * np.sin(np.pi * u)
+    cx = layout[clus, 0, None]
+    cy = layout[clus, 1, None]
+    # Local spread collapses into an individual bundle tip from 55% onward.
+    pinch = 1 - 0.92 * ease((u - 0.55) / 0.45)
+    radial = np.sqrt(rng.random(n))[:, None]
+    angle = rng.uniform(0, 2 * np.pi, n)[:, None]
+    spread = 0.61 / np.sqrt(len(counts))
+    gx = (cx * np.cos(twist) - cy * np.sin(twist)) + spread * radial * np.cos(
+        angle
+    ) * pinch
+    gy = (cx * np.sin(twist) + cy * np.cos(twist)) + spread * radial * np.sin(
+        angle
+    ) * pinch
+    lift = ease(u / 0.18)
+    shaft = (
+        axis + (A * (gx * w)[:, :, None] + B * (gy * h)[:, :, None]) * lift[:, :, None]
+    )
+    attachments = fol.jitter(ids, rng)
+    root = attachments[3]
+    normal = fol.n[ids]
+    shaft += (root - shaft[:, 0])[:, None, :] * (1 - ease(u / 0.39))[:, :, None]
+    shaft += (
+        normal[:, None, :]
+        * (0.003 * np.sin(np.pi * np.minimum(1, u / 0.35)))[:, :, None]
+    )
+    output = metadata(
+        shaft, attachments, 1, lock["lock_id"], clus, np.zeros(n, bool), rng
+    )
+    if not guide:
+        fly, family, amplitude = escape_arcs(
+            shaft, axis, A, B, w, h, clus, root, center, rng
+        )
+        output["_flyaway"], output["_micro_wisp"], output["_escape_m"] = (
+            fly,
+            family,
+            amplitude,
+        )
+    shaft[:, 0] = root
+    output[""] = shaft.astype("f4")
+    return output
+
+
+def short_layer(layer, n, fol, part, locks, probe, k, rng):
+    p = fol.p
+    weight = fol.density
+    front = (p[:, 0] - np.median(p[:, 0])) / max(0.001, np.ptp(p[:, 0]))
+    low = 1 - (p[:, 2] - np.quantile(p[:, 2], 0.03)) / max(0.001, np.ptp(p[:, 2]))
+    if layer == 0:
+        w = weight * (1 + 0.70 * np.exp(-0.5 * (fol.part_dist / 0.009) ** 2))
+    else:
+        edge = np.maximum(0.045, 4 * weight * (1 - weight))
+        sector = (
+            ease((front + 0.22) / 0.34) if layer == 2 else ease((0.15 - front) / 0.32)
+        )
+        w = weight**0.5 * edge**2 * sector * (0.12 + np.clip(low, 0, 1) ** 1.4)
+    ids = fol.choose(n, w, rng)
+    attachments = fol.jitter(ids, rng)
+    root = attachments[3]
+    axis = fol.flow[ids]
+    normal = fol.n[ids]
+    paths = [np.array(l["points_m"]) for l in locks]
+    root_tree = cKDTree(np.vstack(paths))
+    _, near = root_tree.query(root)
+    tangent = unit(np.vstack([np.gradient(a, axis=0) for a in paths])[near])
+    preferred = unit(0.68 * tangent + 0.48 * fol.away[ids])
+    axis = np.where((axis * preferred).sum(1)[:, None] < 0, -axis, axis)
+    tangent = unit(axis * fol.conf[ids, None] + preferred * (1 - fol.conf[ids, None]))
+    tangent = unit(tangent - normal * (tangent * normal).sum(1)[:, None])
+    cross = unit(np.cross(normal, tangent))
+    # Part crossing occurs locally at the ridge, not by stripping out follicles.
+    if layer == 0:
+        opposite = (fol.part_dist[ids] < 0.008) & (rng.random(n) < 0.31)
+        tangent[opposite] *= -1
+    xi = np.linspace(0, 1, 7)[None, :]
+    length = rng.uniform(
+        *(
+            (0.029, 0.071)
+            if layer == 0
+            else (0.004, 0.019)
+            if layer == 2
+            else (0.009, 0.034)
+        ),
+        n,
+    )
+    end = length[:, None] * xi
+    pilot = (
+        root[:, None, :]
+        + tangent[:, None, :] * end[:, :, None]
+        + cross[:, None, :]
+        * (0.16 * end * np.sin(np.pi * xi) * rng.uniform(-1, 1, n)[:, None])[:, :, None]
+    )
+    host = probe.query(fol.v, fol.tri, pilot)
+    tr = fol.v[fol.tri[host]]
+    feet, bary = triangle_feet(pilot.reshape(-1, 3), tr.reshape(-1, 3, 3))
+    normals = unit(np.cross(tr[:, :, 1] - tr[:, :, 0], tr[:, :, 2] - tr[:, :, 0]))
+    clearance = 0.00048 * (1 - np.exp(-xi / 0.065)) + (
+        rng.uniform(0.0012, 0.0054, n)[:, None]
+        if layer == 0
+        else rng.uniform(0.00045, 0.0025, n)[:, None]
+    ) * np.sin(np.pi * xi * 0.8)
+    arcpts = feet.reshape(pilot.shape) + normals * clearance[:, :, None]
+    arcpts[:, 0] = root
+    from scipy.interpolate import PchipInterpolator
+
+    # A long underfill curve crossing a hairline otherwise drapes over the bare ear
+    # or forehead. Find the first UV threshold crossing along the true surface path.
+    pilot_uv = np.einsum("ni,nij->nj", bary, fol.face_uv[host.ravel()])
+    density = sample_uv(fol.mask, pilot_uv).reshape(n, -1)
+    density[:, 0] = sample_uv(fol.mask, attachments[2])
+    low_support = density[:, 1:] < 0.025
+    edge = np.argmax(low_support, axis=1)
+    rows = np.arange(n)
+    boundary_rows = rows[low_support.any(1)]
+    terminal = np.ones(n)
+    if len(boundary_rows):
+        # Refine the bracket on actual scalp triangles, including UV-chart seams.
+        lo = np.zeros(len(boundary_rows))
+        hi = np.ones(len(boundary_rows))
+        e = edge[boundary_rows]
+        surface = feet.reshape(pilot.shape)
+        start, end = surface[boundary_rows, e], surface[boundary_rows, e + 1]
+        for _ in range(5):
+            fraction = (lo + hi) * 0.5
+            q = start + (end - start) * fraction[:, None]
+            faces = probe.query(fol.v, fol.tri, q[:, None])[:, 0]
+            _, coordinates = triangle_feet(q, fol.v[fol.tri[faces]])
+            uv = np.einsum("ni,nij->nj", coordinates, fol.face_uv[faces])
+            inside = sample_uv(fol.mask, uv) >= 0.025
+            lo = np.where(inside, fraction, lo)
+            hi = np.where(inside, hi, fraction)
+        terminal[boundary_rows] = (e + lo) / (xi.shape[1] - 1)
+    # Individual baby tips can extend several millimetres onto the photographed fade.
+    fringe = rng.uniform(0.0005, 0.0025 if layer == 0 else 0.005, n)
+    terminal = np.where(
+        low_support.any(1), np.minimum(1, terminal + fringe / length), 1
+    )
+    t = terminal[:, None] * np.linspace(0, 1, k)
+    # Per-strand PCHIP evaluation; each root/tip keeps its full native point count.
+    cubic = PchipInterpolator(xi[0], arcpts, axis=1).c
+    spans = np.minimum((t * (xi.shape[1] - 1)).astype(int), xi.shape[1] - 2)
+    dx = (t - xi[0, spans])[:, :, None]
+    a, b, c, d = cubic[:, spans, rows[:, None], :]
+    shaft = d + dx * (c + dx * (b + dx * a))
+    return metadata(shaft, attachments, layer, -1, -1, np.zeros(n, bool), rng)
+
+
+def assemble(rest, locks, origin, density, flow, part, budget=Budget(), roughness=0.21):
+    """Numerical authoring entry. Fixture budgets are accepted here for cheap known-geometry tests."""
+    rng = np.random.default_rng(budget.seed)
+    fol = Follicles(rest, density, flow, part, max(12000, budget.render * 5), rng)
+    probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
+    mass = []
+    layouts = []
+    for lock in locks:
+        w = np.asarray(lock["width_mm"])
+        d = np.asarray(lock["thickness_mm"])
+        weight = max(0.3, np.percentile(w, 68)) * np.sqrt(max(0.25, np.mean(d)))
+        if lock["role"] == "hero_wisp":
+            weight = max(0.02, weight) * 0.65
+        mass.append(weight)
+    med = np.median(mass)
+    subcounts = []
+    for i, lock in enumerate(locks):
+        # Cross-section shape evolves coherently within a lock, including its outermost sub-bundles.
+        C = (
+            3
+            if lock["role"] == "hero_wisp"
+            else int(np.clip(np.rint(3 + 2 * np.sqrt(mass[i] / med)), 3, 8))
+        )
+        subcounts.append(C)
+    short_guides = np.maximum(
+        3, np.rint(np.array([0.12, 0.03, 0.03]) * budget.guides).astype(int)
+    )
+    main_guide_budget = budget.guides - int(short_guides.sum())
+    subcounts = np.asarray(subcounts)
+    if main_guide_budget < 9 * len(locks):
+        raise ValueError(
+            "Insufficient guides for three XPBD neighbours per physical bundle"
+        )
+    while subcounts.sum() * 3 > main_guide_budget:
+        subcounts[np.argmax(subcounts)] -= 1
+    for C in subcounts:
+        phi = rng.uniform(-np.pi, np.pi) + 2.39996 * np.arange(C)
+        radial = 0.88 * np.sqrt((np.arange(C) + 0.45) / C)
+        layouts.append(
+            np.stack(
+                [
+                    radial * np.cos(phi),
+                    radial * np.sin(phi),
+                    rng.uniform(0, 2 * np.pi, C),
+                    rng.uniform(0.90, 1.0, C),
+                ],
+                1,
+            )
+        )
+    mass = np.array(mass)
+    counts = allocation(
+        budget.main, mass, minimum=np.array([max(6, len(l) * 2) for l in layouts])
+    )
+    per_family = min(4, main_guide_budget // subcounts.sum())
+    gcounts = allocation(main_guide_budget, mass, minimum=per_family * subcounts)
+    main = [
+        short_layer(0, budget.underfill, fol, part, locks, probe, budget.points, rng)
+    ]
+    guides = [
+        short_layer(i, n, fol, part, locks, probe, budget.points, rng)
+        for i, n in zip((0, 2, 3), short_guides)
+    ]
+    for lock, layout, m, g in zip(locks, layouts, counts, gcounts):
+        main.append(
+            macro(
+                lock,
+                layout,
+                allocation(m, np.ones(len(layout)), 1),
+                fol,
+                origin,
+                budget.points,
+                rng,
+            )
+        )
+        guides.append(
+            macro(
+                lock,
+                layout,
+                allocation(g, np.ones(len(layout)), 3),
+                fol,
+                origin,
+                budget.points,
+                rng,
+                True,
+            )
+        )
+    batches = [
+        main,
+        [short_layer(2, budget.front, fol, part, locks, probe, budget.points, rng)],
+        [short_layer(3, budget.back, fol, part, locks, probe, budget.points, rng)],
+        guides,
+    ]
+    result = {
+        name + key: np.concatenate([group[key] for group in groups])
+        for name, groups in zip(GROUPS, batches)
+        for key in groups[0]
+    }
+    for name in GROUPS:
+        result[name + "_roughness"] += roughness - 0.21
+    return result
+
+
+def family_keys(data, name):
+    return np.column_stack(
+        [data[name + key] for key in ("_layer", "_lock", "_subclump")]
+    ).astype(int)
+
+
+def repair_sparse_guides(data):
+    """Retain three independent XPBD roots in a family after individual contact trims."""
+    guide_keys = family_keys(data, "Guides")
+    counts = {}
+    for row in guide_keys:
+        key = tuple(row)
+        counts[key] = counts.get(key, 0) + 1
+    supplements = []
+    for name in GROUPS[:-1]:
+        keys = family_keys(data, name)
+        for key in np.unique(keys, axis=0):
+            need = 3 - counts.get(tuple(key), 0)
+            if need <= 0:
+                continue
+            indices = np.flatnonzero(np.all(keys == key, axis=1))
+            stable = indices[~data[name + "_flyaway"][indices]]
+            if len(stable) < need:
+                raise ValueError(
+                    f"Insufficient collision-free guides or shafts in {name}, {key.tolist()}"
+                )
+            # Qualified render shafts are legitimate guide rest shapes. Sample separate
+            # follicle sites across the family rather than making copies of one guide.
+            roots = data[name][stable, 0]
+            delta = np.linalg.norm(roots - np.mean(roots, axis=0), axis=1)
+            selected = [delta.argmin()]
+            distance = np.linalg.norm(roots - roots[selected[0]], axis=1)
+            for _ in range(need - 1):
+                pick = distance.argmax()
+                selected.append(pick)
+                distance = np.minimum(
+                    distance, np.linalg.norm(roots - roots[pick], axis=1)
+                )
+            supplements.append((name, stable[selected]))
+    if supplements:
+        for key in [k for k in data if k == "Guides" or k.startswith("Guides_")]:
+            suffix = key[len("Guides") :]
+            data[key] = np.concatenate(
+                [data[key]] + [data[n + suffix][ix] for n, ix in supplements]
+            )
+    return sum(len(ix) for _, ix in supplements)
+
+
+def guide_bindings(data):
+    """Exact three-neighbour rest weights within the same lock and physical sub-bundle."""
+    out = {}
+    guide = data["Guides"]
+    for name in GROUPS[:-1]:
+        n = len(data[name])
+        ids = np.empty((n, 3), "u4")
+        weights = np.empty((n, 3), "f4")
+        fiber = data[name]
+
+        def descriptor(curves):
+            root = curves[:, 0]
+            mid = curves[:, curves.shape[1] // 2] - root
+            tip = curves[:, -1] - root
+            return np.column_stack([root, 0.28 * mid, 0.40 * tip])
+
+        gf = family_keys(data, "Guides")
+        sf = family_keys(data, name)
+        for f in np.unique(sf, axis=0):
+            rows = np.flatnonzero(np.all(sf == f, 1))
+            match = np.flatnonzero(np.all(gf == f, 1))
+            if len(match) < 3:
+                raise ValueError(
+                    f"Fewer than three surviving guides for {name} family {f.tolist()}"
+                )
+            dist, indices = cKDTree(descriptor(guide[match])).query(
+                descriptor(fiber[rows]), k=3
+            )
+            ids[rows] = match[indices]
+            inv = 1 / np.maximum(dist, 1e-8) ** 2
+            weights[rows] = inv / inv.sum(1)[:, None]
+        out[name + "_guides"] = ids
+        out[name + "_guide_weights"] = weights
+    return out
+
+
+def motion(case, rest):
+    file = Path(case["native_poses"])
+    with np.load(file) as poses:
+        result = {
+            "neutral": rest["xyz"],
+            **{k: poses[k + "_head"] for k in ("head-turn-35", "speech-frame")},
+        }
+    if any(
+        p.shape != rest["xyz"].shape or not np.isfinite(p).all()
+        for p in result.values()
+    ):
+        raise ValueError(
+            "Motion sample and signed LOD0 positions differ in shape or contain non-finite values"
+        )
+    return result
+
+
+def synthesize(folder):
+    folder = Path(folder)
+    case = json.loads((folder / "case.json").read_text())
+    fingerprint = {
+        n: sha(folder / n)
+        for n in (
+            "locks.json",
+            "hairline_density.png",
+            "parting.json",
+            "scalp-flow-uv.npy",
+            "geometry.npz",
+            "appearance-calibration.json",
+            "face-labels.npy",
+            "refinement-report.json",
+        )
+    }
+    pose_hash = sha(case["native_poses"])
+    dna_hash = sha(case["dna"])
+    doc = json.loads((folder / "locks.json").read_text())
+    with np.load(folder / "geometry.npz") as z:
+        rest = {k: z[k] for k in ("xyz", "triangles", "uv")}
+    density = (
+        np.array(Image.open(folder / "hairline_density.png").convert("L"), dtype="f4")
+        / 255
+    )
+    flow = np.load(folder / "scalp-flow-uv.npy")
+    part = np.asarray(json.loads((folder / "parting.json").read_text())["points_m"])
+    data = assemble(
+        rest,
+        doc["locks"],
+        np.asarray(doc["profile_frame"]["origin_m"]),
+        density,
+        flow,
+        part,
+        roughness=json.loads((folder / "appearance-calibration.json").read_text())[
+            "cycles"
+        ]["roughness"],
+    )
+    poses = motion(case, rest)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".strand-build-") as tmp:
+        stage = Path(tmp)
+        np.savez(stage / "bound.npz", **data)
+        del data
+        report = qualify(stage, rest, poses, repair=True)
+        if not report["passed"]:
+            finish_candidate(stage, rest, poses, maximum_trim_fraction=0.045)
+        else:
+            os.replace(stage / "clearance-candidate.npz", stage / "bound.npz")
+        with np.load(stage / "bound.npz") as file:
+            data = dict(file)
+        supplemented = repair_sparse_guides(data)
+        if supplemented:
+            np.savez(stage / "bound.npz", **data)
+        final = qualify(stage, rest, poses)
+        if not final["passed"]:
+            raise ValueError("The final posed hair has scalp or face penetrations")
+        guide = guide_bindings(data)
+        np.savez(stage / "guide-bindings.npz", **guide)
+        layers = np.bincount(
+            np.concatenate([data[k + "_layer"] for k in GROUPS[:-1]]), minlength=4
+        )
+        segments = sum(len(data[k]) * (data[k].shape[1] - 1) for k in GROUPS)
+        if not (
+            15000 <= layers[0] <= 25000
+            and 45000 <= layers[1] <= 65000
+            and 4000 <= sum(layers[2:]) <= 8000
+            and 60000 <= sum(layers) <= 95000
+            and 1500 <= len(data["Guides"]) <= 3000
+            and segments <= 2_000_000
+        ):
+            raise ValueError(
+                f"Post-clearance layers fall outside the production budget: {layers}"
+            )
+        root_errors = {
+            k: float(
+                np.linalg.norm(
+                    data[k][:, 0]
+                    - rooted(
+                        rest["xyz"],
+                        rest["triangles"],
+                        data[k + "_host"],
+                        data[k + "_bind"],
+                    ),
+                    axis=1,
+                ).max()
+                * 1000
+            )
+            for k in GROUPS
+        }
+        if max(root_errors.values()) > 0.001:
+            raise ValueError(f"Lost a scalp attachment: {root_errors}")
+        flyaways = data["HairMain_flyaway"]
+        fraction = float(flyaways.sum() / layers.sum())
+        if not 0.03 <= fraction <= 0.06:
+            raise ValueError(f"Escaping fibers outside 3–6% budget: {fraction:.3%}")
+        if not (stage / "intersection-trim.json").exists():
+            counts = {
+                g: {
+                    "initial": len(data[g]),
+                    "retained": len(data[g]),
+                    "removed_source_indices": [],
+                }
+                for g in GROUPS
+            }
+            atomic(
+                stage / "intersection-trim.json", json.dumps(counts, indent=2).encode()
+            )
+        families = {
+            int(i): len(
+                np.unique(data["HairMain_subclump"][data["HairMain_lock"] == i])
+            )
+            for i in np.unique(data["HairMain_lock"])
+            if i >= 0
+        }
+        if set(families) != {int(l["lock_id"]) for l in doc["locks"]} or not all(
+            3 <= n <= 8 for n in families.values()
+        ):
+            raise ValueError(
+                "A measured macro lock lost its authored sub-bundles during qualification"
+            )
+        result = {
+            "subclumps_by_lock": families,
+            "sources": fingerprint,
+            "locks_sha256": fingerprint["locks.json"],
+            "density_sha256": fingerprint["hairline_density.png"],
+            "parting_sha256": fingerprint["parting.json"],
+            "bound_sha256": sha(stage / "bound.npz"),
+            "guide_bindings_sha256": sha(stage / "guide-bindings.npz"),
+            "native_poses_sha256": pose_hash,
+            "dna_sha256": dna_hash,
+            "clearance_sha256": sha(stage / "clearance.json"),
+            "root_max_mm": root_errors,
+            "layers": dict(zip(LAYERS, map(int, layers))),
+            "flyaway_count": int(flyaways.sum()),
+            "flyaway_fraction": fraction,
+            "micro_wisp_fibers": int((data["HairMain_micro_wisp"] >= 0).sum()),
+            "guides": len(data["Guides"]),
+            "guides_recovered_from_qualified_shafts": supplemented,
+            "total_segments": segments,
+        }
+        if (
+            any(sha(folder / n) != v for n, v in fingerprint.items())
+            or sha(case["native_poses"]) != pose_hash
+            or sha(case["dna"]) != dna_hash
+        ):
+            raise ValueError("Authoring guides changed during synthesis")
+        for n in (
+            "bound.npz",
+            "guide-bindings.npz",
+            "clearance.json",
+            "clearance-candidate.json",
+            "intersection-trim.json",
+        ):
+            if (stage / n).exists():
+                os.replace(stage / n, folder / n)
+        atomic(folder / "synthesis.json", json.dumps(result, indent=2).encode())
+    return result

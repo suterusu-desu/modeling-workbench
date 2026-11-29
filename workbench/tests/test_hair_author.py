@@ -189,3 +189,70 @@ def test_uv_atlas_projects_to_original_skin_and_flow_frame(plane):
     tangent = np.tile([0, 1.0, 0], (256, 1))
     duv = np.einsum("nij,nj->ni", j[face], tangent)
     np.testing.assert_allclose(duv, np.tile([12.5, 0], (256, 1)), atol=3e-6)
+
+
+def test_camera_crop_preserves_native_pixel_center():
+    from workbench.hair_author.photography import frame_for_photo
+
+    cam = {
+        "projection": [[0, 600, 0, 400], [0, 0, -600, 220]],
+        "head_window": {"box": [341, 40, 479, 200]},
+    }
+    box, target, width = frame_for_photo(cam)
+    assert box == [330, 40, 490, 200]
+    np.testing.assert_allclose(project(cam, target), [410, 120])
+    assert width == pytest.approx(160 / 600)
+
+
+def test_shareable_uses_local_metadata_free_webp(tmp_path):
+    import base64
+    import io
+    import re
+
+    from PIL import Image
+
+    from workbench.hair_author.gallery import publish_gallery
+
+    picture = Image.new("RGB", (8, 9), (51, 103, 80))
+    picture.save(tmp_path / "thumb.png")
+    publish_gallery(tmp_path, [("Measured", [("Corner", "thumb.png")])], "Fiber test")
+    page = (tmp_path / "review-shareable.html").read_text()
+    assert str(tmp_path) not in page and "thumb.png" not in page and "<dialog>" in page
+    data = re.search(r'data:image/webp;base64,([^"]+)', page)[1]
+    reopened = Image.open(io.BytesIO(base64.b64decode(data)))
+    np.testing.assert_array_equal(reopened, picture)
+    assert not reopened.getexif()
+    assert 'src="thumb.png"' in (tmp_path / "review.html").read_text()
+
+
+def test_phase_two_entry_points_have_approved_case_default():
+    from workbench.hair_author.pipeline import DEFAULT_CASE, PHASE_TWO
+
+    for op in PHASE_TWO:
+        args = parser().parse_args(["hair", op, "example"])
+        assert args.hair_stage == op and args.case == DEFAULT_CASE
+
+
+def test_section_fit_preserves_wire_and_both_ends():
+    from workbench.hair_author.coverage import section_options
+
+    lock = {
+        "points_m": [[0, 0, i / 100] for i in range(8)],
+        "width_mm": [10] * 8,
+        "thickness_mm": [3] * 8,
+    }
+    for option, penalty in section_options(lock):
+        assert option["points_m"] == lock["points_m"]
+        np.testing.assert_allclose(np.asarray(option["width_mm"])[[0, -1]], [10, 10])
+        np.testing.assert_allclose(np.asarray(option["thickness_mm"])[[0, -1]], [3, 3])
+        assert penalty >= 0
+
+
+def test_profile_union_does_not_double_credit_hidden_sections():
+    from workbench.hair_author.coverage import Occupancy
+
+    view = Occupancy.__new__(Occupancy)
+    view.count = np.array([[0, 1, 0]])
+    view.vote = np.array([[1.0, 1.0, -1.0]])
+    assert view.score(np.array([0, 1])) == 1
+    assert view.score(np.array([1, 2])) == -1

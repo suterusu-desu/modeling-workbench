@@ -45,7 +45,15 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def validate(arm, rest):
+def validate(
+    arm,
+    rest,
+    *,
+    radius_bounds_um=None,
+    expected_guides=None,
+    materials=None,
+    material_ids=None,
+):
     arm = Path(arm)
     manifest = json.loads((arm / "groom.json").read_text(encoding="utf8"))
     doc, blob = read_glb(arm / manifest["geometry"])
@@ -75,21 +83,35 @@ def validate(arm, rest):
         ),
         "Incomplete fibre material",
     )
+    if materials is not None:
+        require(
+            [m["extensions"]["NV_materials_hair"] for m in doc["materials"]]
+            == [v for _, v in materials],
+            "Calibrated material parameters changed",
+        )
     reports = {}
-    with np.load(arm / "bound.npz") as data:
+    with np.load(arm / "bound.npz") as disk:
         for mesh in doc["meshes"]:
             name = mesh["name"]
+            data = {
+                k: disk[k] for k in disk.files if k == name or k.startswith(name + "_")
+            }
             info = manifest["groups"][name]
             n, k = info["strands"], info["pointsPerStrand"]
             require(data[name].shape == (n, k, 3), "Curve count or shape changed")
             require(
                 16 <= k <= 32 if name == "Guides" else k >= 2, "Unexpected point count"
             )
+            low, high = (radius_bounds_um or {}).get(name, (30.0, 55.0))
             seen = np.zeros(n, bool)
             portable = name != "Guides"
             if portable:
                 pp = arm / "rtxcr" / (name + ".gltf")
                 pure = json.loads(pp.read_text(encoding="utf8"))
+                require(
+                    pure["materials"] == doc["materials"],
+                    "RTXCR material response differs from Bureau",
+                )
                 binary = (pp.parent / pure["buffers"][0]["uri"]).read_bytes()
                 require(
                     len(binary) == pure["buffers"][0]["byteLength"],
@@ -124,6 +146,25 @@ def validate(arm, rest):
                     "Duplicate or invalid strand IDs",
                 )
                 seen[strand] = True
+                if material_ids is not None and name in material_ids:
+                    require(
+                        np.all(material_ids[name][strand] == pr["material"]),
+                        "Optical material assignment differs",
+                    )
+                for custom, suffix in (
+                    ("_LAYER", "_layer"),
+                    ("_ROUGHNESS", "_roughness"),
+                    ("_PIGMENT", "_pigment"),
+                ):
+                    if name + suffix in data:
+                        require(
+                            custom in attrs
+                            and np.all(
+                                attrs[custom].reshape(-1, k)
+                                == data[name + suffix][strand, None]
+                            ),
+                            "Authored strand attribute differs: " + custom,
+                        )
                 expected = (
                     np.arange(len(strand))[:, None] * k + np.arange(k - 1)
                 ).ravel()
@@ -142,8 +183,8 @@ def validate(arm, rest):
                     and np.all(rr > 0)
                     and np.all(np.diff(rr, axis=1) <= 0)
                     and np.all(rr[:, -1] < rr[:, 0])
-                    and rr[:, 0].min() >= 29.99e-6
-                    and rr[:, 0].max() <= 55.01e-6,
+                    and rr[:, 0].min() >= (low - 0.01) * 1e-6
+                    and rr[:, 0].max() <= (high + 0.01) * 1e-6,
                     "Invalid physical taper",
                 )
                 require(
@@ -203,6 +244,13 @@ def validate(arm, rest):
                         and np.all(weights == weights[:, :1]),
                         "Invalid guide interpolation",
                     )
+                    if expected_guides is not None:
+                        gi, gw = expected_guides[name]
+                        require(
+                            np.array_equal(guides[:, 0], gi[strand])
+                            and np.array_equal(weights[:, 0], gw[strand]),
+                            "Serialized XPBD weights differ from the bound guide families",
+                        )
                     pr2 = pure["meshes"][0]["primitives"][pi]
                     require(
                         pr2["mode"] == 1

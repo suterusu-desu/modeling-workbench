@@ -1,4 +1,4 @@
-"""Project-bound offline macro-lock authoring, ending at the wire review."""
+"""Project-bound offline macro-lock authoring, with gated strand synthesis and inspection."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,8 @@ from pathlib import Path
 from filelock import FileLock
 
 DEFAULT_CASE = "exports/hair-author-v1/phase1/case.json"
-STAGES = ("ingest", "decompose", "edit", "fit", "inspect")
+PHASE_TWO = ("refine", "synthesize", "export", "render")
+STAGES = ("ingest", "decompose", "edit", "fit", "inspect", *PHASE_TWO)
 
 
 def add_cli(commands):
@@ -52,6 +53,73 @@ def run(root, stage, case=DEFAULT_CASE, operation=None):
         for p in spec["references"].values()
     ):
         raise ValueError("Reference resolves outside the bound workspace")
+    if stage in PHASE_TWO:
+        # Use the approved input only for reading, including when acquiring the stage lock.
+        branch = (folder.parent / "phase2").resolve()
+        if branch == folder or not branch.is_relative_to((root / "exports").resolve()):
+            raise ValueError(
+                "Pass the approved Gate 1 case and a distinct Phase 2 destination"
+            )
+        branch.mkdir(exist_ok=True)
+        with FileLock(str(branch / ".author-stage.lock"), timeout=10):
+            if stage == "refine":
+                from .geometry import digest
+                from .native_editor import build_blend, verify_blend
+                from .refinement import refine
+
+                result = refine(branch, baseline=folder)
+                scene = branch / "locks.blend"
+                witness = branch / "guide-scene.json"
+                current = json.loads(witness.read_text()) if witness.exists() else {}
+                if (
+                    current.get("revision") != result["frozen_revision"]
+                    or not scene.exists()
+                    or digest(scene) != current.get("sha256")
+                ):
+                    build_blend(branch)
+                    verification = verify_blend(branch)
+                    witness.write_text(
+                        json.dumps(
+                            {
+                                "revision": verification["original_revision"],
+                                "sha256": digest(scene),
+                            },
+                            indent=2,
+                        )
+                    )
+                from .showdown import publish_guides
+
+                publish_guides(branch, result)
+                return result
+            from .edits import read_state
+            from .geometry import digest
+
+            proof = json.loads((branch / "refinement-report.json").read_text())
+            if not (
+                proof["qualified"]
+                and proof["frozen_sha256"] == digest(branch / "locks.json")
+                and proof["frozen_revision"] == read_state(branch)[2]
+            ):
+                raise ValueError(
+                    "Guide clearance and all held-out improvements must pass on this revision"
+                )
+            settings = json.loads((branch / "case.json").read_text())
+            for name in ("native_poses", "groom_contract", "studio", "rim_reference"):
+                if name in settings and not Path(settings[name]).resolve(
+                    strict=True
+                ).is_relative_to(root):
+                    raise ValueError(f"{name} resolves outside the character workspace")
+            if stage == "synthesize":
+                from .synthesis import synthesize
+
+                return synthesize(branch)
+            if stage == "export":
+                from .export import export
+
+                return export(branch)
+            from .photography import render
+
+            return render(branch)
     with FileLock(str(folder / ".author-stage.lock"), timeout=10):
         if stage == "ingest":
             from .fields import ingest_fields

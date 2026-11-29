@@ -99,7 +99,7 @@ def hair_material(silver=False):
     return material
 
 
-def validated_fibers(archive, name):
+def validated_fibers(archive, name, root_radius_range=(30e-6, 55e-6)):
     points, radii, silver = (archive[name + k] for k in ("", "_radius", "_silver"))
     if (
         points.ndim != 3
@@ -112,8 +112,8 @@ def validated_fibers(archive, name):
         or not np.isfinite(radii).all()
         or (radii <= 0).any()
         or (np.diff(radii, axis=1) > 1e-11).any()
-        or radii[:, 0].min() < 29.999e-6
-        or radii[:, 0].max() > 55.001e-6
+        or radii[:, 0].min() < root_radius_range[0] - 1e-9
+        or radii[:, 0].max() > root_radius_range[1] + 1e-9
     ):
         raise ValueError(
             f"Invalid physical strand points, taper, pigment, or root radii in {name}"
@@ -121,13 +121,14 @@ def validated_fibers(archive, name):
     return points, radii, silver
 
 
-def add_groom(archive):
+def add_groom(archive, materials=None, root_radius_ranges=None):
     import bpy
 
-    materials = (hair_material(), hair_material(True))
+    materials = materials or (hair_material(), hair_material(True))
     objects = {}
     for name in GROUPS:
-        points, radii, silver = validated_fibers(archive, name)
+        bounds = (root_radius_ranges or {}).get(name, (30e-6, 55e-6))
+        points, radii, silver = validated_fibers(archive, name, bounds)
         curves = bpy.data.hair_curves.new(name)
         curves.add_curves([points.shape[1]] * len(points))
         curves.set_types(type="POLY")

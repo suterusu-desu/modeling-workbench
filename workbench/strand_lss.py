@@ -89,7 +89,7 @@ def json_file(path, data):
 
 
 class LineAsset:
-    def __init__(self):
+    def __init__(self, materials=None):
         self.bin = bytearray()
         self.doc = {
             "asset": {"version": "2.0", "generator": "modeling-workbench"},
@@ -103,7 +103,7 @@ class LineAsset:
             "scenes": [{"nodes": []}],
             "scene": 0,
         }
-        for name, params in [
+        for name, params in materials or [
             ("Charcoal", MATERIAL),
             (
                 "Weathered silver",
@@ -153,18 +153,24 @@ class LineAsset:
         self.bin.extend(memoryview(arr).cast("B"))
         return len(self.doc["accessors"]) - 1
 
-    def group(self, name, data, bindings, *, portable, first_strand):
+    def group(self, name, data, bindings, *, portable, first_strand, material_ids=None):
         p = data[name]
         n, k = p.shape[:2]
         pr = []
-        for material in range(2 if name != "Guides" else 1):
-            ids = (
-                np.arange(n, dtype="u4")
-                if name == "Guides"
-                else np.flatnonzero(data[name + "_silver"] == bool(material)).astype(
-                    "u4"
-                )
+        if material_ids is None:
+            material_ids = (
+                data[name + "_silver"].astype("i4")
+                if name != "Guides"
+                else np.zeros(n, "i4")
             )
+        if (
+            np.shape(material_ids) != (n,)
+            or np.min(material_ids) < 0
+            or np.max(material_ids) >= len(self.doc["materials"])
+        ):
+            raise ValueError("Invalid strand material partition")
+        for material in np.unique(material_ids).tolist():
+            ids = np.flatnonzero(material_ids == material).astype("u4")
             if not len(ids):
                 continue
             # RTXCR's standalone reference repeats adjacent segment endpoints in a nonindexed line list.
@@ -192,6 +198,13 @@ class LineAsset:
                 if name != "Guides":
                     per_strand["_GUIDES"] = bindings[0][ids]
                     per_strand["_GUIDE_WEIGHTS"] = bindings[1][ids]
+                for key, suffix in (
+                    ("_LAYER", "_layer"),
+                    ("_ROUGHNESS", "_roughness"),
+                    ("_PIGMENT", "_pigment"),
+                ):
+                    if name + suffix in data:
+                        per_strand[key] = data[name + suffix][ids]
                 for key, values in per_strand.items():
                     attrs[key] = self.array(np.repeat(values, count, axis=0))
                 start = (np.arange(len(ids), dtype="u4") * k)[:, None] + np.arange(
@@ -237,14 +250,20 @@ class LineAsset:
                 f.write(self.bin)
 
 
-def export(arm, rest, config):
+def export(arm, rest, config, *, bindings=None, materials=None, material_ids=None):
     arm = Path(arm)
     with np.load(arm / "bound.npz") as loaded:
         data = dict(loaded)
-    guide = guide_neighbours(rest["xyz"], rest["triangles"], data)
+    guide = (
+        bindings
+        if bindings is not None
+        else guide_neighbours(rest["xyz"], rest["triangles"], data)
+    )
+    if material_ids is None:
+        material_ids = {}
     folder = arm / "rtxcr"
     folder.mkdir(exist_ok=True)
-    combined = LineAsset()
+    combined = LineAsset(materials)
     summary = {}
     offset = 0
     for name in GROUPS:
@@ -261,10 +280,18 @@ def export(arm, rest, config):
             guide.get(name),
             portable=False,
             first_strand=summary[name]["firstStrand"],
+            material_ids=material_ids.get(name),
         )
         if name != "Guides":
-            portable = LineAsset()
-            portable.group(name, data, None, portable=True, first_strand=0)
+            portable = LineAsset(materials)
+            portable.group(
+                name,
+                data,
+                None,
+                portable=True,
+                first_strand=0,
+                material_ids=material_ids.get(name),
+            )
             portable.save(folder / (name + ".gltf"))
             offset += shape[0]
     combined.save(arm / "groom.glb")
@@ -289,7 +316,10 @@ def export(arm, rest, config):
             "trianglesSHA256": tri_hash,
             "binding": "p0 + e*(p1-p0) + f*(p2-p0) + n*unitNormal",
         },
-        "guideInterpolation": "three shortest root paths on the LOD0 surface graph, inverse distance squared",
+        "guideInterpolation": config.get(
+            "guideInterpolation",
+            "three shortest root paths on the LOD0 surface graph, inverse distance squared",
+        ),
         "lod": config["lod"],
         "simulation": config["simulation"],
         "collisionCapsules": config["collisionCapsules"],
@@ -297,6 +327,8 @@ def export(arm, rest, config):
         "fallbackIncluded": False,
         "encoding": "Bureau uint32 attribute profile. Core glTF exchange files live under rtxcr/.",
     }
+    if "physicalLayers" in config:
+        manifest["physicalLayers"] = config["physicalLayers"]
     json_file(arm / "groom.json", manifest)
     return manifest
 
