@@ -14,7 +14,7 @@ h1{font-size:2.2rem}h2{font-size:1.3rem}section{margin:2rem 0}img{max-width:100%
 button{background:none;border:0;padding:0;color:inherit;cursor:zoom-in;text-align:left}figcaption{margin:.4em 0}
 figure{margin:0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:1em}
 dialog{width:95vw;max-width:none;height:92vh;border:0;background:#111;color:white}dialog main{height:90%;overflow:auto}
-dialog img{max-width:none}dialog button{padding:.5em;font-size:1em;cursor:pointer}dialog::backdrop{background:#000b}
+dialog img{max-width:none}dialog button{padding:.5em;font-size:1em;cursor:pointer}dialog::backdrop{background:#000b}td,th{text-align:left;padding:.35em .8em}th{border-bottom:1px solid #666}
 """
 SCRIPT = """
 const d=document.querySelector('dialog'), full=d.querySelector('img');
@@ -42,11 +42,19 @@ def _source(folder, relative, embedded):
 
 
 def publish_gallery(
-    folder, groups, summary, *, title="Damp hair · Gate 2", basename="review"
+    folder,
+    groups,
+    summary,
+    *,
+    title="Damp hair · Gate 2",
+    basename="review",
+    table=None,
 ):
     """Groups are (section title, [(public caption, project-relative image)])."""
     folder = Path(folder).resolve(strict=True)
     labels = [title, summary]
+    if table:
+        labels.extend(str(value) for row in table for value in row)
     for heading, images in groups:
         labels.extend([heading, *(label for label, _ in images)])
     if any(
@@ -74,8 +82,19 @@ def publish_gallery(
             sections.append(
                 f'<section><h2>{html.escape(heading)}</h2><div class="grid">{"".join(figures)}</div></section>'
             )
+        measurements = ""
+        if table:
+            rows = []
+            for index, row in enumerate(table):
+                tag = "td" if index else "th"
+                rows.append(
+                    "<tr>"
+                    + "".join(f"<{tag}>{html.escape(str(v))}</{tag}>" for v in row)
+                    + "</tr>"
+                )
+            measurements = "<table>" + "".join(rows) + "</table>"
         markup = f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{html.escape(title)}</title><style>{STYLE}</style><h1>{html.escape(title)}</h1><p>{html.escape(summary)}</p>
+<title>{html.escape(title)}</title><style>{STYLE}</style><h1>{html.escape(title)}</h1><p>{html.escape(summary)}</p>{measurements}
 {"".join(sections)}<dialog><button>Close</button> <strong></strong><main><img alt=""></main></dialog><script>{SCRIPT}</script></html>"""
         output = folder / name
         tmp = output.with_suffix(".tmp")

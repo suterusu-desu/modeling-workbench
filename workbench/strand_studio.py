@@ -150,8 +150,8 @@ def add_groom(archive, materials=None, root_radius_ranges=None):
 OVERHEAD_FAR_M = 1.136
 
 
-def overhead_clearance(archive):
-    """Return the far-plane clearance of every swept strand and its radius in metres."""
+def overhead_depth(archive):
+    """Measure the furthest swept strand extent along the overhead camera axis."""
     target, _, yaw, pitch = VIEWS["top-part"]
     yaw, pitch = map(math.radians, (yaw, pitch))
     unit = np.array(
@@ -166,6 +166,12 @@ def overhead_clearance(archive):
         float(np.max((origin - archive[key]) @ unit + archive[key + "_radius"]))
         for key in GROUPS
     )
+    return furthest
+
+
+def overhead_clearance(archive):
+    """Return the margin of the standard studio far plane over a complete groom."""
+    furthest = overhead_depth(archive)
     if furthest >= OVERHEAD_FAR_M:
         raise ValueError(f"Top camera cuts a hair strand at {furthest:.6f} m")
     return OVERHEAD_FAR_M - furthest

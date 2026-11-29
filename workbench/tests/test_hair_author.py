@@ -256,3 +256,27 @@ def test_profile_union_does_not_double_credit_hidden_sections():
     view.vote = np.array([[1.0, 1.0, -1.0]])
     assert view.score(np.array([0, 1])) == 1
     assert view.score(np.array([1, 2])) == -1
+
+
+def test_silhouette_exception_requires_exact_revision_and_clear_wires(tmp_path):
+    import json
+
+    from workbench.hair_author.pipeline import authorized_guides
+
+    proof = {
+        "qualified": False,
+        "frozen_revision": "a",
+        "prerequisites": {"clearance": True},
+        "heldout": {"rear": {"iou_delta": -0.003, "orientation_delta_deg": -1}},
+    }
+    assert not authorized_guides(tmp_path, proof)
+    (tmp_path / "guide-acceptance.json").write_text(
+        json.dumps({"revision": "a", "accepted_silhouette_deltas": {"rear": -0.003}})
+    )
+    assert authorized_guides(tmp_path, proof)
+    assert not authorized_guides(tmp_path, dict(proof, frozen_revision="b"))
+    assert not authorized_guides(
+        tmp_path, dict(proof, prerequisites={"clearance": False})
+    )
+    proof["heldout"]["rear"]["orientation_delta_deg"] = 1
+    assert not authorized_guides(tmp_path, proof)

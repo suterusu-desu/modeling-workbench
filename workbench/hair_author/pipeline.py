@@ -10,6 +10,28 @@ PHASE_TWO = ("refine", "synthesize", "export", "render")
 STAGES = ("ingest", "decompose", "edit", "fit", "inspect", *PHASE_TWO)
 
 
+def authorized_guides(branch, proof):
+    """A private owner decision may waive named silhouette deltas on one frozen revision."""
+    if not all(proof["prerequisites"].values()):
+        return False
+    if proof["qualified"]:
+        return True
+    path = branch / "guide-acceptance.json"
+    if not path.is_file():
+        return False
+    approval = json.loads(path.read_text())
+    if approval.get("revision") != proof["frozen_revision"]:
+        return False
+    failures = {
+        n: v["iou_delta"] for n, v in proof["heldout"].items() if v["iou_delta"] <= 0
+    }
+    return (
+        bool(failures)
+        and failures == approval.get("accepted_silhouette_deltas")
+        and all(v["orientation_delta_deg"] < 0 for v in proof["heldout"].values())
+    )
+
+
 def add_cli(commands):
     stages = commands.add_parser(
         "hair", help="Author and inspect measured macro hair locks"
@@ -96,7 +118,7 @@ def run(root, stage, case=DEFAULT_CASE, operation=None):
 
             proof = json.loads((branch / "refinement-report.json").read_text())
             if not (
-                proof["qualified"]
+                authorized_guides(branch, proof)
                 and proof["frozen_sha256"] == digest(branch / "locks.json")
                 and proof["frozen_revision"] == read_state(branch)[2]
             ):

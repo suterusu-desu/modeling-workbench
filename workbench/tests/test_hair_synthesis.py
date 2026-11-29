@@ -334,3 +334,170 @@ def test_calibrated_base_with_small_neutral_optical_variants(authored):
         np.testing.assert_array_equal(
             ids[group] == len(palette) - 1, data[group + "_silver"]
         )
+
+
+def test_synthesis_fingerprints_revision_named_face_labels(tmp_path):
+    from workbench.hair_author.geometry import FIT_VIEWS
+    from workbench.hair_author.synthesis import sha, source_fingerprint
+
+    name = "face-labels.afa3.npy"
+    (tmp_path / "refs").mkdir()
+    for view in FIT_VIEWS:
+        for suffix in ("mask.png", "orientation.npy", "confidence.npy"):
+            (tmp_path / "refs" / f"{view}_{suffix}").touch()
+    (tmp_path / "cameras.json").touch()
+    for filename in (
+        "locks.json",
+        "hairline_density.png",
+        "parting.json",
+        "scalp-flow-uv.npy",
+        "geometry.npz",
+        "appearance-calibration.json",
+        "refinement-report.json",
+        name,
+    ):
+        (tmp_path / filename).write_bytes(filename.encode())
+    f = source_fingerprint(tmp_path, {"face_labels": name})
+    assert f[name] == sha(tmp_path / name)
+    assert "face-labels.npy" not in f
+    with pytest.raises(ValueError, match="this authoring folder"):
+        source_fingerprint(tmp_path, {"face_labels": "../face-labels.npy"})
+
+
+def test_photo_boundary_biases_dense_core_inside_the_seen_hair():
+    from workbench.hair_author.bundle_paths import BundleSupport
+
+    guide = BundleSupport.__new__(BundleSupport)
+    matrix = np.array([[1000.0, 0, 0, 32], [0, 1000.0, 0, 32]])
+    camera = {"projection": matrix, "toward_camera": [0, 0, 1]}
+    _, x = np.mgrid[:65, :65]
+    signed = (x - 32) * 0.001
+    guide.views = [
+        (
+            camera,
+            matrix[:, :3],
+            1000.0,
+            signed,
+            np.ones_like(signed),
+            np.zeros_like(signed),
+            [0, 0, 65, 65],
+            np.zeros_like(signed),
+        )
+    ]
+    p = np.column_stack((np.zeros(10), np.linspace(-0.01, 0.01, 10), np.zeros(10)))
+    lateral = np.broadcast_to([1.0, 0, 0], p.shape)
+    radial = np.broadcast_to([0.0, 0, 1], p.shape)
+    delta, edge = guide.interior(
+        p, lateral, radial, np.full(10, 0.010), np.full(10, 0.002)
+    )
+    assert np.all(delta[:, 0] > 0.007) and np.all(edge > 0.95)
+    np.testing.assert_allclose(delta[:, 1:], 0)
+    p[:, 2] = -0.005
+    hidden, _ = guide.interior(
+        p, lateral, radial, np.full(10, 0.01), np.full(10, 0.002)
+    )
+    np.testing.assert_allclose(hidden, 0)
+
+
+def test_source_cross_sections_keep_actual_carrier_diameter_in_metres():
+    from workbench.hair_author.bundle_paths import BundleSupport
+    from workbench.hair_author.envelopes import directions
+
+    y = np.linspace(0, 0.09, 36)
+    ring = np.linspace(0, 2 * np.pi, 18, endpoint=False)
+    tube = np.stack(
+        np.broadcast_arrays(
+            0.006 + 0.002 * np.cos(ring)[None],
+            y[:, None],
+            0.006 + 0.0015 * np.sin(ring)[None],
+        ),
+        axis=-1,
+    )
+    corners = np.arange(tube.shape[0] * tube.shape[1]).reshape(tube.shape[:2])
+    a, b, c, d = (
+        corners[:-1],
+        corners[1:],
+        np.roll(corners[1:], -1, axis=1),
+        np.roll(corners[:-1], -1, axis=1),
+    )
+    faces = np.concatenate(
+        (
+            np.stack((a, b, c), axis=-1).reshape(-1, 3),
+            np.stack((a, c, d), axis=-1).reshape(-1, 3),
+        )
+    )
+    triangles = tube.reshape(-1, 3)[faces]
+    guide = BundleSupport.__new__(BundleSupport)
+    guide.patches = {3: (triangles.mean(1), triangles)}
+    guide.views = []
+    p = np.column_stack(
+        (np.zeros(20), np.linspace(0.001, 0.089, 20), np.full(20, 0.006))
+    )
+    lock = {
+        "lock_id": 3,
+        "role": "main",
+        "points_m": p,
+        "twist_rad": np.zeros(20),
+        "width_mm": np.full(20, 50.0),
+        "thickness_mm": np.full(20, 15.0),
+    }
+    tracks, _, _ = guide.sections(
+        lock, np.array([0.0, 0.045, -0.06]), np.array([[-0.8, 0], [0, 0.3], [0.8, 0]])
+    )
+    lateral, radial = directions(p, np.array([0.0, 0.045, -0.06]))
+    xyz = (
+        p[:, None]
+        + tracks[:, :, 0, None] * lateral[:, None]
+        + tracks[:, :, 1, None] * radial[:, None]
+    )
+    middle = xyz[5:-4]
+    assert middle[:, :, 0].min() >= 0.004 and middle[:, :, 0].max() <= 0.008
+    assert np.max(np.ptp(middle[:, :, 0], axis=1)) < 0.0041
+
+
+def test_crossing_between_seated_stations_routes_around_raised_fold(tmp_path):
+    from workbench.hair_author.synthesis import seat_native_profiles
+    from workbench.strand_clearance import Probe, check
+
+    floor = np.array(
+        [[-0.04, -0.03, 0], [0.04, -0.03, 0], [0.04, 0.03, 0], [-0.04, 0.03, 0]]
+    )
+    # A closed 2-mm-wide ridge represents a pinna. Both chord endpoints start
+    # outside the ridge, while its centre passes entirely through it.
+    base = np.array(
+        [[-0.001, -0.02, 0], [0.001, -0.02, 0], [0.001, 0.02, 0], [-0.001, 0.02, 0]]
+    )
+    xyz = np.vstack((floor, base, base + [0, 0, 0.012])).astype("f4")
+    sides = [[0, 1, 2], [0, 2, 3], [8, 9, 10], [8, 10, 11]]
+    for i in range(4):
+        a, b = 4 + i, 4 + (i + 1) % 4
+        sides.extend(([a, b, b + 4], [a, b + 4, a + 4]))
+    tri = np.array(sides, "i4")
+    p = np.array(
+        [
+            [
+                [-0.036, 0, 0],
+                [-0.026, 0, 0.004],
+                [-0.014, 0, 0.004],
+                [0.014, 0, 0.004],
+                [0.024, 0, 0.004],
+                [0.032, 0, 0.004],
+            ]
+        ],
+        "f4",
+    )
+    rad = np.linspace(40e-6, 2e-6, 6, dtype="f4")[None]
+    host = np.array([1], "u4")
+    probe = Probe(tmp_path)
+    assert check(probe, p, rad, host, xyz, tri)[0].any()
+    data = {}
+    for g in ("HairMain", "Guides"):
+        data[g] = p.copy()
+        data[g + "_radius"] = rad
+        data[g + "_host"] = host
+        data[g + "_layer"] = np.ones(1, "u1")
+    seat_native_profiles(
+        data, {"xyz": xyz, "triangles": tri}, probe, np.array([0, 0, -0.15])
+    )
+    np.testing.assert_array_equal(data["HairMain"][:, 0], p[:, 0])
+    assert not check(probe, data["HairMain"], rad, host, xyz, tri)[0].any()

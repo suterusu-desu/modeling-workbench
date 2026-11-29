@@ -114,7 +114,31 @@ def calibrated_fibers(archive, calibration):
     return objects
 
 
-def native_run(folder, destination, preview=False):
+def studio_angle(name, cams):
+    """Turn the neutral softboxes with the view as in a turntable photo booth."""
+    if name in RIMS or name in POSES:
+        return 0.0
+    if name in MATCHED:
+        return np.deg2rad(cams[MATCHED[name]]["yaw_deg"])
+    if name == "macro-back-clumps":
+        return np.pi
+    return np.deg2rad(studio.VIEWS[name][2])
+
+
+def orient_lights(lights, transforms, angle):
+    from mathutils import Matrix, Vector
+
+    pivot = Vector(studio.PORTRAIT[0])
+    turn = (
+        Matrix.Translation(pivot)
+        @ Matrix.Rotation(float(angle), 4, "Z")
+        @ Matrix.Translation(-pivot)
+    )
+    for light in lights:
+        light.matrix_world = turn @ transforms[light]
+
+
+def native_run(folder, destination, preview=False, requested=None):
     import bpy
     from mathutils import Vector
 
@@ -129,7 +153,7 @@ def native_run(folder, destination, preview=False):
         raise ValueError("Cycles OptiX device is unavailable")
     scene.render.engine = "CYCLES"
     size = 640 if preview else 1254
-    samples = 16 if preview else 48
+    samples = 20 if preview else 160
     scene.render.resolution_x = scene.render.resolution_y = size
     scene.render.resolution_percentage = 100
     scene.render.pixel_aspect_x = scene.render.pixel_aspect_y = 1
@@ -145,6 +169,7 @@ def native_run(folder, destination, preview=False):
     lights = {
         light: light.data.energy for light in scene.objects if light.type == "LIGHT"
     }
+    transforms = {light: light.matrix_world.copy() for light in lights}
     frames = {}
     # Re-evaluate both poses from DNA before any proof is photographed.
     studio.pose_assets(floor, out)
@@ -159,6 +184,9 @@ def native_run(folder, destination, preview=False):
             np.array_equal(poses[k], qualified[k]) for k in poses
         ):
             raise ValueError("Native replay differs from qualified motion coordinates")
+        furthest = studio.overhead_depth(src)
+        top_far_clip = max(studio.OVERHEAD_FAR_M, furthest + 0.005)
+        far_plane_margin = top_far_clip - furthest
         calibrated_fibers(src, read(folder / "appearance-calibration.json"))
 
         def verify_pose(tag):
@@ -175,10 +203,17 @@ def native_run(folder, destination, preview=False):
             if preview
             else (*MATCHED, "top-part", *RIMS, *MACROS, *POSES)
         )
+        if requested is not None:
+            if not set(requested) <= set(views):
+                raise ValueError("Unknown photographic view")
+            views = tuple(requested)
         for name in views:
             if name in POSES:
                 pose_reports[name] = verify_pose(name)
             box = set_camera(scene, name, cams)
+            if name == "top-part":
+                scene.camera.data.clip_end = top_far_clip
+            orient_lights(lights, transforms, studio_angle(name, cams))
             wall.hide_render = name not in RIMS
             for light, energy in lights.items():
                 ratio = {
@@ -195,6 +230,7 @@ def native_run(folder, destination, preview=False):
             bpy.context.view_layer.update()
             frames[name] = {
                 "source_box": box,
+                "neutral_light_yaw_deg": float(np.rad2deg(studio_angle(name, cams))),
                 "camera_world": np.asarray(scene.camera.matrix_world).tolist(),
                 "ortho_width": scene.camera.data.ortho_scale,
                 "watts": {l.name: l.data.energy for l in lights},
@@ -240,6 +276,7 @@ def native_run(folder, destination, preview=False):
         "seed": 2087,
         "width": size,
         "display": scene.view_settings.view_transform,
+        "overhead_far_clip_margin_mm": far_plane_margin * 1000,
     }
     (out / "photography.json").write_text(json.dumps(receipt, indent=2))
 

@@ -21,7 +21,7 @@ LAYERS = ("underfill", "main", "front", "back")
 
 @dataclass(frozen=True)
 class Budget:
-    underfill: int = 21000
+    underfill: int = 24500
     main: int = 53500
     front: int = 3350
     back: int = 2420
@@ -217,11 +217,11 @@ def escape_arcs(
 ):
     """Arc outside each lock envelope, including pairs/triples sharing a flight path."""
     n, k = shaft.shape[:2]
-    selected = rng.random(n) < 0.056
+    selected = rng.random(n) < 0.050
     family = np.full(n, -1, "i4")
     amplitude = np.zeros(n)
     t = np.linspace(0, 1, k)
-    ramp = np.sin(np.pi * t * 0.86) ** 1.3
+    ramp = np.sin(np.pi * ease((t - 0.27) / 0.76) * 0.82) ** 1.5
     leader = np.arange(n)
     for ci in np.unique(clump[selected]):
         ix = np.flatnonzero(selected & (clump == ci))
@@ -240,7 +240,7 @@ def escape_arcs(
     active = np.flatnonzero(selected)
     if len(active):
         unique = np.unique(leader[active])
-        amplitude[unique] = rng.uniform(0.005, 0.0195, len(unique))
+        amplitude[unique] = 0.005 + 0.0145 * rng.beta(1.15, 3.8, len(unique))
         amplitude[active] = amplitude[leader[active]]
         source = leader[active]
         original = shaft[active].copy()
@@ -264,7 +264,11 @@ def escape_arcs(
     return selected, family, amplitude.astype("f4")
 
 
-def macro(lock, layout, counts, fol, center, k, rng, guide=False):
+def macro(
+    lock, layout, counts, fol, center, k, rng, guide=False, sections=None, support=None
+):
+    from scipy.interpolate import PchipInterpolator
+
     p = np.array(lock["points_m"])
     s = arc(p)
     s /= s[-1]
@@ -282,10 +286,12 @@ def macro(lock, layout, counts, fol, center, k, rng, guide=False):
     t = np.linspace(0, 1, k)[None, :]
     # Each wet bundle has a coherent tip length, low-frequency twist and wave phase.
     extent = np.clip(layout[clus, 3] + rng.normal(0, 0.026, (n,)), 0.79, 1.025)
-    u = np.minimum(t * extent[:, None], 1)
-    axis = interpolate(s, p, u)
+    arc_sample = np.repeat(t, n, axis=0)
+    arc_sample[:, 1:-1] += rng.uniform(-0.34, 0.34, (n, k - 2)) / (k - 1)
+    u = np.minimum(arc_sample * extent[:, None], 1)
+    axis = PchipInterpolator(s, p)(u)
     axis += (
-        np.maximum(0, t * extent[:, None] - 1)[:, :, None]
+        np.maximum(0, arc_sample * extent[:, None] - 1)[:, :, None]
         * (p[-1] - p[-2])
         / (s[-1] - s[-2])
     )
@@ -295,8 +301,21 @@ def macro(lock, layout, counts, fol, center, k, rng, guide=False):
     h = interpolate(s, wb, u)
     ph = layout[clus, 2, None]
     twist = 0.17 * np.sin(2 * np.pi * u + ph) * np.sin(np.pi * u)
-    cx = layout[clus, 0, None]
-    cy = layout[clus, 1, None]
+    section_xy = np.empty((n, k, 2))
+    if sections is None:
+        section_xy[:] = layout[clus, None, :2]
+        border = np.zeros_like(u)
+    else:
+        tracks, edge_shift, border = sections
+        border = interpolate(s, border, u)
+        axis += interpolate(s, edge_shift, u) * ease(u / 0.22)[:, :, None]
+        for j in range(len(layout)):
+            pick = clus == j
+            physical = PchipInterpolator(s, tracks[:, j], axis=0)(u[pick])
+            section_xy[pick] = physical / np.maximum(
+                0.0001, np.stack((w[pick], h[pick]), axis=-1)
+            )
+    cx, cy = section_xy[:, :, 0], section_xy[:, :, 1]
     # Local spread collapses into an individual bundle tip from 55% onward.
     pinch = 1 - 0.92 * ease((u - 0.55) / 0.45)
     radial = np.sqrt(rng.random(n))[:, None]
@@ -308,18 +327,62 @@ def macro(lock, layout, counts, fol, center, k, rng, guide=False):
     gy = (cx * np.sin(twist) + cy * np.cos(twist)) + spread * radial * np.sin(
         angle
     ) * pinch
-    lift = ease(u / 0.18)
+    # Independent long and short waves rotate the daughter tangents inside the
+    # parent profile. Linear stations sample different points on each smooth arc.
+    metres = u * arc(p)[-1]
+    strand_phase = rng.uniform(0, 2 * np.pi, (n, 1))
+    strand_length = rng.uniform(0.022, 0.054, (n, 1))
+    parent_length = 0.046 + 0.012 * np.cos(ph)
+    strand_wave = 2 * np.pi * metres / strand_length + strand_phase
+    parent_wave = 2 * np.pi * metres / parent_length + ph
+    varying = np.sin(np.pi * np.minimum(u / 1.03, 1)) ** 0.58
+
+    # Cap slopes in physical space. Scaling a short wave by a 50-mm crown width
+    # introduced >70-degree bends on broad sections with the same intended flow.
+    def amplitude(frac, span, period, slope):
+        return np.minimum(frac, period * slope / (2 * np.pi * np.maximum(span, 1e-6)))
+
+    gx += varying * (
+        amplitude(0.21, w, parent_length, 0.17) * np.sin(parent_wave)
+        + amplitude(0.13, w, strand_length, 0.10) * np.sin(strand_wave)
+    )
+    gy += varying * (
+        amplitude(0.30, h, parent_length, 0.16) * np.cos(parent_wave + 0.47)
+        + amplitude(0.20, h, strand_length, 0.085) * np.cos(strand_wave)
+    )
+    lift = ease(u / 0.13)
     shaft = (
         axis + (A * (gx * w)[:, :, None] + B * (gy * h)[:, :, None]) * lift[:, :, None]
     )
     attachments = fol.jitter(ids, rng)
     root = attachments[3]
     normal = fol.n[ids]
-    shaft += (root - shaft[:, 0])[:, None, :] * (1 - ease(u / 0.39))[:, :, None]
+    shaft += (root - shaft[:, 0])[:, None, :] * (1 - ease(u / 0.29))[:, :, None]
     shaft += (
         normal[:, None, :]
         * (0.003 * np.sin(np.pi * np.minimum(1, u / 0.35)))[:, :, None]
     )
+    if sections is not None and lock["role"] != "hero_wisp":
+        # Seat the dense part of a visible rim along its measured hairline.
+        influence = np.maximum(
+            (1 - ease(u / 0.24)) * 0.70,
+            border**1.4 * (1 - ease((u - 0.67) / 0.26)) * 0.90,
+        )
+        pick = influence > 0.10
+        _, near = fol.tree.query(shaft[pick])
+        nr = fol.n[near]
+        high = ((shaft[pick] - fol.p[near]) * nr).sum(1)
+        shaft[pick] -= (
+            nr
+            * (
+                influence[pick]
+                * np.maximum(0, high - 0.0008 - 0.0014 * ease(u[pick] / 0.30))
+            )[:, None]
+        )
+    if support is not None:
+        from .photo_flow import apply_photo_flow
+
+        shaft = apply_photo_flow(shaft, root, lock, support)
     output = metadata(
         shaft, attachments, 1, lock["lock_id"], clus, np.zeros(n, bool), rng
     )
@@ -332,6 +395,10 @@ def macro(lock, layout, counts, fol, center, k, rng, guide=False):
             family,
             amplitude,
         )
+    if not guide and fly.any():
+        output["_radius"][fly] *= np.minimum(1, 37.0e-6 / output["_radius"][fly, 0])[
+            :, None
+        ]
     shaft[:, 0] = root
     output[""] = shaft.astype("f4")
     return output
@@ -363,11 +430,13 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
     axis = np.where((axis * preferred).sum(1)[:, None] < 0, -axis, axis)
     tangent = unit(axis * fol.conf[ids, None] + preferred * (1 - fol.conf[ids, None]))
     tangent = unit(tangent - normal * (tangent * normal).sum(1)[:, None])
-    cross = unit(np.cross(normal, tangent))
     # Part crossing occurs locally at the ridge, not by stripping out follicles.
     if layer == 0:
         opposite = (fol.part_dist[ids] < 0.008) & (rng.random(n) < 0.31)
         tangent[opposite] *= -1
+        if hasattr(fol, "underfill_tangent"):
+            tangent = fol.underfill_tangent(ids, tangent, normal, rng)
+    cross = unit(np.cross(normal, tangent))
     xi = np.linspace(0, 1, 7)[None, :]
     length = rng.uniform(
         *(
@@ -441,10 +510,23 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
     return metadata(shaft, attachments, layer, -1, -1, np.zeros(n, bool), rng)
 
 
-def assemble(rest, locks, origin, density, flow, part, budget=Budget(), roughness=0.21):
+def assemble(
+    rest,
+    locks,
+    origin,
+    density,
+    flow,
+    part,
+    budget=Budget(),
+    roughness=0.21,
+    *,
+    support=None,
+    training_folder=None,
+):
     """Numerical authoring entry. Fixture budgets are accepted here for cheap known-geometry tests."""
     rng = np.random.default_rng(budget.seed)
     fol = Follicles(rest, density, flow, part, max(12000, budget.render * 5), rng)
+    fol.training_folder = training_folder
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
     mass = []
     layouts = []
@@ -455,6 +537,26 @@ def assemble(rest, locks, origin, density, flow, part, budget=Budget(), roughnes
         if lock["role"] == "hero_wisp":
             weight = max(0.02, weight) * 0.65
         mass.append(weight)
+    if support is not None:
+        # Allocate for the original *visible* physical breadth represented by the
+        # lock, including thin nape panels whose small thickness suppresses volume.
+        widths = np.array(
+            [
+                support.visible_area[l["lock_id"]]
+                / max(0.012, arc(np.asarray(l["points_m"]))[-1])
+                if l["lock_id"] < len(support.visible_area) and l["role"] != "hero_wisp"
+                else 0
+                for l in locks
+            ]
+        )
+        rates = widths / np.maximum(0.01, mass)
+        visible = rates > 0
+        if visible.any():
+            scale = np.ones(len(mass))
+            scale[visible] = np.clip(
+                rates[visible] / np.median(rates[visible]), 0.55, 2.8
+            )
+            mass = np.array(mass) * (0.50 + 0.50 * scale)
     med = np.median(mass)
     subcounts = []
     for i, lock in enumerate(locks):
@@ -496,14 +598,15 @@ def assemble(rest, locks, origin, density, flow, part, budget=Budget(), roughnes
     )
     per_family = min(4, main_guide_budget // subcounts.sum())
     gcounts = allocation(main_guide_budget, mass, minimum=per_family * subcounts)
-    main = [
-        short_layer(0, budget.underfill, fol, part, locks, probe, budget.points, rng)
-    ]
+    main = []
     guides = [
         short_layer(i, n, fol, part, locks, probe, budget.points, rng)
-        for i, n in zip((0, 2, 3), short_guides)
+        for i, n in zip((2, 3), short_guides[1:])
     ]
     for lock, layout, m, g in zip(locks, layouts, counts, gcounts):
+        sections = (
+            support.sections(lock, origin, layout) if support is not None else None
+        )
         main.append(
             macro(
                 lock,
@@ -513,6 +616,8 @@ def assemble(rest, locks, origin, density, flow, part, budget=Budget(), roughnes
                 origin,
                 budget.points,
                 rng,
+                sections=sections,
+                support=support,
             )
         )
         guides.append(
@@ -525,8 +630,36 @@ def assemble(rest, locks, origin, density, flow, part, budget=Budget(), roughnes
                 budget.points,
                 rng,
                 True,
+                sections=sections,
+                support=support,
             )
         )
+    if training_folder is not None:
+        from .coverage_deficit import underfill
+
+        cover = underfill(
+            fol, part, locks, main, probe, budget.underfill, budget.points, rng
+        )
+        cover_guides = underfill(
+            fol,
+            part,
+            locks,
+            main,
+            probe,
+            int(short_guides[0]),
+            budget.points,
+            rng,
+            guide=True,
+        )
+    else:
+        cover = short_layer(
+            0, budget.underfill, fol, part, locks, probe, budget.points, rng
+        )
+        cover_guides = short_layer(
+            0, short_guides[0], fol, part, locks, probe, budget.points, rng
+        )
+    main.insert(0, cover)
+    guides.insert(0, cover_guides)
     batches = [
         main,
         [short_layer(2, budget.front, fol, part, locks, probe, budget.points, rng)],
@@ -541,6 +674,102 @@ def assemble(rest, locks, origin, density, flow, part, budget=Budget(), roughnes
     for name in GROUPS:
         result[name + "_roughness"] += roughness - 0.21
     return result
+
+
+def seat_native_profiles(data, rest, probe, center=None):
+    """Seat interpolated source sections on the admissible side of the actual host."""
+    from scipy.ndimage import gaussian_filter1d
+
+    from ..skin_transfer import cast
+    from ..strand_clearance import check
+    from .projection import Mesh
+
+    v, t = rest["xyz"], rest["triangles"]
+    shell = Mesh(v, t)
+    if center is None:
+        center = np.median(v, axis=0)
+    counts = {}
+    for name in ("HairMain", "Guides"):
+        selected = np.flatnonzero(data[name + "_layer"] == 1)
+        max_shift = 0.0
+        rerouted = 0
+        adjusted = 0
+        for indices in np.array_split(selected, max(1, len(selected) // 1800)):
+            if not len(indices):
+                continue
+            p = data[name][indices]
+            host = probe.query(v, t, p)
+            tri = v[t[host]]
+            feet, _ = triangle_feet(p.reshape(-1, 3), tri.reshape(-1, 3, 3))
+            normal = unit(
+                np.cross(tri[:, :, 1] - tri[:, :, 0], tri[:, :, 2] - tri[:, :, 0])
+            )
+            signed = ((p - feet.reshape(p.shape)) * normal).sum(2)
+            travel = np.pad(
+                np.cumsum(np.linalg.norm(np.diff(p, axis=1), axis=2), axis=1),
+                ((0, 0), (1, 0)),
+            )
+            margin = np.minimum(0.0009, 0.20 * travel)
+            lack = np.maximum(0, margin - signed)
+            lack[:, 0] = 0
+            smooth = gaussian_filter1d(
+                normal * lack[:, :, None], 0.72, axis=1, mode="nearest"
+            )
+            # Smoothing may ease below the surface at a convex ear rim. Enforce
+            # the original signed clearance after spreading it to adjacent stations.
+            dis = (
+                smooth
+                + normal * np.maximum(0, lack - (smooth * normal).sum(2))[:, :, None]
+            )
+            dis[:, 0] = 0
+            adjusted += int(np.count_nonzero((lack > 1e-6).any(1)))
+            max_shift = max(max_shift, float(np.linalg.norm(dis, axis=2).max()))
+            lifted = p + dis
+            rad = data[name + "_radius"][indices]
+            root_host = data[name + "_host"][indices]
+            # Two points can be individually outside on opposite sides of a thin
+            # ear fold. Resolve the entire obstructed chord on one outward side.
+            for _ in range(2):
+                bad, _ = check(probe, lifted, rad, root_host, v, t)
+                rows, cols = np.nonzero(bad)
+                if not len(rows):
+                    break
+                start = lifted[rows, cols]
+                end = lifted[rows, cols + 1]
+                q = (
+                    start[:, None, :]
+                    + np.linspace(0, 1, 11)[None, :, None] * (end - start)[:, None, :]
+                )
+                direction = unit(q - center)
+                far = np.ptp(v, axis=0).max() * 1.5
+                hits, _, dist = cast(
+                    shell.scene,
+                    (q + far * direction).reshape(-1, 3),
+                    -direction.reshape(-1, 3),
+                )
+                required = (
+                    np.where(hits >= 0, far - dist + 0.0012, 0)
+                    .reshape(q.shape[:2])
+                    .max(1)
+                )
+                outward = np.zeros(lifted.shape[:2])
+                for j in (0, 1):
+                    np.maximum.at(outward, (rows, cols + j), np.maximum(0, required))
+                outward = np.maximum(
+                    outward, gaussian_filter1d(outward, 0.65, axis=1, mode="nearest")
+                )
+                outward[:, 0] = 0
+                raised = unit(lifted - center) * outward[:, :, None]
+                rerouted += len(np.unique(rows[outward[rows, cols + 1] > 0.00001]))
+                lifted += raised
+            data[name][indices] = lifted
+            max_shift = max(max_shift, float(np.linalg.norm(lifted - p, axis=2).max()))
+        counts[name] = {
+            "shafts": adjusted,
+            "chord_reroutes": rerouted,
+            "max_mm": 1000 * max_shift,
+        }
+    return counts
 
 
 def family_keys(data, name):
@@ -644,10 +873,15 @@ def motion(case, rest):
     return result
 
 
-def synthesize(folder):
-    folder = Path(folder)
-    case = json.loads((folder / "case.json").read_text())
-    fingerprint = {
+def source_fingerprint(folder, doc):
+    from .geometry import FIT_VIEWS
+
+    label = doc["face_labels"]
+    if Path(label).name != label:
+        raise ValueError(
+            "Face labels must name the manifest revision in this authoring folder"
+        )
+    return {
         n: sha(folder / n)
         for n in (
             "locks.json",
@@ -655,14 +889,26 @@ def synthesize(folder):
             "parting.json",
             "scalp-flow-uv.npy",
             "geometry.npz",
+            "cameras.json",
+            *(
+                f"refs/{view}_{suffix}"
+                for view in FIT_VIEWS
+                for suffix in ("mask.png", "orientation.npy", "confidence.npy")
+            ),
             "appearance-calibration.json",
-            "face-labels.npy",
+            label,
             "refinement-report.json",
         )
     }
+
+
+def synthesize(folder):
+    folder = Path(folder)
+    case = json.loads((folder / "case.json").read_text())
+    doc = json.loads((folder / "locks.json").read_text())
+    fingerprint = source_fingerprint(folder, doc)
     pose_hash = sha(case["native_poses"])
     dna_hash = sha(case["dna"])
-    doc = json.loads((folder / "locks.json").read_text())
     with np.load(folder / "geometry.npz") as z:
         rest = {k: z[k] for k in ("xyz", "triangles", "uv")}
     density = (
@@ -671,6 +917,19 @@ def synthesize(folder):
     )
     flow = np.load(folder / "scalp-flow-uv.npy")
     part = np.asarray(json.loads((folder / "parting.json").read_text())["points_m"])
+    from .bundle_paths import BundleSupport
+    from .photo_flow import make_photo_flow
+
+    with np.load(folder / "geometry.npz") as geom:
+        volume = (geom["hair_xyz"], geom["hair_tri"])
+        support = BundleSupport(
+            folder,
+            rest,
+            doc["locks"],
+            volume,
+            np.load(folder / doc["face_labels"]),
+        )
+        make_photo_flow(folder, support, volume)
     data = assemble(
         rest,
         doc["locks"],
@@ -678,9 +937,17 @@ def synthesize(folder):
         density,
         flow,
         part,
+        support=support,
+        training_folder=folder,
         roughness=json.loads((folder / "appearance-calibration.json").read_text())[
             "cycles"
         ]["roughness"],
+    )
+    seated = seat_native_profiles(
+        data,
+        rest,
+        Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe"),
+        np.asarray(doc["profile_frame"]["origin_m"]),
     )
     poses = motion(case, rest)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".strand-build-") as tmp:
@@ -694,7 +961,19 @@ def synthesize(folder):
             os.replace(stage / "clearance-candidate.npz", stage / "bound.npz")
         with np.load(stage / "bound.npz") as file:
             data = dict(file)
-        supplemented = repair_sparse_guides(data)
+        try:
+            supplemented = repair_sparse_guides(data)
+        except ValueError as error:
+            hold = {
+                "reason": str(error),
+                "sources": fingerprint,
+                "surface_seat": seated,
+            }
+            for name in ("clearance-candidate.json", "intersection-trim.json"):
+                if (stage / name).exists():
+                    hold[name] = json.loads((stage / name).read_text())
+            atomic(folder / "synthesis-hold.json", json.dumps(hold, indent=2).encode())
+            raise
         if supplemented:
             np.savez(stage / "bound.npz", **data)
         final = qualify(stage, rest, poses)
