@@ -153,6 +153,17 @@ def worker(config):
     else:
         load_asset(Path(job["source"]))
     out = Path(job["output"])
+    if "tripo_raw" in job:
+        from workbench.tripo_workflow import native_raw
+
+        if job["tripo_raw"] == "inspect":
+            result = native_raw.inspect_raw(job.get("seam_mm"))
+        elif job["tripo_raw"] == "photograph":
+            result = native_raw.photograph(job)
+        else:
+            raise ValueError("Unknown raw comparison operation")
+        (config.parent / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf8")
+        return
     if "hero_triangles" in job or "ultra_rig_donor" in job:
         from workbench import hero
 

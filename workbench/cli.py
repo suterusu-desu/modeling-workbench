@@ -49,6 +49,8 @@ def parser():
     app = argparse.ArgumentParser(description=__doc__)
     commands = app.add_subparsers(dest="cmd", required=True)
     from .hair_author.pipeline import add_cli as add_hair_cli
+    from .tripo_workflow.commands import add_cli as add_pack_cli
+    add_pack_cli(commands)
     add_hair_cli(commands)
     skills.add_cli(commands)
     commands.add_parser("doctor", help="Locate and execute Blender")
@@ -169,6 +171,11 @@ def parser():
 
 
 def execute(args):
+    if args.cmd in {
+        "tripo-pack", "tripo-qa", "tripo-handoff", "tripo-ingest-batch", "tripo-bakeoff"
+    }:
+        from .tripo_workflow.commands import execute as execute_pack
+        return execute_pack(args)
     match args.cmd:
         case "hair":
             from .hair_author.pipeline import run
@@ -281,6 +288,8 @@ def main():
         result = execute(args)
         if result is not None:
             print(json.dumps(result, indent=2, ensure_ascii=True))
+        if args.cmd == "tripo-qa" and not result["passed"]:
+            sys.exit(2)
     except httpx.HTTPError:
         sys.exit(
             "Tripo transport failed. Check account task history before repeating a submission."

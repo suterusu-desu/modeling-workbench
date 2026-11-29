@@ -88,6 +88,16 @@ Fork the accepted Blender scene with `workbench.trials.begin(source, directory)`
 
 [Operator skill](workbench/SKILL.md)
 
+## Original-art reference packs and provider comparisons
+
+Install the `tripo-workflow` extra. Use `workbench tripo-pack PROJECT SLOT init ORIGINAL_ID` to bind the owner's original turnaround. `request sheet` prints the native image-generation prompt and the exact conditioning paths. Save the actual native output with `record sheet NATIVE_PNG PROMPT_FILE`. Repeat `request VIEW` and `record VIEW NATIVE_PNG PROMPT_FILE` for front, left, back and right. The haired head also has two oblique check views. The sheet cells guide new photographs. Only native per-view outputs enter normalization. Slot specifications cover clean heads, haired heads, bodies, garments and props.
+
+Run `workbench tripo-pack PROJECT SLOT normalize` and `workbench tripo-qa PROJECT SLOT`. Inspect the ruler, normalized portraits and native-pixel detail sheet. The QA report includes source hashes, color differences, periodic texture energy and reflected-profile correlation. Head scale comes from an isotropic per-view registration. Visible facial landmark residuals and occluded features are reported separately. An operator can record corrected observations against the native SHA in `landmark-corrections.json`. Copy `visual-inspection.template.json` to `visual-inspection.json`, record each observation against the displayed images, and rerun QA. Hashes bind the review to those exact pictures. Exit status 2 holds a pack for correction.
+
+`workbench tripo-handoff PROJECT SLOT` writes manual upload bundles in `turnaround/tripo-v2/studio-upload/`. Recipes specify the provider, view assignments, geometry quality, PBR settings and source checksums. The optional clean-head three-view bundle keeps front, right and back. These commands run offline.
+
+Use `workbench tripo-ingest-batch PROJECT INBOX_MANIFEST` after obtaining local GLBs. A manifest has format `tripo-inbox/1` and a `candidates` list. Each entry supplies a relative `file`, `slot`, `generator`, `model` and `settings`; optional fields include `sha256`, `recipe` and `job_id`. Add `--seam-mm DISTANCE` to test coincident vertices on a working copy. `workbench tripo-bakeoff PROJECT SLOT` renders the original materials and neutral clay from five orthographic cameras. Use `--calibration PROJECT_RELATIVE_JSON` to register camera axes and anatomical framing for raw exports with different coordinate systems or extraneous geometry.
+
 ## Offline scalp strand trials
 
 Use a private directory for each groom. The editor bridge in `python -m workbench.strand_ue_workflow --help` extracts native UE groom strands, builds a binding to a signed LOD0 target, checks its topology and combs the baked fibres. The Blender alternative, `python -m workbench.strand_blender case.json`, measures the registered hair volume and saves editable Geometry Nodes interpolation alongside sampled strands. Both authors write the same four groups in metres.
