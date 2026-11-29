@@ -10,6 +10,8 @@ Import the measured head into Unreal, track and inspect the Identity, conform th
 
 Use the general Blender bone and shape-key workflow for stylized, creature and non-human characters. Import the authored rig, inspect its weights and shape keys, then use pose, face-motion, assemble, and the Gate 3 review tools. Historical trials are retained in their private projects.
 
+Run `workbench metahuman-canonical PROJECT CASE.json` or call the project-bound `metahuman_canonical` tool for the default direct 4K workflow. The character case binds its solved Identity, observed cage and measured hood and mouth targets. The command publishes the split-wipe, fixed 4× difference, moving detail and standalone replay. A groom trial uses a separate output and an approved direct floor. [Case inputs and visual gates](workbench/SKILL.md#facial-authoring-by-character-style)
+
 ### Direct cage material trial on locked DNA
 
 For a material-only comparison, copy the approved canonical case specification into a sibling output folder. Set `output` to that folder, `appearance` to its `appearance` subfolder, `direct_cage` to true, and `direct_baseline` to the approved character folder. Supply the approved `dna_sha256` as `approved_dna_sha256` and the baseline's project-relative `native-replay.json` as `appearance_baseline`. Set `review_filename` to the desired HTML filename. Run `workbench metahuman-canonical PROJECT CASE direct-bake`, then `proof` and `reel`. Inspect the native portraits and record the visible residuals in the output's `inspection.json` under `observations` before `publish`.

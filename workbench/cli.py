@@ -77,7 +77,7 @@ def parser():
     p.add_argument("stage", choices=("guides", "requests", "project", "check"))
     p = project("metahuman-canonical", "Bake and review a native LOD0 DNA character")
     p.add_argument("specification")
-    p.add_argument("stage", choices=("bake","direct-bake","local-plan","local-bake","local-material","groom","skin-check","identity-material","identity-probe","identity-solve","identity-measure","proof","reel","publish"))
+    p.add_argument("stage", nargs="?", default="canonical", choices=("canonical","bake","direct-bake","local-plan","local-bake","local-material","groom","skin-check","identity-material","identity-probe","identity-solve","identity-measure","proof","reel","publish"))
     p = project("metahuman", "Evaluate a realistic-human DNA rig in isolated Blender")
     p.add_argument("dna", type=Path)
     p.add_argument("--bindings", type=Path, required=True)

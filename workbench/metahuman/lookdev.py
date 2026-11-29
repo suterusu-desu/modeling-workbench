@@ -485,6 +485,9 @@ def run(
                 b_mat, root / "lookdev" / material_settings["visible_skin"]
             )
         beard = None
+        if material_settings.get("bound_groom"):
+            from .cage_groom import strands
+            beard, move = strands(appearance)
     elif canonical:
         from .cage_groom import strands
 

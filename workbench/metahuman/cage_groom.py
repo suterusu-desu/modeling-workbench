@@ -8,7 +8,7 @@ import numpy as np
 from .groom import unit
 
 
-def sample(root, observed_archive=None):
+def sample(root, observed_archive=None, *, support_only=False):
     from scipy.ndimage import gaussian_filter
     from ..skin_transfer import scanned_surface, lookup
 
@@ -60,6 +60,8 @@ def sample(root, observed_archive=None):
             observed_triangles=len(observed),
         )
         (root / "cage-source.json").write_text(json.dumps(provenance, indent=2))
+    if support_only:
+        return
     image = maps[0]
     frame = np.array(json.loads((root / "input/export.json").read_text())["frame"])
     xyz = xyz @ frame[:3, :3].T + frame[:3, 3]
@@ -252,6 +254,7 @@ def strands(root):
 
     data = np.load(Path(root) / "groom.npz")
     hosts, coef, bary = data["hosts"], data["coeff"], data["bary"]
+    affine = bool(data["affine"]) if "affine" in data else False
     mesh = bpy.data.meshes.new("Cage-sampled facial fibers")
     offsets = np.arange(len(hosts))[:, None, None] * 9
     quad = np.array(
@@ -289,20 +292,22 @@ def strands(root):
     mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), bool))
 
     def move(xyz):
-        pts = fiber_vertices(xyz, hosts, bary, coef)
+        pts = fiber_vertices(xyz, hosts, bary, coef, affine=affine)
         mesh.vertices.foreach_set("co", pts.astype("f4").ravel())
         mesh.update()
 
     return obj, move
 
 
-def fiber_vertices(xyz, hosts, bary, coef):
-    """Move follicle roots barycentrically and rotate fiber offsets without stretch."""
+def fiber_vertices(xyz, hosts, bary, coef, *, affine=False):
+    """Reconstruct strand vertices in the moving triangle's authored basis."""
     a, b, c = xyz[hosts].transpose(1, 0, 2)
     center = a + bary[:, :1] * (b - a) + bary[:, 1:2] * (c - a)
     n = unit(np.cross(b - a, c - a))
     tangent = unit(b - a)
     basis = np.stack([tangent, np.cross(n, tangent), n], axis=2)
+    if affine:
+        basis = np.stack([b - a, c - a, n], axis=2)
     pts = center[:, None, :] + np.einsum("nij,nkj->nki", basis, coef)
     return pts
 

@@ -32,6 +32,12 @@ def editing():
 
 
 def execute(action):
+    if action == "conform":
+        from workbench.metahuman.ue_bridge import conform
+
+        path = os.environ["WORKBENCH_MHI"]
+        character = conform(path, SOURCE.rsplit("/", 1)[1])
+        return {"asset": character.get_path_name(), "identity": path}
     sub, c = editing()
     receipt = ROOT / (action + "-ue.json")
     prior = json.loads(receipt.read_text()) if receipt.is_file() else {}
@@ -79,8 +85,10 @@ def execute(action):
 
         return {"dna": str(export_head(c, ROOT / "ue-dcc-export"))}
     if action == "export":
-        from workbench.metahuman.ue_bridge import export_dcc
+        from workbench.metahuman.ue_bridge import export_dcc, face_texture_sources
 
+        if os.environ.get("WORKBENCH_REQUEST_4K") == "1":
+            face_texture_sources(c, blocking=True)
         export_dcc(c, ROOT / "ue-dcc-export")
         packages = list((ROOT / "ue-dcc-export").glob("*/head.dna"))
         if len(packages) != 1 or not packages[0].stat().st_size:
@@ -94,7 +102,7 @@ def execute(action):
 
 
 def dispatch(action):
-    if action not in ("inspect", "sculpt", "rig", "export", "speech"):
+    if action not in ("conform", "inspect", "sculpt", "rig", "export", "speech"):
         raise ValueError("Unknown MetaHuman showcase operation")
     try:
         result = execute(action)

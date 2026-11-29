@@ -9,9 +9,68 @@ from ..trials import run_native
 from ..workspace import local
 
 
-def run(project, specification, stage):
+def run(project, specification, stage="canonical"):
     case = json.loads(local(project, specification).read_text(encoding="utf-8-sig"))
+    if stage == "canonical":
+        return canonical(project, case)
     return operate(project, case, stage)
+
+
+def canonical(project, case):
+    """Run the direct realistic-human recipe, or evaluate hair on its signed floor."""
+    from .direct_transfer import digest
+    from . import hair_trial
+
+    if not case.get("autopsy"):
+        raise ValueError(
+            "Bind the matched-camera autopsy regions before running the canonical recipe"
+        )
+    output = local(project, case["output"])
+    if (output / "direct-parity.json").is_file() and not case.get("groom_floor"):
+        # Completed floors stay read-only when reopened through the default entry point.
+        from .recipe import reopen_floor
+
+        return reopen_floor(output, case)
+    if case.get("groom_floor"):
+        from .bound_hair import build
+
+        hair_trial.stage(project, case)
+        build(project, case)
+    else:
+        from .recipe import seed, editor_action
+
+        if not case.get("feature_fit"):
+            raise ValueError(
+                "Bind the character's cage-derived hood and mouth measurements in feature_fit"
+            )
+        case = dict(case, direct_cage=True, strict_visibility=True)
+        if not case.get("approved_dna_sha256"):
+            case = seed(project, case, operate)
+        root = local(project, case["output"])
+        floor = local(project, case["portrait_baseline"])
+        if (
+            root == floor
+            or digest(floor / case["dna_name"]) != case["approved_dna_sha256"]
+        ):
+            raise ValueError("Expected a private output and the measured direct seed")
+        root.mkdir(parents=True, exist_ok=True)
+        manifest = root / "case.json"
+        if manifest.exists():
+            if (
+                json.loads(manifest.read_text(encoding="utf-8-sig"))["dna_name"]
+                != case["dna_name"]
+            ):
+                raise ValueError("The existing output belongs to another character")
+        else:
+            manifest.write_text(json.dumps(case, indent=2))
+        editor_action(project, root, case["ue"], "inspect")
+        operate(project, case, "local-plan")
+        editor_action(project, root, case["ue"], "sculpt")
+        operate(project, case, "local-bake")
+
+    operate(project, case, "proof")
+    operate(project, case, "reel")
+    return operate(project, case, "publish")
 
 
 def operate(project, case, stage):
@@ -87,7 +146,9 @@ def operate(project, case, stage):
                 threads=8,
                 timeout=1200,
             )
-            visible = local_parity.visibility(root)
+            visible = local_parity.visibility(
+                root, strict=bool(case.get("strict_visibility"))
+            )
             local_parity.restrict_bake(root, portrait)
             run_native(
                 None,
@@ -117,7 +178,7 @@ def operate(project, case, stage):
             raise ValueError(
                 "Use local-plan, local-bake, local-material, proof, reel or publish for a fitted rest"
             )
-    if case.get("direct_cage"):
+    if case.get("direct_cage") and stage != "seed-direct":
         if stage not in ("direct-bake", "proof", "reel", "publish"):
             raise ValueError(
                 "Direct materials use the locked rig and the direct-bake, proof, reel and publish stages"
@@ -223,11 +284,11 @@ def operate(project, case, stage):
                 progress_dir=dest,
             )
         return {"output": str(appearance), "stage": stage}
-    if stage in ("bake", "identity-probe"):
+    if stage in ("bake", "seed-direct", "identity-probe"):
         from .cage_groom import sample, clean_footprint
         from .media import dialogue
 
-        if stage == "bake":
+        if stage in ("bake", "seed-direct"):
             # Copy portable inputs when no pre-existing project binding supplies them.
             for folder in ("input", "ue-dcc-export", "lookdev/ue-graphs"):
                 dest = root / folder
@@ -291,7 +352,8 @@ def operate(project, case, stage):
                 timeout=150,
             )
             return {"probe": str(probe)}
-        sample(root, archive)
+        seed_direct = stage == "seed-direct"
+        sample(root, archive, support_only=seed_direct)
         run_native(
             None,
             "from workbench.metahuman.dna_bake import bake; bake(*sys.argv[-5:])",
@@ -301,7 +363,8 @@ def operate(project, case, stage):
         )
         run_native(
             None,
-            "from workbench.metahuman.canonical import prepare; b,d,r,a,p,s=sys.argv[-6:];prepare(b,d,r,a,[('Pilot 1',p),('Showcase',s)])",
+            "from workbench.metahuman.canonical import prepare; b,d,r,a,p,s=sys.argv[-6:];"
+            + f"prepare(b,d,r,a,[('Pilot 1',p),('Showcase',s)],groom={not seed_direct!r})",
             [
                 *args,
                 archive,
@@ -320,12 +383,21 @@ def operate(project, case, stage):
         )
         run_native(
             None,
-            "from workbench.metahuman.cage_project import project_canonical;project_canonical(*sys.argv[-3:])",
+            f"from workbench.metahuman.cage_project import project_canonical;project_canonical(*sys.argv[-3:],direct={seed_direct!r})",
             args,
             threads=8,
             timeout=1800,
         )
-        clean_footprint(root)
+        if seed_direct:
+            for side in ("eyeLeft", "eyeRight"):
+                shutil.copyfile(
+                    root / "lookdev" / (side + ".png"), appearance / (side + ".png")
+                )
+            (appearance / "material.json").write_text(
+                json.dumps({"transfer": "direct-cage"})
+            )
+        else:
+            clean_footprint(root)
         if "blink_references" in case:
             from .measure import compare
 
@@ -405,6 +477,14 @@ def operate(project, case, stage):
         from .movies import movies
         from .canonical_review import publish
 
+        if case.get("groom_floor"):
+            run_native(
+                None,
+                "from workbench.metahuman.strand_export import verify_motion;verify_motion(*sys.argv[-3:])",
+                args,
+                threads=4,
+                timeout=420,
+            )
         movies(root, full_slow=bool(case.get("direct_cage")))
         python = Path(case["native_python"]).resolve(strict=True)
 

@@ -95,8 +95,8 @@ def build(root):
         return run(root, specification, stage)
 
     @mcp.tool()
-    def metahuman_canonical(specification: str, stage: str) -> dict:
-        """Bake, render, or publish the named canonical case in this project."""
+    def metahuman_canonical(specification: str, stage: str = "canonical") -> dict:
+        """Run the realistic-human direct 4K recipe, or one explicit stage, in this project."""
         from .metahuman.pipeline import run
         return run(root,specification,stage)
 

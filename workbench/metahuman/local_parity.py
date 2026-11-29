@@ -389,10 +389,10 @@ def restrict_bake(root, baseline):
         Image.fromarray(original).save(root / path)
 
 
-def visible_from_portraits(accel, points):
+def visible_from_portraits(accel, points, angles=(0, 45, -45)):
     """A texel seen by any neutral portrait camera must retain direct cage PBR."""
     visible = np.zeros(len(points), bool)
-    for yaw in (0, 45, -45):
+    for yaw in angles:
         direction = axes(yaw)[2]
         blocked, _, _ = cast(
             accel,
@@ -434,7 +434,16 @@ def tangent_basis(points, uv, normal, flip_v=False):
 
 
 def camera_transfer(
-    donor, target, weights, block, pixel_ids, blend, valid, donor_relief=None
+    donor,
+    target,
+    weights,
+    block,
+    pixel_ids,
+    blend,
+    valid,
+    donor_relief=None,
+    angles=(0, 45, -45),
+    nearest=None,
 ):
     """Follow the same portrait rays on both meshes and transport intrinsic pore normals."""
     from ..skin_transfer import lookup, unit
@@ -454,26 +463,13 @@ def camera_transfer(
     best = np.zeros(len(points))
     seen = np.zeros(len(points), bool)
     colors = np.zeros((len(points), 3, 3))
-    for angle in (0, 45, -45):
-        direction = axes(angle)[2]
-        rays = np.broadcast_to(direction, points.shape)
-        barrier, _, _ = cast(skin, points + direction * 0.000003, rays)
-        facing = geom @ direction
-        exposed = (barrier < 0) & (facing > 0)
-        seen |= exposed
-        ids, b, d = cast(accel, points + 0.30 * direction, -rays)
-        score = facing * (1 if angle == 0 else 0.75)
-        take = (ids >= 0) & exposed & (score > best) & (abs(d - 0.30) < 0.004)
-        if not take.any():
-            continue
-        ix = np.flatnonzero(take)
-        best[ix] = score[ix]
-        corners = faces[ids[ix]]
+
+    def sample(ix, corners, bary):
         source_uv = st[corners]
-        coords = np.einsum("ij,ijk->ik", b[ix], source_uv)
+        coords = np.einsum("ij,ijk->ik", bary, source_uv)
         colors[ix, 0] = lookup(textures[0], coords)
         colors[ix, 2] = lookup(textures[2], coords)[:, 1:2]
-        donor_n = unit(np.einsum("ij,ijk->ik", b[ix], sn[corners]))
+        donor_n = unit(np.einsum("ij,ijk->ik", bary, sn[corners]))
         donor_t, donor_b = tangent_basis(
             verts[corners], source_uv, donor_n, flip_v=True
         )
@@ -507,6 +503,38 @@ def camera_transfer(
                 (world * n).sum(1),
             ]
         )
+
+    for angle in angles:
+        direction = axes(angle)[2]
+        rays = np.broadcast_to(direction, points.shape)
+        barrier, _, _ = cast(skin, points + direction * 0.000003, rays)
+        facing = geom @ direction
+        exposed = (barrier < 0) & (facing > 0)
+        seen |= exposed
+        ids, b, d = cast(accel, points + 0.30 * direction, -rays)
+        score = facing * (1 if angle == 0 else 0.75)
+        take = (ids >= 0) & exposed & (score > best) & (abs(d - 0.30) < 0.004)
+        if not take.any():
+            continue
+        ix = np.flatnonzero(take)
+        best[ix] = score[ix]
+        sample(ix, faces[ids[ix]], b[ix])
+    if nearest is not None:
+        from ..skin_transfer import nearest_triangle
+
+        tree, reach = nearest
+        ix = np.flatnonzero(best == 0)
+        if len(ix):
+            ids, weights = nearest_triangle(points[ix], verts, faces, tree)
+            corners = faces[ids]
+            foot = np.einsum("ij,ijk->ik", weights, verts[corners])
+            if np.any(np.linalg.norm(foot - points[ix], axis=1) > reach):
+                raise ValueError(
+                    "Exposed skin exceeds the calibrated cage projection reach"
+                )
+            sample(ix, corners, weights)
+            best[ix] = 1
+            seen[ix] = True
     receiving = best > 0
     for channel, atlas in enumerate(block):
         dest = atlas.reshape(-1, 4)
@@ -524,16 +552,17 @@ def camera_transfer(
     return seen
 
 
-def visibility(root):
-    surface = np.load(root / "rest.npz")
+def visibility(root, *, strict=False):
+    with np.load(root / "rest.npz") as data:
+        surface = {k: data[k] for k in data.files}
     xyz, tri, uv = surface["xyz"], surface["triangles"], surface["uv"]
     skin, _sm = scene(xyz, tri)
     flat = uv.reshape(-1, 2)
     atlas, _am = scene(
         np.c_[flat, np.zeros(len(flat))], np.arange(len(flat)).reshape(-1, 3)
     )
-    pose = np.load(root / "poses/neutral.npz")
-    centers = [pose[k].mean(0) for k in ("eyeLeft", "eyeRight")]
+    with np.load(root / "poses/neutral.npz") as pose:
+        centers = [pose[k].mean(0) for k in ("eyeLeft", "eyeRight")]
     lip = np.median(
         np.array(json.loads((root / "anatomy.json").read_text())["lips"]), axis=0
     )
@@ -546,6 +575,12 @@ def visibility(root):
     sn = unit(sn @ frame[:3, :3].T)
     donor_scene, _donor_mesh = scene(verts, faces)
     donor = (verts, faces, st, sn, textures, donor_scene)
+    if strict:
+        from scipy.spatial import cKDTree
+
+        reach = json.loads((root / "lookdev/registration.json").read_text())["reach_m"]
+        nearest = (cKDTree(verts[faces].mean(axis=1)), reach)
+    recovered = 0
     channels = ("albedo", "normal", "roughness")
     maps = [
         np.array(Image.open(root / "lookdev" / (name + ".png")).convert("RGBA"))
@@ -578,6 +613,13 @@ def visibility(root):
             region |= (np.linalg.norm(pts - c, axis=1) < 0.034) & (
                 pts[:, 0] > c[0] - 0.004
             )
+        if strict:
+            # Cover the full ear fill footprint, including interpolation at its boundary.
+            ear = (
+                np.hypot((pts[:, 0] + 0.002) / 0.013, (pts[:, 2] - 0.103) / 0.020)
+                < 1.55
+            ) & (abs(pts[:, 1]) > 0.056)
+            region |= ear
         if not region.any():
             continue
         local_ids = hit[region]
@@ -626,6 +668,35 @@ def visibility(root):
             output.flat[local_ids[~use][visible_from_portraits(skin, points[~use])]] = (
                 255
             )
+        if strict:
+            seen_all = visible_from_portraits(
+                skin, points, angles=(0, 45, -45, 90, -90)
+            )
+            visible_ids = local_ids[seen_all]
+            output.flat[visible_ids] = 255
+            unseen_lid[row : row + 32].flat[visible_ids] = 0
+            domain[row : row + 32].flat[visible_ids] = 255
+            missing = seen_all & np.logical_or.reduce(
+                [m[row : row + 32, :, 3].flat[local_ids] < 255 for m in maps]
+            )
+            if missing.any():
+                ix = local_ids[missing]
+                recovered += len(ix)
+                camera_transfer(
+                    donor,
+                    (xyz, tri, uv, surface_normals, skin),
+                    (points[missing], faces[ix], bc[ix]),
+                    [m[row : row + 32] for m in maps],
+                    ix,
+                    np.ones(len(ix)),
+                    output,
+                    angles=(0, 45, -45, 90, -90),
+                    nearest=nearest,
+                )
+                if any(np.any(m[row : row + 32, :, 3].flat[ix] < 255) for m in maps):
+                    raise ValueError(
+                        "A visible fill texel lacks an observed cage sample"
+                    )
     # Hidden upper-lid UVs can sit beside an entirely different island. Extend
     # measured pigment and intrinsic pore relief from the nearest visible lid
     # skin in the same connected island; wet vermilion keeps the native lining.
@@ -666,4 +737,8 @@ def visibility(root):
     Image.fromarray(cv2.dilate(domain, np.ones((5, 5), "u1"))).save(
         root / "lookdev/fit-domain.png"
     )
-    return {"visible_feature_texels": int(np.count_nonzero(image))}
+    return {
+        "visible_feature_texels": int(np.count_nonzero(image)),
+        "direct_reprojected_visible_texels": recovered,
+        "profile_visibility": strict,
+    }

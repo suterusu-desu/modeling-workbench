@@ -193,7 +193,7 @@ def export_head(character, output):
     return dna
 
 
-def face_texture_sources(character, size=4096):
+def face_texture_sources(character, size=4096, *, blocking=False):
     import unreal
 
     subsystem = unreal.get_editor_subsystem(unreal.MetaHumanCharacterEditorSubsystem)
@@ -206,7 +206,7 @@ def face_texture_sources(character, size=4096):
     settings.desired_texture_sources_resolutions = resolutions
     subsystem.commit_skin_settings(character, settings)
     request = unreal.MetaHumanCharacterTextureRequestParams()
-    request.blocking = False
+    request.blocking = blocking
     request.report_progress = True
     subsystem.request_texture_sources(character, request)
 

@@ -85,7 +85,17 @@ def review(root, case, baseline):
         return json.loads(file.read_text(encoding="utf-8-sig"))
 
     replay = read(root / "appearance/native-replay.json")
-    expected = read(baseline / "native-replay.json")
+    floor = (
+        root.parent / Path(case["groom_floor"]).name
+        if case.get("groom_floor")
+        else None
+    )
+    expected = read((floor or baseline) / "native-replay.json")
+    from .recipe import check_replay
+
+    check_replay(replay)
+    if len(set(read(root / "poses/poses.json")["maps"])) != 82:
+        raise ValueError("Incomplete LOD0 animated map wiring")
     if case.get("feature_fit"):
         local_bake = read(root / "local-bake.json")
         if local_bake["source_dna_sha256"] != expected["dna_sha256"]:
@@ -128,53 +138,69 @@ def review(root, case, baseline):
         return f'<a href="{url(path)}">{html.escape(label)}</a>'
 
     subject = html.escape(case["character"])
+    floor_label = html.escape(case.get("floor_label", "Approved direct floor"))
     content = [
         f"<h1>{subject} · Direct 4K</h1>",
         "<p>Visual sign-off pending. Both heads use the same orthographic camera, lighting and AgX display transform. Open any image at native resolution.</p>",
     ]
-    if "autopsy" in case:
-        from .local_parity import autopsy
+    if "autopsy" not in case:
+        with Image.open(root / "portraits/source/neutral/front.png") as reference:
+            width, height = reference.size
+        case = dict(
+            case,
+            portrait_baseline=str(baseline),
+            autopsy={
+                "front_crop": [0, 0, width, height],
+                "facial_regions": {},
+                "protected_regions": {},
+                "whiskers": {},
+            },
+        )
+    from .local_parity import autopsy
 
-        parent = Path(case["portrait_baseline"]).name
-        direct = root.parent / parent
-        circles = read(baseline / "identity-measures.json")["image_limbus_circles"]
-        findings = autopsy(
-            root, direct, case["autopsy"], case.get("feature_fit"), circles
+    parent = Path(case["portrait_baseline"]).name
+    direct = root.parent / parent
+    measurements = baseline / "identity-measures.json"
+    circles = (
+        read(measurements).get("image_limbus_circles")
+        if measurements.is_file()
+        else None
+    )
+    findings = autopsy(root, direct, case["autopsy"], case.get("feature_fit"), circles)
+    folder = root / "autopsy"
+    content.append("<h2>Pixel-aligned facial autopsy</h2><div>")
+    for file, label in (
+        ("cage", "Untouched 4K cage"),
+        ("direct", "Direct 4K MetaHuman"),
+        ("split", "Center-nose split · cage left"),
+        ("diff-4x", "Absolute RGB difference ×4"),
+    ):
+        content.append(figure(folder / (file + ".png"), label))
+    content.append(
+        "</div><p>"
+        + link(
+            folder / "previous-diff-4x.png",
+            "Previous direct transfer at the same 4× scale",
         )
-        folder = root / "autopsy"
-        content.append("<h2>Pixel-aligned facial autopsy</h2><div>")
-        for file, label in (
-            ("cage", "Untouched 4K cage"),
-            ("direct", "Direct 4K MetaHuman"),
-            ("split", "Center-nose split · cage left"),
-            ("diff-4x", "Absolute RGB difference ×4"),
-        ):
-            content.append(figure(folder / (file + ".png"), label))
+        + " · "
+        + link(folder / "measurements.json", "Skin controls and whisker contrast")
+        + "</p>"
+    )
+    content.append(
+        "<table><tr><th>Region</th><th>Previous mean RGB error</th><th>Current mean RGB error</th></tr>"
+    )
+    for label, scores in findings["regions"].items():
         content.append(
-            "</div><p>"
-            + link(
-                folder / "previous-diff-4x.png",
-                "Previous direct transfer at the same 4× scale",
-            )
-            + " · "
-            + link(folder / "measurements.json", "Skin controls and whisker contrast")
-            + "</p>"
+            f"<tr><td>{html.escape(label)}</td><td>{scores['previous']['mean_abs_rgb']:.2f}</td><td>{scores['current']['mean_abs_rgb']:.2f}</td></tr>"
         )
+    content.append("</table>")
+    if "seam_median_absolute_mm" in findings:
+        seam_error = findings["seam_median_absolute_mm"]
+        unchanged = findings["changed_outside_fit"]
         content.append(
-            "<table><tr><th>Region</th><th>Previous mean RGB error</th><th>Current mean RGB error</th></tr>"
+            f"<p>Median absolute mouth-seam step across the measured central span: {seam_error['previous']:.2f} mm before and {seam_error['current']:.2f} mm after. Outside the local edit mask, {max(unchanged.values()):,} of {findings['protected_uv_texels']:,} texels changed on the most affected material channel.</p>"
         )
-        for label, scores in findings["regions"].items():
-            content.append(
-                f"<tr><td>{html.escape(label)}</td><td>{scores['previous']['mean_abs_rgb']:.2f}</td><td>{scores['current']['mean_abs_rgb']:.2f}</td></tr>"
-            )
-        content.append("</table>")
-        if "seam_median_absolute_mm" in findings:
-            seam_error = findings["seam_median_absolute_mm"]
-            unchanged = findings["changed_outside_fit"]
-            content.append(
-                f"<p>Median absolute mouth-seam step across the measured central span: {seam_error['previous']:.2f} mm before and {seam_error['current']:.2f} mm after. Outside the local edit mask, {max(unchanged.values()):,} of {findings['protected_uv_texels']:,} texels changed on the most affected material channel.</p>"
-            )
-    comparison = direct if "autopsy" in case else baseline
+    comparison = direct
     target = root / "portraits/B"
     differences = root / "differences"
     differences.mkdir(exist_ok=True)
@@ -201,7 +227,11 @@ def review(root, case, baseline):
             [
                 f"<h2>{camera.replace('-', ' ').title()}</h2><div>",
                 figure(cage, "Untouched 4K cage"),
-                figure(current, "Canonical MetaHuman · Direct 4K"),
+                *([figure(previous, floor_label)] if floor else []),
+                figure(
+                    current,
+                    "Bound facial hair" if floor else "Canonical MetaHuman · Direct 4K",
+                ),
                 figure(delta, "Absolute RGB difference"),
                 "</div>",
                 f"<p>Foreground mean absolute RGB error on the 0–255 scale · Direct {255 * values['L1']:.2f} · "
@@ -276,7 +306,86 @@ def review(root, case, baseline):
                 f"<tr><td>{label}</td><td>{counts[0]['front']} → {counts[1]['front']}</td><td>{counts[0]['three-quarter']} → {counts[1]['three-quarter']}</td></tr>"
             )
         content.append("</table>")
-    inspection = read(root / "inspection.json")
+    if floor:
+        from .hair_trial import gate, verify_skin
+
+        verify_skin(root, floor)
+        verdict = gate(root, floor, metrics, case["autopsy"])
+        content.insert(
+            1,
+            "<h2>"
+            + html.escape(verdict["status"])
+            + "</h2><p>"
+            + html.escape(" ".join(verdict["observations"]))
+            + "</p>",
+        )
+        content.append(
+            "<h2>Lit whisker contrast</h2><table><tr><th>Macro region</th><th>Cage</th><th>Floor</th><th>Strands</th></tr>"
+        )
+        for region, values in verdict["microcontrast"].items():
+            content.append(
+                f"<tr><td>{html.escape(region)}</td><td>{values['cage']:.2f}</td><td>{values['floor']:.2f}</td><td>{values['trial']:.2f}</td></tr>"
+            )
+        content.append(
+            "</table><p>Native-pixel luminance high-pass standard deviation under the matched studio light.</p>"
+        )
+        content.append("<h2>Hair at native resolution</h2>")
+        for label, rel, cage_rel in (
+            (
+                "Neutral brow",
+                "neutral/eye-front",
+                "portraits/source/neutral/eye-front.png",
+            ),
+            (
+                "Neutral mustache and chin",
+                "neutral/beard-front",
+                "filter-probe/cage.png",
+            ),
+            ("Closed brow · front", "40/eye-front", None),
+            ("Closed brow · profile", "40/eye-profile", None),
+            ("Speech", "speech/beard", None),
+            ("Wince", "wince/beard", None),
+        ):
+            content.append("<h3>" + label + "</h3><div>")
+            if cage_rel:
+                content.append(figure(floor / cage_rel, "Untouched 4K cage"))
+            content.extend(
+                [
+                    figure(floor / "portraits/B" / (rel + ".png"), floor_label),
+                    figure(target / (rel + ".png"), "Bound facial hair"),
+                    "</div>",
+                ]
+            )
+        content.append(
+            "<p>The cage supplies the neutral reference. The posed pairs share the same DNA performance.</p><p>"
+            + link(root / "groom-gate.json", "Per-view comparisons and contrast")
+            + " · "
+            + link(
+                root / "appearance/skin-continuity.json",
+                "Saved UV footprint and boundary check",
+            )
+            + " · "
+            + link(
+                root / "appearance/attachment.npz",
+                "LOD0 affine strand centers and radii",
+            )
+            + " · "
+            + link(
+                root / "appearance/strand-export.json",
+                "Phase 5 surface binding and LSS streams",
+            )
+            + " · "
+            + link(
+                root / "appearance/strand-motion.json",
+                "375-frame follicle verification",
+            )
+            + "</p>"
+        )
+    inspection = (
+        read(root / "inspection.json")
+        if (root / "inspection.json").is_file()
+        else {"observations": "Pending native-size visual inspection."}
+    )
     content.extend(
         [
             "<h2>Visual inspection</h2>",
@@ -347,12 +456,13 @@ def review(root, case, baseline):
         else "Hidden lid, inner lip and ear-canal regions use matched native material."
     )
     content.append(
-        f"<h2>Evidence</h2><p>Standalone OpenRigLogic {html.escape(replay['runtime'])} reproduced the approved output digest across {replay['frames']} frames. The skin uses the cage color, tangent normal and roughness with the native animated WM and CM layers. {fills} Facial hair and brows come from the cage transfer.</p>"
+        f"<h2>Evidence</h2><p>Standalone OpenRigLogic {html.escape(replay['runtime'])} reproduced the approved output digest across {replay['frames']} frames. The skin uses the cage color, tangent normal and roughness with the native animated WM and CM layers. {fills} {('The trial adds triangle-bound facial hair.' if floor else 'Facial hair and brows come from the cage transfer.')}</p>"
     )
     items = [
         (audit, "Parity measurements"),
         (
-            (root if case.get("feature_fit") else baseline) / "native-optics.json",
+            (root if floor or case.get("feature_fit") else baseline)
+            / "native-optics.json",
             "Locked DNA gaze and geometric iris coverage",
         ),
         (baseline / "lash-contacts.json", "Locked lash-card contact counts"),
@@ -390,5 +500,11 @@ def review(root, case, baseline):
         + "</main></html>",
         encoding="utf8",
     )
+    if floor and page.exists():
+        archived = page.with_name(floor.name + "-review.html")
+        if not archived.exists() and quote(
+            floor.name
+        ) + "/autopsy/split.png" in page.read_text(encoding="utf-8"):
+            shutil.copyfile(page, archived)
     temp.replace(page)
     return str(page)

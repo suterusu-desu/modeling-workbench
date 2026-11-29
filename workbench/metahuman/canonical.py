@@ -41,7 +41,7 @@ def verify(bindings, dna, root):
     )
 
 
-def prepare(bindings, dna, root, archive, baselines):
+def prepare(bindings, dna, root, archive, baselines, *, groom=True):
     from .calibration import NativePerformer
     from .measure import poses, regions
     from .cage_groom import bind
@@ -50,8 +50,9 @@ def prepare(bindings, dna, root, archive, baselines):
     p = NativePerformer(bindings, dna, root)
     geometry = p.evaluate({})[0]
     poses(bindings, dna, root)
-    receipt = bind(root, geometry["head"], p.tri["head"])
-    (root / "groom.json").write_text(json.dumps(receipt, indent=2))
+    if groom:
+        receipt = bind(root, geometry["head"], p.tri["head"])
+        (root / "groom.json").write_text(json.dumps(receipt, indent=2))
     regions(bindings, dna, root, archive, baselines=baselines)
     verify(bindings, dna, root)
 
