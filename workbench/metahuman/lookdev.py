@@ -334,9 +334,10 @@ def run(
     gain = samples_at(albedo) / samples_at(tex("head_color"))
     if not np.isfinite(gain).all() or np.any(gain <= 0):
         raise ValueError("Missing matched orbital skin samples")
-    (root / "lookdev/lid-color-match.json").write_text(
-        json.dumps({"sample_count": len(uv_samples), "linear_gain": gain.tolist()})
-    )
+    if mode != "canonical-scene":
+        (root / "lookdev/lid-color-match.json").write_text(
+            json.dumps({"sample_count": len(uv_samples), "linear_gain": gain.tolist()})
+        )
     canonical = mode.startswith("canonical-")
     showcase = canonical or mode.startswith("showcase-")
     if showcase:
@@ -577,6 +578,14 @@ def run(
         for name, val in zip(meta["maps"], pose["weights"]):
             (b if look == "B" else a)[name].default_value = float(val)
         bpy.context.view_layer.update()
+
+    if mode == "canonical-scene":
+        apply("neutral", "B")
+        for role, obj in meshes.items():
+            obj["riglogic_role"] = role
+        for name, socket in b.items():
+            socket.node["riglogic_map"] = name
+        return scene
 
     def render(path, camera):
         path.parent.mkdir(exist_ok=True, parents=True)

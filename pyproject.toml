@@ -32,7 +32,7 @@ workbench-mcp = "workbench.mcp_server:main"
 [tool.setuptools.packages.find]
 include = ["workbench", "workbench.fitting", "workbench.metahuman", "workbench.skills"]
 [tool.setuptools.package-data]
-workbench = ["ui/*.html", "ui/*.css", "ui/*.js", "SKILL.md", "templates/*.md"]
+workbench = ["ui/*.html", "ui/*.css", "ui/*.js", "SKILL.md", "templates/*.md", "strand_clearance.cpp", "strand_ue_editor/*.uproject", "strand_ue_editor/Source/*.cs", "strand_ue_editor/Source/StrandLab/*.cs", "strand_ue_editor/Source/StrandLab/*.cpp", "strand_ue_editor/Source/StrandLab/*.h"]
 "workbench.skills" = ["manifest.json", "*/SKILL.md", "*/LICENSE", "*/CREDITS.md", "*/references/**/*.md", "*/references/**/*.json", "*/scripts/**/*.py", "*/scripts/**/*.json"]
 
 [tool.pytest.ini_options]

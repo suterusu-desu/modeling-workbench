@@ -87,3 +87,23 @@ Fork the accepted Blender scene with `workbench.trials.begin(source, directory)`
 `checks.run_checks` measures the declared closure, corner, attachment and gaze relationships. `polygon_diagnostics.compare_polygon_shapes` compares native polygon loops and each capture's own tessellation. `correction_scope` and `repair_analysis.analyze` evaluate bounded local and coupled responses offline. For visual review, use `overlap_views.render` for posed cage wireframes, `review_sheets.aligned_overlay` for image landmarks, `review_sheets.clay_render` for geometry and `motion.encode` for matched multi-column video from reopened frame samples. Install the seamless extra for cage measurements and the motion extra for video.
 
 [Operator skill](workbench/SKILL.md)
+
+## Offline scalp strand trials
+
+Use a private directory for each groom. The editor bridge in `python -m workbench.strand_ue_workflow --help` extracts native UE groom strands, builds a binding to a signed LOD0 target, checks its topology and combs the baked fibres. The Blender alternative, `python -m workbench.strand_blender case.json`, measures the registered hair volume and saves editable Geometry Nodes interpolation alongside sampled strands. Both authors write the same four groups in metres.
+
+From the workbench environment with the `metahuman` extra, run the following on a private arm directory. The CPU clearance probe requires a C++17 compiler on PATH. The studio reads the signed floor and writes the neutral, head-turn and speech proof into a separate trial directory.
+
+```
+python -m workbench.strand_studio FLOOR TRIAL base
+python -m workbench.strand_binding FLOOR/rest.npz TRIAL/A
+python -m workbench.strand_clearance TRIAL/A FLOOR/rest.npz TRIAL/native-poses.npz --repair
+python -m workbench.strand_clearance TRIAL/A FLOOR/rest.npz TRIAL/native-poses.npz --finish-with-max-trim 0
+python -m workbench.strand_lss FLOOR/rest.npz TRIAL/A TRIAL/contract.json
+python -m workbench.strand_validate TRIAL/A FLOOR/rest.npz
+python -m workbench.strand_studio FLOOR TRIAL prepare --arm A
+python -m workbench.strand_studio FLOOR TRIAL photograph --arm A
+python -m workbench.strand_studio FLOOR TRIAL contacts --arm A
+```
+
+Inspect the repair receipt before accepting a candidate. A positive trim limit explicitly permits removal of that fraction of intersecting fibres per group and records their original indices. The manifest takes the signed DNA hash, LOD ladder, simulation defaults and joint collision capsules from the private contract. `groom.glb` carries the Bureau uint32 attachment attributes. Each standalone `rtxcr/*.gltf` references its adjacent binary and uses the NVIDIA nonindexed line-list layout. Run the Khronos validator on each arm's `rtxcr` directory. Once both arms have matching camera and motion receipts, `python -m workbench.strand_review TRIAL TRIAL/review-case.json` publishes the local comparison with the supplied reference crops and photographic landmarks.
