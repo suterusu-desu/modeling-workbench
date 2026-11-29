@@ -48,6 +48,8 @@ async def api(args):
 def parser():
     app = argparse.ArgumentParser(description=__doc__)
     commands = app.add_subparsers(dest="cmd", required=True)
+    from .hair_author.pipeline import add_cli as add_hair_cli
+    add_hair_cli(commands)
     skills.add_cli(commands)
     commands.add_parser("doctor", help="Locate and execute Blender")
 
@@ -168,6 +170,9 @@ def parser():
 
 def execute(args):
     match args.cmd:
+        case "hair":
+            from .hair_author.pipeline import run
+            return run(args.root,args.hair_stage,args.case,getattr(args,"operation",None))
         case "skill":
             return skills.execute_cli(args)
         case "doctor":

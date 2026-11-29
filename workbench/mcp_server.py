@@ -120,6 +120,33 @@ def build(root):
         """Read the character, anymachine or anyscene export plan."""
         return export_bureau.plan(kind)
 
+    from .hair_author.pipeline import DEFAULT_CASE, run as run_hair
+
+    @mcp.tool()
+    def hair_ingest(case: str = DEFAULT_CASE) -> dict:
+        """Run the local hair ingest stage in this character workspace."""
+        return run_hair(root,"ingest",case)
+
+    @mcp.tool()
+    def hair_decompose(case: str = DEFAULT_CASE) -> dict:
+        """Run the local hair decompose stage in this character workspace."""
+        return run_hair(root,"decompose",case)
+
+    @mcp.tool()
+    def hair_edit(operation: dict, case: str = DEFAULT_CASE) -> dict:
+        """Run the local hair edit stage in this character workspace."""
+        return run_hair(root,"edit",case,operation)
+
+    @mcp.tool()
+    def hair_fit(case: str = DEFAULT_CASE) -> dict:
+        """Run the local hair fit stage in this character workspace."""
+        return run_hair(root,"fit",case)
+
+    @mcp.tool()
+    def hair_inspect(case: str = DEFAULT_CASE) -> dict:
+        """Run the local hair inspect stage in this character workspace."""
+        return run_hair(root,"inspect",case)
+
     return mcp
 
 

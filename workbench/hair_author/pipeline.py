@@ -1,0 +1,99 @@
+"""Project-bound offline macro-lock authoring, ending at the wire review."""
+
+import json
+from pathlib import Path
+
+from filelock import FileLock
+
+DEFAULT_CASE = "exports/hair-author-v1/phase1/case.json"
+STAGES = ("ingest", "decompose", "edit", "fit", "inspect")
+
+
+def add_cli(commands):
+    stages = commands.add_parser(
+        "hair", help="Author and inspect measured macro hair locks"
+    ).add_subparsers(dest="hair_stage", required=True)
+    for name in STAGES:
+        p = stages.add_parser(name)
+        p.add_argument("root", type=Path, help="Private character workspace")
+        p.add_argument(
+            "--case", default=DEFAULT_CASE, help="Project-relative case.json"
+        )
+        if name == "edit":
+            p.add_argument(
+                "--operation", type=json.loads, required=True, help="JSON edit object"
+            )
+
+
+def run(root, stage, case=DEFAULT_CASE, operation=None):
+    from ..workspace import read
+
+    root = Path(root).resolve(strict=True)
+    read(root)
+    path = (root / case).resolve(strict=True)
+    if path.name != "case.json" or not path.is_relative_to(
+        (root / "exports").resolve()
+    ):
+        raise ValueError("Choose a private exports subdirectory containing case.json")
+    folder = path.parent
+    spec = json.loads(path.read_text(encoding="utf8"))
+    for name in (
+        "rest",
+        "volume",
+        "dna",
+        "volume_registration",
+        "source_registration",
+        "export_frame",
+    ):
+        if not Path(spec[name]).resolve(strict=True).is_relative_to(root):
+            raise ValueError(f"{name} resolves outside the bound workspace")
+    if any(
+        not Path(p).resolve(strict=True).is_relative_to(root)
+        for p in spec["references"].values()
+    ):
+        raise ValueError("Reference resolves outside the bound workspace")
+    with FileLock(str(folder / ".author-stage.lock"), timeout=10):
+        if stage == "ingest":
+            from .fields import ingest_fields
+            from .geometry import prepare
+
+            prepare(folder)
+            ingest_fields(folder)
+        elif stage == "decompose":
+            from .decomposition import decompose
+            from .native_editor import build_blend, snapshot_original
+
+            # A native save can fail after the numerical decomposition succeeded.
+            # Resume from the editable manifest without overwriting its face edits.
+            if not (folder / "locks.json").exists():
+                decompose(folder)
+            snapshot_original(folder)
+            if not (folder / "locks.blend").exists():
+                build_blend(folder)
+        elif stage == "edit":
+            from .edits import apply_edit
+            from .native_editor import build_blend
+
+            apply_edit(folder, operation)
+            build_blend(folder)
+        elif stage == "fit":
+            from .fitting import fit
+            from .native_editor import build_blend
+
+            fit(folder)
+            build_blend(folder)
+        elif stage == "inspect":
+            from .fields import validation_fields
+            from .native_editor import verify_blend
+            from .review import inspect
+
+            if not (folder / "fit-report.json").exists():
+                raise ValueError(
+                    "Fit the training views before registering held-out photos"
+                )
+            validation_fields(folder)
+            verify_blend(folder)
+            return inspect(folder)
+        else:
+            raise ValueError(f"Unknown hair authoring stage {stage}")
+    return {"stage": stage, "folder": str(folder)}
