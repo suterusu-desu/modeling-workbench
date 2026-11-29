@@ -5,6 +5,38 @@ description: Ingest a local Studio GLB or FBX, build an eight-view concept turna
 
 # Modeling Workbench
 
+## Authoring Lane Routing Table
+
+| Input and intended deliverable | Lane | Evidence for review |
+| --- | --- | --- |
+| `realistic-human` face or head | `workbench/metahuman/` | Canonical UE 5.8 DNA, direct 4K transfer, matched-camera diff and standalone replay |
+| Single image of a prop, garment, poncho or stylized creature | [image-to-sculpt](skills/image-to-sculpt/SKILL.md) | Registered views, recorded sculpt steps, held-out silhouette and map residuals |
+| Single image to an exact triangle-budget mesh, proxy or LOD | [image-to-lowpoly](skills/image-to-lowpoly/SKILL.md) | Silhouette against the input and four agreeing counts from mesh JSON, evaluated Blender geometry, reimported GLB and parsed GLB |
+| Greybox with a fixed lookdev camera | [blockout-to-real](skills/blockout-to-real/SKILL.md) | Projected PBR maps, fitted lights, object-level residuals and a relight |
+| Walkable greybox with multiple cameras | [multiview-to-real](skills/multiview-to-real/SKILL.md) | Calibrated views, cross-view coverage, held-out camera and relit PBR scene |
+
+**Epic / NoAI source boundary.** Neural inference, fal, Marigold, MoGe and image-edit tools may process only our original concept art, our own greybox scenes, or our non-MetaHuman Tripo/Blender meshes and their renders. Never supply MetaHuman DNA renders, Epic MetaHuman assets or derivatives to any of those tools, including local inference. Check the actual source provenance before conditioning. Renaming an image does not change its origin.
+
+Run `workbench skill list` or `workbench skill info NAME` to locate the pinned manual and its references. Install the desired optional extra (`sculpt`, `lowpoly`, `blockout`, or `multiview`), adding `marigold-iid` for optional local Marigold-IID-Appearance v1.1. The case and all asset arguments below are relative to the initialized project. The low-poly `new` command seeds an editable label vocabulary and material palette. Set the subject’s camera, landmarks, budgets and materials before fitting. The upstream quadruped proxy, head kit and worked timings are subject-specific.
+
+```console
+workbench skill run image-to-sculpt PROJECT edits/prop new --input concepts/prop.png
+workbench skill run image-to-lowpoly PROJECT edits/lod new --input concepts/prop.png
+workbench skill run image-to-lowpoly PROJECT edits/lod validate_variant --mesh edits/lod/variants/mesh.json --exact-budget
+workbench skill run blockout-to-real PROJECT edits/fixed new --input concepts/room.json
+workbench skill run multiview-to-real PROJECT edits/room new --input concepts/room.json --generator mock
+workbench skill run multiview-to-real PROJECT edits/room run --to generate --generator mock
+```
+
+The project-bound MCP equivalents are `skill_list`, `skill_info` and `skill_run`. For `skill_run`, pass the native stage and options as separate entries in `arguments`. Offline runs strip fal credentials. For an owner-authorized paid run, put `--authorize-fal --max-calls N --source-origin original-art|own-greybox|non-metahuman-mesh` before the skill name and provide `FAL_KEY` through the environment or an explicit local `--key-file`. The hard cap counts attempted submissions in that invocation, including failures. Upstream case caps and estimated-dollar checks also apply where provided. A call cap is separate from the provider’s final dollar charge.
+
+### Measurement lessons
+
+- Search camera pose against the actual generated pixels. Left/right swaps and inaccurate requested angles can fit the wrong silhouette. Compare outlines and normals, then exclude inconsistent views before carving.
+- Reserve at least one untouched validation camera before target generation and fitting. Check the held-out silhouette, parallax and disoccluded surfaces before approving the scene.
+- Read the dimensions of the returned image. Check the model’s total pixel cap and panel seams before using a grid. Recalibrate a fixed-camera render if the returned size changes.
+- Inspect roughness against lighting, silhouettes and cast shadows. Move the light to identify baked illumination. For a low-poly mesh, compare the measured result with ordinary decimation at the same budget and disclose buried triangles.
+
 ## Art Director Stop-the-Line Rule
 
 **Mandatory for every image inspected during authoring. Stop stage advancement on any visible defect and finish listing every defect in the current inspection.** At every reference, raw export, assembly, and Gate 3 inspection, open the original image at 1:1. Pan across the entire image and inspect the full silhouette as well. For a model, render native close-ups of the front, both sides and back. Inspect isolated skin, hair, eyes and garment interiors as appropriate. A downsampled contact sheet serves only as navigation.

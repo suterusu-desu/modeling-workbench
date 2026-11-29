@@ -8,6 +8,8 @@ from mcp.server.fastmcp import FastMCP
 from . import blender, export_bureau, tripo, turnaround
 from . import workspace as ws
 from .cli import inspection
+from .skills import run as run_skill
+from .skills import skill_info, skill_list
 
 
 def build(root):
@@ -15,6 +17,19 @@ def build(root):
     ws.read(root)
     mcp = FastMCP("Modeling Workbench")
     mcp.tool()(blender.doctor)
+    mcp.tool()(skill_list)
+    mcp.tool()(skill_info)
+
+    @mcp.tool()
+    def skill_run(
+        name: str, case: str, arguments: list[str], authorize_fal: bool = False,
+        max_calls: int = 0, key_file: str | None = None, source_origin: str | None = None,
+    ) -> dict:
+        """Run a project stage. Paid calls require authorization, source origin and a call cap."""
+        return run_skill(
+            root, name, case, arguments, authorize_fal=authorize_fal,
+            max_calls=max_calls, key_file=key_file, source_origin=source_origin,
+        )
 
     @mcp.tool()
     def project_status() -> dict:

@@ -1,0 +1,30 @@
+{
+  "blockout-to-real": {
+    "upstream": "https://github.com/gokayfem/blockout-to-real",
+    "commit": "ac82c32b00b56d6221a08796176cd8036694e123",
+    "license": "MIT",
+    "author": "Gökay Aydoğan (gokayfem)",
+    "extra": "blockout"
+  },
+  "image-to-lowpoly": {
+    "upstream": "https://github.com/gokayfem/image-to-lowpoly",
+    "commit": "6c359e15de5ca825cb4bc36e5be05840c52c83d2",
+    "license": "MIT",
+    "author": "Gökay Aydoğan (gokayfem)",
+    "extra": "lowpoly"
+  },
+  "image-to-sculpt": {
+    "upstream": "https://github.com/gokayfem/image-to-sculpt",
+    "commit": "454381c13f2506b12d392e9286a8d32fc9549566",
+    "license": "MIT",
+    "author": "Gökay Aydoğan (gokayfem)",
+    "extra": "sculpt"
+  },
+  "multiview-to-real": {
+    "upstream": "https://github.com/gokayfem/multiview-to-real",
+    "commit": "4885e248aa58f425eba88309b14176524a4ec3ef",
+    "license": "MIT",
+    "author": "Gökay Aydoğan (gokayfem)",
+    "extra": "multiview"
+  }
+}

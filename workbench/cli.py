@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 
-from . import blender, export_bureau, review_ui, tripo, turnaround
+from . import blender, export_bureau, review_ui, skills, tripo, turnaround
 from . import workspace as ws
 
 
@@ -48,6 +48,7 @@ async def api(args):
 def parser():
     app = argparse.ArgumentParser(description=__doc__)
     commands = app.add_subparsers(dest="cmd", required=True)
+    skills.add_cli(commands)
     commands.add_parser("doctor", help="Locate and execute Blender")
 
     def project(name, help_text):
@@ -167,6 +168,8 @@ def parser():
 
 def execute(args):
     match args.cmd:
+        case "skill":
+            return skills.execute_cli(args)
         case "doctor":
             return blender.doctor()
         case "init":

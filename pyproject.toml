@@ -8,11 +8,16 @@ version = "2.0.0"
 description = "Offline Blender authoring and local visual review"
 requires-python = ">=3.12"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 readme = "README.md"
 dependencies = ["mcp>=1.12,<2", "Pillow>=11,<13", "httpx>=0.27,<1", "filelock>=3.16,<4"]
 
 [project.optional-dependencies]
+sculpt = ["numpy", "scipy", "scikit-image", "Pillow", "matplotlib", "fal-client"]
+blockout = ["numpy", "scipy", "scikit-image", "Pillow", "opencv-python-headless>=4.9,<5", "torch", "torchvision", "lpips", "fal-client", "plyfile", "trimesh"]
+multiview = ["numpy", "scipy", "scikit-image", "Pillow", "opencv-python-headless>=4.9,<5", "fal-client"]
+lowpoly = ["numpy", "scipy", "scikit-image", "Pillow", "opencv-python-headless", "cma"]
+marigold-iid = ["torch", "diffusers", "transformers", "accelerate"]
 concept-lock = ["numpy>=1.26", "scipy>=1.12", "embreex>=2.17", "opencv-python-headless>=4.9"]
 metahuman = ["numpy>=1.26", "scipy>=1.12", "embreex>=2.17", "av>=14", "opencv-python-headless>=4.9"]
 test = ["pytest>=8", "av>=14", "numpy>=1.26", "scipy>=1.12", "embreex>=2.17", "opencv-python-headless>=4.9"]
@@ -25,8 +30,10 @@ workbench = "workbench.cli:main"
 workbench-mcp = "workbench.mcp_server:main"
 
 [tool.setuptools.packages.find]
-include = ["workbench", "workbench.fitting", "workbench.metahuman"]
+include = ["workbench", "workbench.fitting", "workbench.metahuman", "workbench.skills"]
 [tool.setuptools.package-data]
 workbench = ["ui/*.html", "ui/*.css", "ui/*.js", "SKILL.md", "templates/*.md"]
+"workbench.skills" = ["manifest.json", "*/SKILL.md", "*/LICENSE", "*/CREDITS.md", "*/references/**/*.md", "*/references/**/*.json", "*/scripts/**/*.py", "*/scripts/**/*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests", "workbench/tests"]
