@@ -309,7 +309,9 @@ def review(root, case, baseline):
     if floor:
         from .hair_trial import gate, verify_skin
 
-        verify_skin(root, floor)
+        old_groom = case.get("facial_hair", {}).get("previous_groom")
+        prior = root.parent / Path(old_groom).name if old_groom else None
+        verify_skin(root, floor, prior)
         verdict = gate(root, floor, metrics, case["autopsy"])
         content.insert(
             1,
@@ -329,6 +331,36 @@ def review(root, case, baseline):
         content.append(
             "</table><p>Native-pixel luminance high-pass standard deviation under the matched studio light.</p>"
         )
+        polished = "clearance" in verdict["attachment"]
+        if polished:
+            clearance = verdict["attachment"]["clearance"]
+            if prior is None:
+                raise ValueError(
+                    "The polished trial needs its original groom comparison"
+                )
+            content.append(
+                f"<p>{clearance['retained']} mustache strands clear the {clearance['margin_mm']:.2f} mm upper-lip margin. "
+                + link(root / "appearance/vermilion.json", "Posed contour measurements")
+                + " · "
+                + link(
+                    root / "appearance/upper-vermilion-guide.png",
+                    "Traced upper lip on the approved floor",
+                )
+                + "</p>"
+            )
+        if polished:
+            content.append("<h2>Residual ridges with the fibers hidden</h2><div>")
+            for camera, label in (
+                ("brow-front", "Outer brow"),
+                ("beard-front", "Mustache, soul patch and chin"),
+            ):
+                content.append(
+                    figure(
+                        root / "portraits/without-fibers/neutral" / (camera + ".png"),
+                        label,
+                    )
+                )
+            content.append("</div>")
         content.append("<h2>Hair at native resolution</h2>")
         for label, rel, cage_rel in (
             (
@@ -341,6 +373,17 @@ def review(root, case, baseline):
                 "neutral/beard-front",
                 "filter-probe/cage.png",
             ),
+            *(
+                [
+                    ("Straight brow", "neutral/brow-front", None),
+                    ("Oblique brow", "neutral/brow-three-quarter", None),
+                    ("Oblique beard", "neutral/beard-three-quarter", None),
+                    ("Jaw open", "jaw-open/beard", None),
+                    ("Other closed eye", "40/eye-right", None),
+                ]
+                if polished
+                else []
+            ),
             ("Closed brow · front", "40/eye-front", None),
             ("Closed brow · profile", "40/eye-profile", None),
             ("Speech", "speech/beard", None),
@@ -352,6 +395,15 @@ def review(root, case, baseline):
             content.extend(
                 [
                     figure(floor / "portraits/B" / (rel + ".png"), floor_label),
+                    *(
+                        [
+                            figure(
+                                prior / "portraits/B" / (rel + ".png"), "Previous groom"
+                            )
+                        ]
+                        if polished
+                        else []
+                    ),
                     figure(target / (rel + ".png"), "Bound facial hair"),
                     "</div>",
                 ]

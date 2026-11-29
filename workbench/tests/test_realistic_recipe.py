@@ -49,6 +49,72 @@ def test_underhair_changes_no_border_gradient_or_outside_texels(tmp_path):
         assert np.array_equal(image[:, :, 3], result[:, :, 3])
 
 
+def test_bright_relief_flattens_without_pigment_or_boundary_changes(tmp_path):
+    floor, root = tmp_path / "floor", tmp_path / "trial"
+    for folder in (floor / "lookdev", root / "lookdev", root / "appearance"):
+        folder.mkdir(parents=True)
+    normals = np.full((24, 24, 4), [210, 160, 218, 255], "u1")
+    skin = np.full_like(normals, [221, 185, 172, 255])
+    for name, image in (("normal", normals), ("albedo", skin)):
+        Image.fromarray(image).save(floor / "lookdev" / (name + ".png"))
+    relief = np.zeros((24, 24), "f4")
+    relief[6:19, 6:19] = 1
+    result = material(floor, root, relief * 0, relief)
+    actual = np.asarray(Image.open(root / "lookdev/normal.png"))
+    assert result["albedo"]["changed"] == 0
+    assert actual[12, 12, 0] < normals[12, 12, 0]
+    assert np.array_equal(normals[6], actual[6])
+    assert np.array_equal(normals[..., 3], actual[..., 3])
+
+
+def test_thinning_enforces_root_spacing_shaft_exclusion_and_local_cap():
+    from scipy.spatial import cKDTree
+
+    from workbench.metahuman.bound_hair import spaced_stubble
+
+    rng = np.random.default_rng(12)
+    points = np.c_[rng.uniform(0, 0.004, (1200, 2)), np.zeros(1200)]
+    ends = points + rng.uniform(-0.0004, 0.0004, points.shape)
+    valid = np.arange(len(points)) % 3 != 0
+
+    def choose():
+        return spaced_stubble(points, ends, valid, np.random.default_rng(41), cap=4)
+
+    chosen = choose()
+    assert np.array_equal(chosen, choose()) and len(chosen) > 12
+    assert valid[chosen].all()
+    roots = cKDTree(points[chosen])
+    assert roots.query(points[chosen], k=2)[0][:, 1].min() > 0.00040
+    assert max(map(len, roots.query_ball_point(points[chosen], 0.0008))) <= 4
+    midpoints = (points[chosen] + ends[chosen]) * 0.5
+    assert cKDTree(midpoints).query(midpoints, k=2)[0][:, 1].min() > 0.00020
+
+
+def test_moving_vermilion_clips_tip_at_cupid_bow_and_rejects_covered_root():
+    from workbench.metahuman.vermilion import SAMPLES, allowed_prefix, shorten
+
+    line = np.array([[-0.01, 0], [-0.003, 0], [0, 0.002], [0.003, 0], [0.01, 0]])
+    centers = np.array(
+        [
+            [[0, 0.005], [0, 0.0035], [0, 0.0015]],
+            [[0.007, 0.005], [0.007, 0.0035], [0.007, 0.0015]],
+        ]
+    )
+    radius = np.full(2, 0.00004)
+    limits = allowed_prefix(line, centers, radius)
+    assert 0 < limits[0] < SAMPLES and limits[1] == SAMPLES
+    assert allowed_prefix(line + [0, 0.004], centers, radius)[0] == -1
+    ring = np.array(
+        [[0.00004, 0, 0], [-0.00002, 0.0000346, 0], [-0.00002, -0.0000346, 0]]
+    )
+    xyz = np.pad(centers, ((0, 0), (0, 0), (0, 1)))
+    vertices = xyz[:, :, None] + ring * (1 - 0.475 * np.arange(3))[None, :, None, None]
+    kept = shorten(vertices.reshape(2, 9, 3), limits / SAMPLES).reshape(2, 3, 3, 3)
+    np.testing.assert_allclose(kept[:, 0], vertices[:, 0])
+    np.testing.assert_allclose(kept[1], vertices[1])
+    assert (allowed_prefix(line, kept.mean(2)[:, :, :2], radius) == SAMPLES).all()
+
+
 def test_hair_review_holds_one_regressed_view(tmp_path):
     from PIL import Image
 
@@ -78,6 +144,41 @@ def test_hair_review_holds_one_regressed_view(tmp_path):
         report["status"].startswith("Hold")
         and "left-profile" in report["observations"][0]
     )
+
+
+def test_gate_binds_macro_signoff_to_the_rendered_images(tmp_path):
+    from workbench.metahuman.hair_trial import macro_digest
+
+    floor, root = tmp_path / "floor", tmp_path / "trial"
+    image = Image.fromarray(np.uint8(np.indices((20, 20)).sum(0) % 2 * 200))
+    for path in (
+        floor / "filter-probe/cage.png",
+        floor / "portraits/B/neutral/beard-front.png",
+        root / "portraits/B/neutral/beard-front.png",
+    ):
+        path.parent.mkdir(parents=True)
+        image.save(path)
+    (root / "appearance").mkdir()
+    (root / "appearance/groom.json").write_text(
+        json.dumps(
+            {
+                "max_brow_loft_mm": 0.5,
+                "material_changes": {},
+                "clearance": {"crossing_strands": 0},
+            }
+        )
+    )
+    (root / "inspection.json").write_text(
+        json.dumps({"macros_clear": True, "proof_sha256": macro_digest(root)})
+    )
+    spec = {
+        "whisker_macro_regions": {
+            r: [0, 0, 20, 20] for r in ("mustache", "soul patch", "chin rim")
+        }
+    }
+    assert gate(root, floor, {}, spec)["status"].startswith("Eligible")
+    image.save(root / "portraits/B/neutral/brow-front.png")
+    assert "matching inspection" in gate(root, floor, {}, spec)["observations"][-1]
 
 
 def test_default_routes_cli_and_mcp_to_canonical(tmp_path, monkeypatch):

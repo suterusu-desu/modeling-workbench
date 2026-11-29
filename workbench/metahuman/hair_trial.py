@@ -72,7 +72,7 @@ def stage(project, case):
     return root
 
 
-def verify_skin(root, floor):
+def verify_skin(root, floor, previous=None):
     """Read back the exported PNGs. A byte-identical boundary preserves every crossing edge gradient."""
     import cv2
     import numpy as np
@@ -87,6 +87,16 @@ def verify_skin(root, floor):
         "boundary_texels": int(border.sum()),
         "channels": {},
     }
+    if previous:
+        signed = np.asarray(Image.open(previous / "appearance/hair-footprint.png")) > 0
+        if signed.shape != support.shape or np.any(support & ~signed):
+            raise ValueError(
+                "The trial footprint exceeds the previous signed footprint"
+            )
+        previous_interior = cv2.erode(
+            signed.astype("u1"), np.ones((3, 3), "u1")
+        ).astype(bool)
+        result["previous_footprint_texels"] = int(signed.sum())
     for name in ("albedo", "normal"):
         rel = Path("lookdev") / (name + ".png")
         original, trial = [
@@ -102,7 +112,16 @@ def verify_skin(root, floor):
                 np.count_nonzero(original[..., 3] != trial[..., 3])
             ),
         }
+        if previous:
+            row["changed_outside_previous_interior"] = int(
+                altered[~previous_interior].sum()
+            )
         result["channels"][name] = row
+        pigment = root / "appearance/pigment-footprint.png"
+        if name == "albedo" and pigment.is_file():
+            mask = np.asarray(Image.open(pigment)) > 0
+            safe = cv2.erode(mask.astype("u1"), np.ones((3, 3), "u1")).astype(bool)
+            row["changed_outside_pigment_interior"] = int(altered[~safe].sum())
         if any(row.values()):
             raise ValueError(f"Exported {name} changed protected skin or UV coverage")
     for rel in (
@@ -116,6 +135,21 @@ def verify_skin(root, floor):
             raise ValueError(f"The groom changed locked {rel}")
     (root / "appearance/skin-continuity.json").write_text(json.dumps(result, indent=2))
     return result
+
+
+def macro_digest(root):
+    """Tie a visual sign-off to the actual rendered PNGs, including all posed macros."""
+    import hashlib
+
+    proof = root / "portraits/B"
+    images = sorted(proof.glob("*/*.png"))
+    if not images:
+        raise ValueError("Missing groom proof images")
+    signature = hashlib.sha256()
+    for path in images:
+        signature.update(path.relative_to(proof).as_posix().encode() + b"\0")
+        signature.update(bytes.fromhex(digest(path)))
+    return signature.hexdigest()
 
 
 def gate(root, floor, metrics, spec):
@@ -163,6 +197,23 @@ def gate(root, floor, metrics, spec):
         for row in placement["material_changes"].values()
     ):
         observations.append("Brow loft or the protected skin boundary failed.")
+    if "clearance" in placement:
+        if placement["clearance"]["crossing_strands"]:
+            observations.append(
+                "A mustache shaft reaches the upper vermilion exclusion margin."
+            )
+        for name in ("soul patch", "chin rim"):
+            v = contrasts[name]
+            if abs(v["trial"] - v["cage"]) > abs(v["floor"] - v["cage"]):
+                observations.append(
+                    f"{name.title()} contrast is farther from the cage than the floor."
+                )
+        inspection = root / "inspection.json"
+        inspected = json.loads(inspection.read_text()) if inspection.is_file() else {}
+        if inspected.get("proof_sha256") != macro_digest(root):
+            observations.append("The rendered macros still need a matching inspection.")
+        elif inspected.get("macros_clear") is not True:
+            observations.append("Native-size visual inspection rejected the groom.")
     result = {
         "status": "Hold · retain the approved direct floor"
         if observations
