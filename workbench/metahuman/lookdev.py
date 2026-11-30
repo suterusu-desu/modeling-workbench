@@ -33,7 +33,7 @@ def textures(dcc):
     return resolve
 
 
-def optics(role, texture, iris=None):
+def optics(role, texture, iris=None, *, physical=False):
     from .conform import material
 
     if role in ("eyeLeft", "eyeRight", "teeth", "eyelashes"):
@@ -48,16 +48,16 @@ def optics(role, texture, iris=None):
         tex = shader.inputs["Base Color"].links[0].from_node
         if prefix == "eyes":
             ao = tree.nodes.new("ShaderNodeAmbientOcclusion")
-            ao.inputs["Distance"].default_value = 0.003
+            ao.inputs["Distance"].default_value = 0.005 if physical else 0.003
             ao.samples = 8
             tree.links.new(tex.outputs[0], ao.inputs["Color"])
             occlusion = tree.nodes.new("ShaderNodeMixRGB")
-            occlusion.inputs[0].default_value = 0.24
+            occlusion.inputs[0].default_value = 0.43 if physical else 0.24
             tree.links.new(tex.outputs[0], occlusion.inputs[1])
             tree.links.new(ao.outputs["Color"], occlusion.inputs[2])
             tree.links.new(occlusion.outputs[0], shader.inputs["Base Color"])
             shader.inputs["Roughness"].default_value = 0.17
-            shader.inputs["Coat Weight"].default_value = 0.5
+            shader.inputs["Coat Weight"].default_value = 0.12 if physical else 0.5
             shader.inputs["Coat Roughness"].default_value = 0.035
         elif prefix == "eyelashes":
             tree.links.remove(shader.inputs["Base Color"].links[0])
@@ -65,6 +65,18 @@ def optics(role, texture, iris=None):
             tree.links.new(tex.outputs["Alpha"], shader.inputs["Alpha"])
         return mat
     mat, shader = make_material(role)
+    if role == "cartilage" and physical:
+        tree = mat.node_tree
+        shader.inputs["Base Color"].default_value = (0.31, 0.091, 0.072, 1)
+        shader.inputs["Roughness"].default_value = 0.27
+        shader.inputs["Coat Weight"].default_value = 0.34
+        shader.inputs["Coat Roughness"].default_value = 0.065
+        shader.inputs["Subsurface Weight"].default_value = 0.26
+        shader.inputs["Subsurface Scale"].default_value = 0.001
+        coverage = tree.nodes.new("ShaderNodeAttribute")
+        coverage.attribute_name = "Medial canthus"
+        tree.links.new(coverage.outputs["Fac"], shader.inputs["Alpha"])
+        return mat
     # Specular-only clear film over the authored shell and tearline geometry.
     tree = mat.node_tree
     glass = tree.nodes.new("ShaderNodeBsdfGlossy")
@@ -115,7 +127,7 @@ def restrict_hidden_fills(material, path):
             tree.links.new(op.outputs[0], socket)
 
 
-def seat_eye_film(shell, neutral):
+def seat_eye_film(shell, neutral, *, physical=False):
     """Feather extrapolated film outside the globe, using the unmodified rest meshes."""
     from mathutils.kdtree import KDTree
 
@@ -139,6 +151,11 @@ def seat_eye_film(shell, neutral):
     )
     side = np.linalg.norm(shell_points[:, None] - centers, axis=2).argmin(1)
     anterior = (shell_points[:, 0] - centers[side, 0]) / radii[side]
+    if physical:
+        # The corneal shell sits about one millimetre above the native globe.
+        # Nearest-vertex spacing approaches zero at its pole and masks the pupil's reflection.
+        radial = np.linalg.norm(shell_points[:, 1:] - centers[side, 1:], axis=1) / radii[side]
+        weight = np.clip((1.04 - radial) / 0.14, 0, 1)
     weight *= np.clip((anterior - 0.78) / 0.15, 0, 1)
     att = shell.data.attributes.new("Corneal film coverage", "FLOAT", "POINT")
     att.data.foreach_set("value", (weight**2 * (3 - 2 * weight)).astype("f4"))

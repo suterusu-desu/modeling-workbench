@@ -88,11 +88,19 @@ def execute(action):
         from workbench.metahuman.ue_bridge import export_dcc, face_texture_sources
 
         if os.environ.get("WORKBENCH_REQUEST_4K") == "1":
-            face_texture_sources(c, blocking=True)
-        export_dcc(c, ROOT / "ue-dcc-export")
+            info = c.get_editor_property("synthesized_face_textures_info")
+            if not info or min(min(v.get_editor_property("size_x"), v.get_editor_property("size_y"))
+                               for v in info.values()) < 4096:
+                face_texture_sources(c, blocking=True)
+            unreal.EditorAssetLibrary.save_loaded_asset(c, False)
+        export_dcc(c, ROOT / "ue-dcc-export",
+                   bake_makeup=os.environ.get("WORKBENCH_BAKE_MAKEUP", "1") == "1")
         packages = list((ROOT / "ue-dcc-export").glob("*/head.dna"))
         if len(packages) != 1 or not packages[0].stat().st_size:
             raise RuntimeError("Expected one complete DCC head package")
+        for filename in ("Head_SRMF.png","Head_Normal.png","Head_Basecolor_Animated_CM3.png"):
+            if not (packages[0].parent / "Maps" / filename).is_file():
+                raise RuntimeError(f"Incomplete DCC maps: {filename}")
         return {"packages": [str(p) for p in packages]}
     if action == "speech":
         from workbench.metahuman.ue_speech import solve

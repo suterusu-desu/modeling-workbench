@@ -50,6 +50,7 @@ def skin_graph(
     gain_attribute=None,
     concept_albedo=None,
     use_hair_mask=True,
+    physical_detail=None,
 ):
     """Use native region weights and wrinkle-minus-neutral deltas on either skin base."""
     import bpy
@@ -57,7 +58,8 @@ def skin_graph(
     tree = mat.node_tree
     links = tree.links
     shader = tree.nodes.get("Principled BSDF")
-    shader.inputs["Roughness"].default_value = 0.48
+    if physical_detail is None:
+        shader.inputs["Roughness"].default_value = 0.48
     weights = {}
     cached = {}
 
@@ -88,15 +90,55 @@ def skin_graph(
         return n.outputs[0]
 
     mapping = channels(graph_dir)
+    if physical_detail is not None:
+        shader.subsurface_method = "RANDOM_WALK_SKIN"
+        for name, value in {
+            "Subsurface Weight": 0.42, "Subsurface Scale": 0.004,
+            "Subsurface Radius": (1.0, 0.35, 0.20), "Subsurface Anisotropy": 0.4,
+            "Subsurface IOR": 1.40, "IOR": 1.40,
+        }.items():
+            shader.inputs[name].default_value = value
+        packed = image(texture("head_srmf"), True)
+        split = tree.nodes.new("ShaderNodeSeparateColor")
+        links.new(packed.outputs["Color"], split.inputs[0])
+        cavity = image(Path(physical_detail) / "pore-cavity.png", True).outputs[0]
+        domain = tree.nodes.new("ShaderNodeAttribute")
+        domain.attribute_name = "Native facial detail"
+        coverage = domain.outputs["Fac"]
+        for socket, donor, native in (
+            ("Specular IOR Level", None, scalar("MULTIPLY", split.outputs["Red"], cavity)),
+            ("Roughness", image(Path(physical_detail) / "roughness.png", True).outputs[0], split.outputs["Green"]),
+        ):
+            mix = tree.nodes.new("ShaderNodeMixRGB")
+            links.new(coverage, mix.inputs[0])
+            if donor is None:
+                mix.inputs[1].default_value = (0.4, 0.4, 0.4, 1)
+            else:
+                links.new(donor, mix.inputs[1])
+            links.new(native, mix.inputs[2])
+            links.new(mix.outputs[0], shader.inputs[socket])
+        links.new(split.outputs["Blue"], shader.inputs["Metallic"])
+        fuzz = tree.nodes.new("ShaderNodeMath")
+        fuzz.operation = "MULTIPLY"
+        links.new(packed.outputs["Alpha"], fuzz.inputs[0])
+        fuzz.inputs[1].default_value = 0.08
+        links.new(fuzz.outputs[0], shader.inputs["Sheen Weight"])
     for family, kind in (("color", "cm"), ("normal", "wm")):
         is_normal = family == "normal"
         neutral = image(texture("head_" + family), is_normal).outputs[0]
+        transferred = None
+        if reprojected:
+            transferred = reprojected / ("normal.png" if is_normal else "albedo.png")
+            if physical_detail and is_normal:
+                registered = Path(physical_detail) / "normal-registered.png"
+                if registered.is_file():
+                    transferred = registered
         base = (
             image(
                 (
                     concept_albedo
                     if concept_albedo and not is_normal
-                    else reprojected / ("normal.png" if is_normal else "albedo.png")
+                    else transferred
                 ),
                 is_normal,
             ).outputs[0]
@@ -119,6 +161,8 @@ def skin_graph(
                 "Donor normal coverage" if is_normal else "Donor skin coverage"
             )
             visible = scalar("MULTIPLY", coverage, safe.outputs["Fac"])
+            if is_normal and physical_detail:
+                visible = scalar("MULTIPLY", visible, image(transferred, True).outputs["Alpha"])
             if use_hair_mask and (is_normal or not concept_albedo) and (
                 reprojected / "skin-hair-mask.png"
             ).is_file():
@@ -135,6 +179,8 @@ def skin_graph(
                 visible = scalar("MULTIPLY", visible, keep.outputs[0])
             links.new(visible, blend.inputs[0])
             fallback = neutral
+            if not is_normal and physical_detail:
+                fallback = image(Path(physical_detail) / "fallback-albedo.png").outputs[0]
             if not is_normal and fallback_gain is not None:
                 tint = tree.nodes.new("ShaderNodeVectorMath")
                 tint.operation = "MULTIPLY"
@@ -178,6 +224,33 @@ def skin_graph(
                 delta = vector("SUBTRACT", animated, neutral)
                 base = vector("ADD", base, vector("SCALE", delta, strength))
         if is_normal:
+            if physical_detail is not None and reprojected:
+                # Add slopes in the shared tangent frame. The Normal Map node
+                # normalizes its decoded vector, including the native WM deltas.
+                detail = image(Path(physical_detail) / "native-pores.png", True)
+                separate = tree.nodes.new("ShaderNodeSeparateXYZ")
+                links.new(detail.outputs[0], separate.inputs[0])
+                slope = tree.nodes.new("ShaderNodeCombineXYZ")
+                nz = tree.nodes.new("ShaderNodeMath")
+                nz.operation = "MULTIPLY_ADD"
+                links.new(separate.outputs[2], nz.inputs[0])
+                nz.inputs[1].default_value = 2
+                nz.inputs[2].default_value = -1
+                for axis in range(2):
+                    diff = tree.nodes.new("ShaderNodeMath")
+                    diff.operation = "SUBTRACT"
+                    links.new(separate.outputs[axis], diff.inputs[0])
+                    diff.inputs[1].default_value = 0.5
+                    links.new(scalar("DIVIDE", diff.outputs[0], nz.outputs[0]), slope.inputs[axis])
+                base_z = tree.nodes.new("ShaderNodeSeparateXYZ")
+                links.new(base, base_z.inputs[0])
+                scale = tree.nodes.new("ShaderNodeMath")
+                scale.operation = "MULTIPLY_ADD"
+                links.new(base_z.outputs[2], scale.inputs[0])
+                scale.inputs[1].default_value = 2
+                scale.inputs[2].default_value = -1
+                base = vector("ADD", base, vector("SCALE", slope.outputs[0],
+                              scalar("MULTIPLY", scale.outputs[0], domain.outputs["Fac"])))
             normal = tree.nodes.new("ShaderNodeNormalMap")
             links.new(base, normal.inputs["Color"])
             links.new(normal.outputs[0], shader.inputs["Normal"])

@@ -187,7 +187,7 @@ def register(surface, rt, template):
     )
 
 
-def prepare(bindings, dna, root):
+def prepare(bindings, dna, root, *, solved_template=None, registration_only=False):
     import bpy
     from mathutils import Vector
 
@@ -201,7 +201,7 @@ def prepare(bindings, dna, root):
     rt = Runtime(bindings, dna)
     surface = Surface(rt.reader, rt.reader.getMeshIndicesForLOD(0)[0])
     bpy.ops.wm.read_factory_settings(use_empty=True)
-    load_asset(root / "identity-proof/solved-template.fbx")
+    load_asset(Path(solved_template) if solved_template else root / "identity-proof/solved-template.fbx")
     (template,) = bpy.context.selected_objects
     r, t, receipt = register(surface, rt, template)
     from mathutils.kdtree import KDTree
@@ -272,6 +272,8 @@ def prepare(bindings, dna, root):
     )
     (out / "registration.json").write_text(json.dumps(receipt, indent=2))
     print(receipt, flush=True)
+    if registration_only:
+        return receipt
     target.data.vertices.foreach_set("co", receiver_points.astype("f4").ravel())
     target.data.update()
     bpy.context.view_layer.update()

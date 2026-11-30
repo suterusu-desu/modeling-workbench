@@ -17,7 +17,7 @@ def asset(name, folder, kind, factory):
     )
 
 
-def prepare(fbx, subject, folder="/Game/MetaHumanPilot"):
+def import_mesh(fbx, folder):
     import unreal
 
     fbx = Path(fbx).resolve(strict=True)
@@ -38,6 +38,13 @@ def prepare(fbx, subject, folder="/Game/MetaHumanPilot"):
         task.options = options
         unreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks([task])
         (mesh,) = [a for a in task.get_objects() if isinstance(a, unreal.StaticMesh)]
+    return mesh
+
+
+def prepare(fbx, subject, folder="/Game/MetaHumanPilot"):
+    import unreal
+
+    mesh = import_mesh(fbx, folder)
     capture = asset(
         "Capture_" + subject,
         folder,
@@ -211,7 +218,7 @@ def face_texture_sources(character, size=4096, *, blocking=False):
     subsystem.request_texture_sources(character, request)
 
 
-def export_dcc(character, output):
+def export_dcc(character, output, *, bake_makeup=True):
     from pathlib import Path
 
     import unreal
@@ -220,7 +227,7 @@ def export_dcc(character, output):
     output.mkdir(parents=True, exist_ok=True)
     params = unreal.MetaHumanDCCExportParams()
     params.external_path = str(output)
-    params.bake_make_up = True
+    params.bake_make_up = bake_makeup
     params.compress_in_zip_file = False
     unreal.MetaHumanCharacterExportBlueprintLibrary.export_dcc(character, params)
 

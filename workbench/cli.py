@@ -87,6 +87,10 @@ def parser():
     p.add_argument("dna", type=Path)
     p.add_argument("--bindings", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    from .metahuman.scan_pipeline import STAGES
+    p = project("metahuman-scan", "Fit, shade, and compare an isolated mesh Identity export")
+    p.add_argument("specification")
+    p.add_argument("stage", choices=STAGES)
     p = project(
         "derive-part",
         "Build a runtime mesh from a segmented source and bake tangent normals",
@@ -203,6 +207,9 @@ def execute(args):
         case "metahuman":
             from .metahuman import evaluate
             return evaluate(args.root, args.dna, args.bindings, args.output)
+        case "metahuman-scan":
+            from .metahuman.scan_pipeline import run
+            return run(args.root, args.specification, args.stage)
         case "inspect":
             return inspection(args.root, args.candidate)
         case "derive-part":

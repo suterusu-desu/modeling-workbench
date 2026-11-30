@@ -505,14 +505,15 @@ def camera_transfer(
         )
 
     for angle in angles:
-        direction = axes(angle)[2]
+        cardinal = np.isscalar(angle)
+        direction = axes(angle)[2] if cardinal else unit(np.asarray(angle,dtype="f4"))
         rays = np.broadcast_to(direction, points.shape)
         barrier, _, _ = cast(skin, points + direction * 0.000003, rays)
         facing = geom @ direction
         exposed = (barrier < 0) & (facing > 0)
         seen |= exposed
         ids, b, d = cast(accel, points + 0.30 * direction, -rays)
-        score = facing * (1 if angle == 0 else 0.75)
+        score = facing * (1 if cardinal and angle == 0 else 0.75)
         take = (ids >= 0) & exposed & (score > best) & (abs(d - 0.30) < 0.004)
         if not take.any():
             continue

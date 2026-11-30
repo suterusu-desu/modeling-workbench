@@ -97,14 +97,14 @@ def save_rgb(path, array):
     Image.fromarray(np.clip(np.rint(array), 0, 255).astype("uint8")).save(path)
 
 
-def guides(mesh, albedo, out, center, width, size, yaw_offset=0):
+def guides(mesh, albedo, out, center, width, size, yaw_offset=0, *, angles=None):
     from PIL import Image
     from .skin_transfer import lookup
 
     with np.load(mesh) as archive:
         geo = dict(archive)
     color = np.array(Image.open(albedo).convert("RGB"))
-    for name, angle in ANGLES.items():
+    for name, angle in (angles if angles is not None else ANGLES).items():
         angle += yaw_offset
         folder = out / name
         folder.mkdir(exist_ok=True, parents=True)
@@ -287,6 +287,35 @@ def samples(array, xy):
     )
 
 
+def register_detail(folder, image, pairs):
+    """Bound fine-pigment transfer to a single, non-folding similarity transform."""
+    import cv2
+    from PIL import Image
+
+    target, donor = np.array(pairs, dtype="f4").transpose(1, 0, 2)
+    transform, inliers = cv2.estimateAffinePartial2D(
+        np.ascontiguousarray(target), np.ascontiguousarray(donor),
+        method=cv2.RANSAC, ransacReprojThreshold=0.025,
+    )
+    if transform is None or inliers.sum() < 3:
+        raise ValueError("Insufficient stationary photo landmarks")
+    scale = np.linalg.norm(transform[0, :2])
+    if not 0.90 <= scale <= 1.10 or abs(transform[1, 0]) > 0.08:
+        raise ValueError("Photographic detail would require an unqualified camera change")
+    rgba = np.asarray(image.convert("RGBA"))
+    h, w = rgba.shape[:2]
+    if h != w:
+        raise ValueError("Photographic detail requires a square registered plate")
+    transform[:, 2] *= w
+    aligned = cv2.warpAffine(rgba, transform, (w, h), flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR)
+    Image.fromarray(aligned).save(folder / "aligned.png")
+    valid = cv2.distanceTransform((aligned[:, :, 3] > 250).astype("u1"), cv2.DIST_L2, 3)
+    (folder / "registration.json").write_text(json.dumps(
+        {"method": "similarity", "scale": scale, "inliers": int(inliers.sum()), "landmarks": len(pairs)}
+    ))
+    return aligned[:, :, :3].astype("f4"), np.clip(valid / 9, 0, 1)
+
+
 def project_views(project, spec, root):
     import cv2
     from PIL import Image
@@ -294,7 +323,7 @@ def project_views(project, spec, root):
     from .skin_transfer import cast, EmbreeScene, TriangleMesh
 
     views = spec["views"]
-    if not 1 <= len(views) <= 4 or not set(views) <= ANGLES.keys():
+    if not 1 <= len(views) <= 4 or not set(views) <= ANGLES.keys() | {"back"}:
         raise ValueError("Use one to four named guide views")
     with np.load(root / "surface.npz") as data:
         geo = dict(data)
@@ -305,17 +334,31 @@ def project_views(project, spec, root):
     dest = base.copy()
     field = []
     p = spec.get("normal_power", 3)
+    detail_only = spec.get("photographic_detail_only", False)
     if p <= 0:
         raise ValueError("normal_power must be positive")
     for name, path in views.items():
         folder = root / name
-        registered, valid = register_view(
+        register = register_detail if detail_only else register_view
+        registered, valid = register(
             folder, Image.open(local(project, path)), spec["alignment"][name]
         )
         # Separate diffuse tone, mottling, and pore-scale pigment before view fusion.
         mid = cv2.GaussianBlur(registered, (0, 0), 2.2)
         low = cv2.GaussianBlur(mid, (0, 0), 18)
         depth = np.load(folder / "depth.npy")
+        if detail_only:
+            # Do not sample across skin/air or skin/skin depth jumps.
+            finite = np.isfinite(depth)
+            surface_depth = np.where(finite, depth, 0).astype("f4")
+            kernel = np.ones((3, 3), "u1")
+            spread = cv2.dilate(surface_depth, kernel) - cv2.erode(surface_depth, kernel)
+            stable = (finite & (spread < 0.0025)).astype("u1")
+            feather = np.clip(cv2.distanceTransform(stable, cv2.DIST_L2, 3) / 5, 0, 1)
+            valid *= cv2.resize(feather, valid.shape[::-1])
+            if (folder / "detail-mask.png").is_file():
+                keep = Image.open(folder / "detail-mask.png").convert("L").resize(valid.shape[::-1])
+                valid *= np.asarray(keep, dtype="f4") / 255
         cam = np.load(folder / "camera.npy")
         field.append(
             (
@@ -371,7 +414,7 @@ def project_views(project, spec, root):
                 weight = visibility * cosine**power
                 sums[:, j] += samples(band, q) * weight[:, None]
                 weights[:, j] += weight
-        mix = np.clip(weights[:, 0] / 0.18, 0, 1)
+        mix = np.clip((weights[:, 2] if detail_only else weights[:, 0]) / 0.18, 0, 1)
         mix = mix * mix * (3 - 2 * mix)
         fused = (sums / np.maximum(weights[:, :, None], 1e-10)).sum(1)
         tone = np.asarray(spec.get("diffuse_gain", [1, 1, 1]))
@@ -380,8 +423,14 @@ def project_views(project, spec, root):
         )
         rgb = prior * (1 - mix[:, None]) + fused * tone * mix[:, None]
         rows, cols = Y.ravel()[hit], X.ravel()[hit]
+        if detail_only:
+            # Retain the direct bake's illumination, coverage and low frequencies.
+            # Limit optical edges before adding pigment detail to a different surface.
+            detail = sums[:, 2] / np.maximum(weights[:, 2:3], 1e-10)
+            rgb = prior + mix[:, None] * np.clip(detail, -14, 14)
         dest[rows, cols, :3] = np.clip(rgb, 0, 255).astype("u1")
-        dest[rows, cols, 3] = np.maximum(dest[rows, cols, 3], 255 * mix).astype("u1")
+        if not detail_only:
+            dest[rows, cols, 3] = np.maximum(dest[rows, cols, 3], 255 * mix).astype("u1")
         domain[rows, cols] = 1
         weights_out[rows, cols] = (255 * mix).astype("u1")
         seen += int((mix > 0.5).sum())
@@ -399,6 +448,7 @@ def project_views(project, spec, root):
                 "size": size,
                 "views": list(views),
                 "normal_power": p,
+                "photographic_detail_only": detail_only,
                 "covered_texels": seen,
                 "surface_texels": int(domain.sum()),
             },

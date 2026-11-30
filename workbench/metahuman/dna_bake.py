@@ -26,10 +26,11 @@ def fair(delta, tris, passes):
     return delta
 
 
-def project(head, tri, eyes, lip, source, faces):
+def project(head, tri, eyes, lip, source, faces, *, tree=None):
     from mathutils.bvhtree import BVHTree
 
-    tree = BVHTree.FromPolygons(source.tolist(), faces.tolist(), all_triangles=True)
+    if tree is None:
+        tree = BVHTree.FromPolygons(source.tolist(), faces.tolist(), all_triangles=True)
     xyz = head.copy()
     normals = np.zeros_like(head)
     a, b, c = head[tri].transpose(1, 0, 2)
@@ -77,11 +78,12 @@ def project(head, tri, eyes, lip, source, faces):
     return delta * cutoff[:, None], weight * cutoff
 
 
-def hood_relief(head, tri, eyes, source, faces):
+def hood_relief(head, tri, eyes, source, faces, *, donor=None):
     """Match visible supratarsal depth to the cage, keeping the convex globe clearance."""
     from mathutils.bvhtree import BVHTree
 
-    donor = BVHTree.FromPolygons(source.tolist(), faces.tolist(), all_triangles=True)
+    if donor is None:
+        donor = BVHTree.FromPolygons(source.tolist(), faces.tolist(), all_triangles=True)
     skin = BVHTree.FromPolygons(head.tolist(), tri.tolist(), all_triangles=True)
     shift = np.zeros_like(head)
     weights = np.zeros(len(head))
