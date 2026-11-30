@@ -22,17 +22,20 @@ RADIUS_UM = {
 }
 
 
-def optical_palette(data, material):
+def optical_palette(data, material, reflectances=None):
     """Quantize per-fiber optics for RTXCR, retaining exact authored values on Bureau lines."""
     base = dict(material)
     palette = [("Calibrated charcoal", base)]
     seeds = [(0.0, 1.0)]
-    for rough, pigment in (
+    samples = (
         (-0.017, 0.86),
         (-0.017, 1.12),
         (0.017, 0.86),
         (0.017, 1.12),
-    ):
+    )
+    if reflectances is not None:
+        samples = [(rough, float(p)) for rough in (-0.017, 0.017) for p in reflectances]
+    for rough, pigment in samples:
         m = dict(base)
         m.update(
             longitudinalRoughness=float(base["longitudinalRoughness"] + rough),
@@ -113,14 +116,17 @@ def export(folder):
             )
         )
     ]
-    cfg["guideInterpolation"] = (
-        "three nearest guides in the same physical layer and macro/sub-clump family; inverse squared rest distance in follicle, mid-shaft and tip displacement"
+    cfg["guideInterpolation"] = synthesis.get(
+        "guide_interpolation",
+        "three nearest guides in the same physical layer and macro/sub-clump family; inverse squared rest distance in follicle, mid-shaft and tip displacement",
     )
     look = json.loads((folder / "appearance-calibration.json").read_text())
     with np.load(folder / "geometry.npz") as src:
         rest = {k: src[k] for k in ("xyz", "triangles", "uv")}
     with np.load(folder / "bound.npz") as data:
-        mat, ids = optical_palette(data, look["NV_materials_hair"])
+        mat, ids = optical_palette(
+            data, look["NV_materials_hair"], look.get("reflectance_palette")
+        )
     with np.load(folder / "guide-bindings.npz") as g:
         guide = {k: (g[k + "_guides"], g[k + "_guide_weights"]) for k in GROUPS[:-1]}
     with tempfile.TemporaryDirectory(dir=folder, prefix=".lss-build-") as temp:
@@ -141,7 +147,7 @@ def export(folder):
         proof = validate(
             work,
             rest,
-            radius_bounds_um=RADIUS_UM,
+            radius_bounds_um=look.get("root_radius_um", RADIUS_UM),
             expected_guides=guide,
             materials=mat,
             material_ids=ids,

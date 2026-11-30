@@ -101,7 +101,11 @@ def portraits(
     cameras=None,
     samples=64,
     facial_fibers=True,
+    scalp_fibers=True,
     denoise=True,
+    scalp_pigment_control=None,
+    scalp_underlay=None,
+    resolution=1254,
 ):
     import bpy
     from ..hair_author.photography import calibrated_fibers, hair_matte
@@ -117,7 +121,7 @@ def portraits(
     look = json.loads((groom / "appearance-calibration.json").read_text())
     bpy.ops.wm.read_factory_settings(use_empty=True)
     apply = build(root, appearance=appearance)
-    scene = lights(*camera_frame(root), light, 1254, samples)
+    scene = lights(*camera_frame(root), light, resolution, samples)
     scene.cycles.use_denoising = denoise
     scene.camera.data.type = "ORTHO"
     scene.cycles_curves.shape = "THICK_LINEAR"
@@ -205,13 +209,30 @@ def portraits(
                 attr.data.foreach_set("value", values[sides])
                 head.data.update()
 
+        underlay = Path(scalp_underlay) if scalp_underlay else groom / "scalp-lookdev"
+        if (underlay / "underlay.json").is_file():
+            for node in tree.nodes:
+                if node.type == "TEX_IMAGE" and node.image:
+                    name = Path(node.image.filepath).name
+                    if name in ("skin-albedo.png", "lid-unfolded.png"):
+                        node.image = bpy.data.images.load(
+                            str(underlay / name), check_existing=True
+                        )
         shader = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
         bump = tree.nodes.new("ShaderNodeBump")
         bump.inputs["Distance"].default_value = 1.0
         bump.inputs["Strength"].default_value = 1.0
         height = tree.nodes.new("ShaderNodeTexImage")
         height.image = bpy.data.images.load(
-            str(root / "lookdev/photo-height-m.exr"), check_existing=True
+            str(
+                (
+                    underlay
+                    if (underlay / "underlay.json").is_file()
+                    else root / "lookdev"
+                )
+                / "photo-height-m.exr"
+            ),
+            check_existing=True,
         )
         height.image.colorspace_settings.name = "Non-Color"
         tree.links.new(height.outputs["Color"], bump.inputs["Height"])
@@ -244,7 +265,30 @@ def portraits(
         np.load(groom / "geometry.npz") as geometry,
         np.load(groom / "bound.npz") as bundle,
     ):
-        fibers = calibrated_fibers(bundle, look)
+        scalp = bundle
+        if scalp_pigment_control == "as-grown":
+            with (
+                np.load(groom / "fiber-metadata.npz") as uncalibrated,
+                np.load(groom / "native-admission.npz") as admitted,
+            ):
+                scalp = dict(bundle)
+                for name in GROUPS:
+                    key = name + "_pigment"
+                    scalp[key] = uncalibrated[key][admitted[name]]
+                    if scalp[key].shape != bundle[key].shape:
+                        raise ValueError("Pigment control differs from admitted follicles")
+        elif scalp_pigment_control is not None:
+            if not 0 < scalp_pigment_control <= 100:
+                raise ValueError("Expected a positive optical calibration gain")
+            scalp = dict(bundle)
+            for name in GROUPS:
+                scalp[name + "_pigment"] = np.full_like(
+                    scalp[name + "_pigment"], scalp_pigment_control
+                )
+        fibers = calibrated_fibers(scalp, look)
+        if not scalp_fibers:
+            for obj in fibers.values():
+                obj.hide_render = True
         rest, tri = geometry["xyz"], geometry["triangles"]
         previous = None
         face = None

@@ -36,6 +36,13 @@ def add_cli(commands):
     stages = commands.add_parser(
         "hair", help="Author and inspect measured macro hair locks"
     ).add_subparsers(dest="hair_stage", required=True)
+    from .photo_pass import arguments
+
+    arguments(
+        stages.add_parser(
+            "photo", help="Fit a native scalp groom to a registered photo packet"
+        )
+    )
     for name in STAGES:
         p = stages.add_parser(name)
         p.add_argument("root", type=Path, help="Private character workspace")

@@ -187,6 +187,9 @@ def execute(args):
             from .likeness_audit.__main__ import execute as likeness
             return likeness(args)
         case "hair":
+            if args.hair_stage == "photo":
+                from .hair_author.photo_pass import run as photo
+                return {"passed": photo(args.stage, args.face_case, args.output)}
             from .hair_author.pipeline import run
             return run(args.root,args.hair_stage,args.case,getattr(args,"operation",None))
         case "skill":
@@ -300,7 +303,10 @@ def main():
         result = execute(args)
         if result is not None:
             print(json.dumps(result, indent=2, ensure_ascii=True))
-        if args.cmd in ("tripo-qa", "likeness-audit") and not result["passed"]:
+        gated = args.cmd in ("tripo-qa", "likeness-audit") or (
+            args.cmd == "hair" and args.hair_stage == "photo"
+        )
+        if gated and not result["passed"]:
             sys.exit(2)
     except httpx.HTTPError:
         sys.exit(

@@ -72,7 +72,7 @@ def set_camera(scene, name, cams):
     return None
 
 
-def calibrated_fibers(archive, calibration):
+def calibrated_materials(calibration):
     from .appearance import material
 
     config = calibration["cycles"]
@@ -99,7 +99,20 @@ def calibrated_fibers(archive, calibration):
             else:
                 tree.links.new(output, hair.inputs["Roughness"])
         mats.append(mat)
-    objects = studio.add_groom(archive, mats, RADIUS)
+    return mats
+
+
+def calibrated_fibers(archive, calibration):
+    mats = calibrated_materials(calibration)
+    bounds = (
+        {
+            key: np.asarray(value) * 1e-6
+            for key, value in calibration["root_radius_um"].items()
+        }
+        if "root_radius_um" in calibration
+        else RADIUS
+    )
+    objects = studio.add_groom(archive, mats, bounds)
     for name, obj in objects.items():
         for prop in ("roughness", "pigment"):
             values = np.asarray(archive[name + "_" + prop], dtype="f4")
