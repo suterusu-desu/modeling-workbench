@@ -386,6 +386,13 @@ def macro(
         from .photo_flow import apply_photo_flow
 
         shaft = apply_photo_flow(shaft, root, lock, support)
+    if lock["role"] == "hero_wisp" and getattr(support, "coat", None) is not None:
+        # A traced dark ridge consists of separate fine fibers. Fan a small
+        # number of damp sisters through its measured transverse breadth.
+        offset = rng.uniform(-1, 1, (n, 1))
+        fan = ease(u / 0.22) * (0.5 + np.sin(np.pi * u) ** 2)
+        shaft += A * (offset * fan * np.minimum(0.0022, 1.9 * w))[:, :, None]
+        shaft += B * (0.36 * offset * fan * h)[:, :, None]
     output = metadata(
         shaft, attachments, 1, lock["lock_id"], clus, np.zeros(n, bool), rng
     )
@@ -435,6 +442,19 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
     axis = np.where((axis * preferred).sum(1)[:, None] < 0, -axis, axis)
     tangent = unit(axis * fol.conf[ids, None] + preferred * (1 - fol.conf[ids, None]))
     tangent = unit(tangent - normal * (tangent * normal).sum(1)[:, None])
+    if hasattr(fol, "canopy"):
+        # The first few millimetres at the front hairline grow into the cap.
+        # Determine the sign of the photographed axis from occupied neighbours,
+        # so a high-confidence horizontal edge cannot lay the undercoat on skin.
+        xyz = fol.p[ids]
+        _, ahead = fol.tree.query(xyz + tangent * 0.005)
+        _, behind = fol.tree.query(xyz - tangent * 0.005)
+        reverse = (
+            (weight[ids] < 0.67)
+            & (front[ids] > 0.12)
+            & (weight[behind] > weight[ahead] + 0.06)
+        )
+        tangent[reverse] *= -1
     # Part crossing occurs locally at the ridge, not by stripping out follicles.
     if layer == 0:
         opposite = (fol.part_dist[ids] < 0.008) & (rng.random(n) < 0.31)
@@ -445,7 +465,7 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
     xi = np.linspace(0, 1, 7)[None, :]
     length = rng.uniform(
         *(
-            (0.029, 0.071)
+            ((0.060, 0.104) if hasattr(fol, "canopy") else (0.029, 0.071))
             if layer == 0
             else (0.004, 0.019)
             if layer == 2
@@ -479,7 +499,12 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
     mask = getattr(fol, "canopy", fol.mask) if layer == 0 else fol.mask
     density = sample_uv(mask, pilot_uv).reshape(n, -1)
     density[:, 0] = sample_uv(fol.mask, attachments[2])
-    low_support = density[:, 1:] < 0.025
+    edge_weight = (
+        rng.uniform(0.09, 0.25, (n, 1))
+        if hasattr(fol, "canopy")
+        else np.full((n, 1), 0.025)
+    )
+    low_support = density[:, 1:] < edge_weight
     edge = np.argmax(low_support, axis=1)
     rows = np.arange(n)
     boundary_rows = rows[low_support.any(1)]
@@ -497,7 +522,7 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
             faces = probe.query(fol.v, fol.tri, q[:, None])[:, 0]
             _, coordinates = triangle_feet(q, fol.v[fol.tri[faces]])
             uv = np.einsum("ni,nij->nj", coordinates, fol.face_uv[faces])
-            inside = sample_uv(mask, uv) >= 0.025
+            inside = sample_uv(mask, uv) >= edge_weight[boundary_rows, 0]
             lo = np.where(inside, fraction, lo)
             hi = np.where(inside, hi, fraction)
         terminal[boundary_rows] = (e + lo) / (xi.shape[1] - 1)
@@ -545,6 +570,9 @@ def assemble(
             / 255
         )
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
+    coat = getattr(support, "coat", None)
+    if coat is not None:
+        coat.set_follicles(fol)
     mass = []
     layouts = []
     for lock in locks:
@@ -610,6 +638,15 @@ def assemble(
             )
         )
     mass = np.array(mass)
+    if coat is not None:
+        # Allocation follows each region's measured hair-bearing surface area.
+        amounts = np.array([len(coat.roots.get(l["lock_id"], ())) for l in locks])
+        active = amounts > 0
+        mass[active] = amounts[active] / amounts[active].sum() * mass.sum()
+        for i, lock in enumerate(locks):
+            if lock["role"] == "hero_wisp":
+                width = float(np.median(lock["width_mm"]))
+                mass[i] = max(mass[i], mass.sum() * width / (budget.main * 0.014))
     counts = allocation(
         budget.main, mass, minimum=np.array([max(6, len(l) * 2) for l in layouts])
     )
@@ -621,6 +658,16 @@ def assemble(
         for i, n in zip((2, 3), short_guides[1:])
     ]
     for lock, layout, m, g in zip(locks, layouts, counts, gcounts):
+        if coat is not None and lock["role"] != "hero_wisp":
+            for batches, size, minimum, guide in (
+                (main, m, 1, False),
+                (guides, g, 3, True),
+            ):
+                counts = allocation(size, np.ones(len(layout)), minimum)
+                batches.append(
+                    coat.bundle(lock, layout, counts, fol, budget.points, rng, guide)
+                )
+            continue
         sections = (
             support.sections(lock, origin, layout) if support is not None else None
         )
@@ -651,7 +698,7 @@ def assemble(
                 support=support,
             )
         )
-    if training_folder is not None:
+    if training_folder is not None and coat is None:
         from .coverage_deficit import underfill
 
         cover = underfill(
@@ -693,7 +740,7 @@ def assemble(
     return result
 
 
-def seat_native_profiles(data, rest, probe, center=None):
+def seat_native_profiles(data, rest, probe, center=None, *, trace_limit=None):
     """Seat interpolated source sections on the admissible side of the actual host."""
     from scipy.ndimage import gaussian_filter1d
 
@@ -740,7 +787,10 @@ def seat_native_profiles(data, rest, probe, center=None):
             )
             dis[:, 0] = 0
             adjusted += int(np.count_nonzero((lack > 1e-6).any(1)))
-            max_shift = max(max_shift, float(np.linalg.norm(dis, axis=2).max()))
+            if trace_limit is not None:
+                dis *= np.minimum(
+                    1, trace_limit / np.maximum(1e-9, np.linalg.norm(dis, axis=2))
+                )[:, :, None]
             lifted = p + dis
             rad = data[name + "_radius"][indices]
             root_host = data[name + "_host"][indices]
@@ -776,6 +826,8 @@ def seat_native_profiles(data, rest, probe, center=None):
                     outward, gaussian_filter1d(outward, 0.65, axis=1, mode="nearest")
                 )
                 outward[:, 0] = 0
+                if trace_limit is not None:
+                    outward = np.minimum(outward, trace_limit)
                 raised = unit(lifted - center) * outward[:, :, None]
                 rerouted += len(np.unique(rows[outward[rows, cols + 1] > 0.00001]))
                 lifted += raised
@@ -957,6 +1009,12 @@ def synthesize(folder):
             np.load(folder / doc["face_labels"]),
         )
         make_photo_flow(folder, support, volume)
+        if case.get("scan_carve"):
+            from .surface_coat import SurfaceCoat
+
+            support.coat = SurfaceCoat(
+                volume[0], doc["profile_frame"]["origin_m"], doc["locks"], support
+            )
     data = assemble(
         rest,
         doc["locks"],
@@ -975,19 +1033,65 @@ def synthesize(folder):
         rest,
         Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe"),
         np.asarray(doc["profile_frame"]["origin_m"]),
+        trace_limit=0.003 if case.get("scan_carve") else None,
     )
     poses = motion(case, rest)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".strand-build-") as tmp:
         stage = Path(tmp)
         np.savez(stage / "bound.npz", **data)
+        if case.get("scan_carve"):
+            # Preserve the exact pre-repair arm for stage bisection. It can be
+            # previewed in isolation but cannot satisfy export qualification.
+            construction = folder / "construction"
+            construction.mkdir(exist_ok=True)
+            import shutil
+
+            shutil.copyfile(stage / "bound.npz", construction / "forming.npz")
+            os.replace(construction / "forming.npz", construction / "bound.npz")
+            atomic(
+                construction / "construction.json",
+                json.dumps(
+                    {
+                        "bound_sha256": sha(construction / "bound.npz"),
+                        "dna_sha256": dna_hash,
+                        "surface_seat": seated,
+                        "sources": fingerprint,
+                    },
+                    indent=2,
+                ).encode(),
+            )
         del data
-        report = qualify(stage, rest, poses, repair=True)
+        report = qualify(
+            stage,
+            rest,
+            poses,
+            repair=True,
+            maximum_repair_m=0.003 if case.get("scan_carve") else None,
+        )
         if not report["passed"]:
+            if case.get("scan_carve"):
+                atomic(
+                    construction / "repair.json", json.dumps(report, indent=2).encode()
+                )
             finish_candidate(stage, rest, poses, maximum_trim_fraction=0.045)
         else:
             os.replace(stage / "clearance-candidate.npz", stage / "bound.npz")
         with np.load(stage / "bound.npz") as file:
             data = dict(file)
+        stretched = {}
+        if case.get("scan_carve"):
+            for group in GROUPS:
+                lengths = np.linalg.norm(np.diff(data[group], axis=1), axis=2)
+                keep = lengths.max(1) < np.maximum(
+                    0.025, 5 * np.median(lengths, axis=1)
+                )
+                stretched[group] = np.flatnonzero(~keep).tolist()
+                if not keep.all():
+                    if keep.mean() < 0.995:
+                        raise ValueError(f"Excessive segment stretch in {group}")
+                    for key in data:
+                        if key == group or key.startswith(group + "_"):
+                            data[key] = data[key][keep]
         try:
             supplemented = repair_sparse_guides(data)
         except ValueError as error:
@@ -1001,7 +1105,7 @@ def synthesize(folder):
                     hold[name] = json.loads((stage / name).read_text())
             atomic(folder / "synthesis-hold.json", json.dumps(hold, indent=2).encode())
             raise
-        if supplemented:
+        if supplemented or any(stretched.values()):
             np.savez(stage / "bound.npz", **data)
         final = qualify(stage, rest, poses)
         if not final["passed"]:
@@ -1089,6 +1193,8 @@ def synthesize(folder):
             "guides": len(data["Guides"]),
             "guides_recovered_from_qualified_shafts": supplemented,
             "total_segments": segments,
+            "surface_seat": seated,
+            "post_clearance_stretch_culls": stretched,
         }
         if (
             any(sha(folder / n) != v for n, v in fingerprint.items())

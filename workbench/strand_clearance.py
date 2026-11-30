@@ -124,7 +124,7 @@ def adjust(probe, p, r, host, v, t, bad, margin):
     return out
 
 
-def qualify(arm, rest, poses, *, repair=False):
+def qualify(arm, rest, poses, *, repair=False, maximum_repair_m=None):
     from .strand_lss import json_file
 
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
@@ -161,6 +161,14 @@ def qualify(arm, rest, poses, *, repair=False):
                         0.00012 * (1.55**iteration),
                     )
                     changed = np.flatnonzero(bad.any(1))
+                    if maximum_repair_m is not None:
+                        # A negative nearest-face normal on the open neck can
+                        # occur far outside skin. Only move endpoints of actual
+                        # swept contacts, and bound the total from the authored arc.
+                        contact = np.zeros(moved.shape[:2], bool)
+                        contact[:, :-1] |= bad
+                        contact[:, 1:] |= bad
+                        shifted = np.where(contact[:, :, None], shifted, moved)
                     if label == "neutral":
                         p = shifted
                     else:
@@ -168,6 +176,12 @@ def qualify(arm, rest, poses, *, repair=False):
                         new = frame(posed[t[host[changed]]])
                         p[changed] += (shifted[changed] - moved[changed]) @ (
                             new.transpose(0, 2, 1) @ old
+                        )
+                    if maximum_repair_m is not None:
+                        delta = p[changed] - start[changed]
+                        size = np.linalg.norm(delta, axis=2, keepdims=True)
+                        p[changed] = start[changed] + delta * np.minimum(
+                            1, maximum_repair_m / np.maximum(size, 1e-12)
                         )
             history.append(counts)
             if not any(x["affected_strands"] for x in counts.values()):

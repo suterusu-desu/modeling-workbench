@@ -62,7 +62,16 @@ def features(rgb, mask):
 
 
 def portrait_optics(
-    folder, views=("front", "three-quarter", "left-profile", "back", "top-part")
+    folder,
+    views=(
+        "front",
+        "three-quarter",
+        "front-right",
+        "left-profile",
+        "right-profile",
+        "back",
+        "top-part",
+    ),
 ):
     """Audit the actual visible groom independently in each of the approved rigs."""
     from PIL import Image
@@ -109,7 +118,8 @@ def material(data):
     for key, value in {
         "Roughness": data["roughness"],
         "Radial Roughness": data["radial_roughness"],
-        "IOR": 1.55,
+        "IOR": data.get("ior", 1.55),
+        "Coat": data.get("coat", 0.0),
         "Offset": math.radians(3),
         "Random Color": 0,
         "Random Roughness": 0,
@@ -121,9 +131,23 @@ def material(data):
     else:
         h.inputs["Melanin"].default_value = data["melanin"]
         h.inputs["Melanin Redness"].default_value = data["redness"]
+    surface = h.outputs[0]
+    if data.get("wet_interface"):
+        # Unpigmented air/water reflection on the outer cuticle. The Fresnel
+        # mix conserves energy and samples the actual two studio environments.
+        tree = m.node_tree
+        film = tree.nodes.new("ShaderNodeBsdfGlossy")
+        film.inputs["Color"].default_value = (1, 1, 1, 1)
+        film.inputs["Roughness"].default_value = data["wet_interface"]
+        fresnel = tree.nodes.new("ShaderNodeFresnel")
+        fresnel.inputs["IOR"].default_value = 1.333
+        layer = tree.nodes.new("ShaderNodeMixShader")
+        tree.links.new(fresnel.outputs[0], layer.inputs[0])
+        tree.links.new(surface, layer.inputs[1])
+        tree.links.new(film.outputs[0], layer.inputs[2])
+        surface = layer.outputs[0]
     m.node_tree.links.new(
-        h.outputs[0],
-        m.node_tree.nodes.new("ShaderNodeOutputMaterial").inputs["Surface"],
+        surface, m.node_tree.nodes.new("ShaderNodeOutputMaterial").inputs["Surface"]
     )
     return m
 

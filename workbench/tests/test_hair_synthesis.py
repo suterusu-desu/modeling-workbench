@@ -207,7 +207,10 @@ def test_source_to_posed_native_clearance(tmp_path, authored):
             assert final["groups"][name]["final"][pose]["affected_strands"] == 0
 
 
-def test_binary_optical_partition_and_exact_custom_weights(tmp_path, authored):
+@pytest.mark.parametrize("portable_guides", [False, True])
+def test_binary_optical_partition_and_exact_custom_weights(
+    tmp_path, authored, portable_guides
+):
     (rest, *_), data = authored
     np.savez(tmp_path / "bound.npz", **data)
     g = guide_bindings(data)
@@ -234,7 +237,13 @@ def test_binary_optical_partition_and_exact_custom_weights(tmp_path, authored):
         bindings=b,
         materials=mat,
         material_ids=mi,
+        portable_guides=portable_guides,
     )
+    guides = tmp_path / "rtxcr" / "Guides.gltf"
+    assert guides.exists() == portable_guides
+    if portable_guides:
+        assert m["rtxcrGuides"] == guides.relative_to(tmp_path).as_posix()
+        assert json.loads(guides.read_text())["meshes"][0]["name"] == "Guides"
     doc, blob = read_glb(tmp_path / "groom.glb")
     assert len(doc["materials"]) == 6
     for mesh in doc["meshes"][:-1]:

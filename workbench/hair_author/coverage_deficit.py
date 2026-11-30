@@ -101,6 +101,18 @@ class CoverageView:
         )
 
 
+def follicle_transition(density, support, valid):
+    """Fair the photographed boundary within its supported UV island."""
+    from scipy.ndimage import gaussian_filter
+
+    sigma = max(1.0, min(density.shape) * 0.003)
+    coverage = gaussian_filter(valid.astype("f4"), sigma)
+    smooth = gaussian_filter(density * valid, sigma) / np.maximum(coverage, 1e-7)
+    # Fade the correction out in the measured interior and on exposed skin.
+    weight = np.clip(4 * support * (1 - support), 0, 1)
+    return np.where(valid & (support > 0), density + weight * (smooth - density), 0)
+
+
 def scalp_interior(density, support, valid):
     """Canopy may span low-contact lock boundaries only on documented hair-bearing skin."""
     from scipy.ndimage import grey_closing
@@ -108,10 +120,14 @@ def scalp_interior(density, support, valid):
     radius = max(2, round(min(density.shape) * 0.004))
     bridged = grey_closing(density, size=(radius * 2 + 1,) * 2)
     canopy = np.where(valid, np.maximum(density, np.minimum(support, bridged)), 0)
-    interior = valid & (canopy > 0.48) & (support > 0.65)
+    # Distance is to exposed skin. Using a high confidence cutoff here enlarged
+    # a single moderate-confidence texel into a circular unshadowed patch.
+    interior = valid & (canopy > 0.10) & (support > 0.20)
     distance = distance_transform_edt(interior)
     fade = np.clip((distance - 1.5 * radius) / (3 * radius), 0, 1)
-    shadow = fade * fade * (3 - 2 * fade) * np.clip((canopy - 0.48) / 0.4, 0, 1)
+    confidence = np.clip((support - 0.20) / 0.56, 0, 1)
+    shade = np.clip((canopy - 0.10) / 0.74, 0, 1)
+    shadow = fade**2 * (3 - 2 * fade) * confidence**2 * (3 - 2 * confidence) * shade
     return canopy.astype("f4"), shadow.astype("f4")
 
 

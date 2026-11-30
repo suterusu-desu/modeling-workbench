@@ -129,7 +129,15 @@ def export(folder):
             os.link(folder / "bound.npz", work / "bound.npz")
         except OSError:
             shutil.copyfile(folder / "bound.npz", work / "bound.npz")
-        write_lss(work, rest, cfg, bindings=guide, materials=mat, material_ids=ids)
+        write_lss(
+            work,
+            rest,
+            cfg,
+            bindings=guide,
+            materials=mat,
+            material_ids=ids,
+            portable_guides=bool(spec.get("scan_carve")),
+        )
         proof = validate(
             work,
             rest,

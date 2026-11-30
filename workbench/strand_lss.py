@@ -250,7 +250,16 @@ class LineAsset:
                 f.write(self.bin)
 
 
-def export(arm, rest, config, *, bindings=None, materials=None, material_ids=None):
+def export(
+    arm,
+    rest,
+    config,
+    *,
+    bindings=None,
+    materials=None,
+    material_ids=None,
+    portable_guides=False,
+):
     arm = Path(arm)
     with np.load(arm / "bound.npz") as loaded:
         data = dict(loaded)
@@ -282,7 +291,7 @@ def export(arm, rest, config, *, bindings=None, materials=None, material_ids=Non
             first_strand=summary[name]["firstStrand"],
             material_ids=material_ids.get(name),
         )
-        if name != "Guides":
+        if name != "Guides" or portable_guides:
             portable = LineAsset(materials)
             portable.group(
                 name,
@@ -293,6 +302,7 @@ def export(arm, rest, config, *, bindings=None, materials=None, material_ids=Non
                 material_ids=material_ids.get(name),
             )
             portable.save(folder / (name + ".gltf"))
+        if name != "Guides":
             offset += shape[0]
     combined.save(arm / "groom.glb")
     tri_hash = hashlib.sha256(rest["triangles"].astype("<u4").tobytes()).hexdigest()
@@ -329,6 +339,8 @@ def export(arm, rest, config, *, bindings=None, materials=None, material_ids=Non
     }
     if "physicalLayers" in config:
         manifest["physicalLayers"] = config["physicalLayers"]
+    if portable_guides:
+        manifest["rtxcrGuides"] = "rtxcr/Guides.gltf"
     json_file(arm / "groom.json", manifest)
     return manifest
 

@@ -185,8 +185,10 @@ def run_stage(folder, stage, case):
         from ..trials import run_native
         from .export import qualified_inputs
         from .appearance import portrait_optics
+        from .portrait_cameras import prepare as fit_portrait_cameras
 
         qualified_inputs(folder)
+        fit_portrait_cameras(folder)
         for light in ("overcast", "raking"):
             run_native(
                 None,

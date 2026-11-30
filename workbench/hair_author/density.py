@@ -285,10 +285,11 @@ def bake(folder, size=1024, *, render_overlays=True):
     field = np.zeros((size, size), "f4")
     field[valid] = density
     if read_json(folder / "case.json").get("scan_carve"):
-        from .coverage_deficit import scalp_interior
+        from .coverage_deficit import follicle_transition, scalp_interior
 
         support = np.zeros_like(field)
         support[valid] = (visibility * photo + (1 - visibility) * contact) * (1 - ear)
+        field = follicle_transition(field, support, valid)
         canopy, shadow = scalp_interior(field, support, valid)
         for name, value in (("canopy-support", canopy), ("root-shadow", shadow)):
             Image.fromarray(np.rint(value.clip(0, 1) * 255).astype("u1")).save(

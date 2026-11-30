@@ -104,7 +104,9 @@ def validate(
             )
             low, high = (radius_bounds_um or {}).get(name, (30.0, 55.0))
             seen = np.zeros(n, bool)
-            portable = name != "Guides"
+            portable = (
+                name != "Guides" or manifest.get("rtxcrGuides") == "rtxcr/Guides.gltf"
+            )
             if portable:
                 pp = arm / "rtxcr" / (name + ".gltf")
                 pure = json.loads(pp.read_text(encoding="utf8"))
@@ -229,7 +231,7 @@ def validate(
                     and np.max(abs(uv[:, 0] - native_uv)) < 1.0e-6,
                     "Invalid root UV",
                 )
-                if portable:
+                if name != "Guides":
                     guides = attrs["_GUIDES"].reshape(-1, k, 3)
                     weights = attrs["_GUIDE_WEIGHTS"].reshape(-1, k, 3)
                     require(
@@ -251,6 +253,7 @@ def validate(
                             and np.array_equal(weights[:, 0], gw[strand]),
                             "Serialized XPBD weights differ from the bound guide families",
                         )
+                if portable:
                     pr2 = pure["meshes"][0]["primitives"][pi]
                     require(
                         pr2["mode"] == 1
