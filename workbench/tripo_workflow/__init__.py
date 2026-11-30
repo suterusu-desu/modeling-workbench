@@ -1,1 +1,1 @@
-"""Original-art reference packs, offline provider handoffs and raw mesh comparisons."""
+"""Original-art reference packs, Studio Canvas inputs and raw mesh comparisons."""

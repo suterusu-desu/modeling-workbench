@@ -15,7 +15,7 @@ def add_cli(commands):
             "tripo-qa",
             "Measure the current normalized pack and publish native detail crops",
         ),
-        ("tripo-handoff", "Write QA-qualified provider handoff bundles"),
+        ("tripo-handoff", "Prepare verified inputs for direct Studio Canvas operation"),
         (
             "tripo-ingest-batch",
             "Register raw GLBs with provider tags and content hashes",
@@ -45,13 +45,26 @@ def add_cli(commands):
             init = ops.add_parser("init")
             init.add_argument("original_id")
             init.add_argument(
+                "--design",
+                type=Path,
+                help="Owner-designated original wardrobe concept under concepts/",
+            )
+            init.add_argument("--design-sha256", help="Locked concept file digest")
+            init.add_argument(
                 "--subject", help="Character or object appearance for this slot"
             )
-            ops.add_parser("request").add_argument("view")
+            request = ops.add_parser("request")
+            request.add_argument("view")
             record = ops.add_parser("record")
             record.add_argument("view")
             record.add_argument("native_file", type=Path)
             record.add_argument("prompt_file", type=Path)
+            for action in (request, record):
+                action.add_argument(
+                    "--anchor",
+                    choices=("front", "left", "back", "right"),
+                    help="Use a registered wardrobe view as the camera-scale reference",
+                )
             ops.add_parser("normalize").add_argument("--size", type=int, default=1254)
         if name == "tripo-bakeoff":
             p.add_argument("--references", type=Path)
@@ -94,7 +107,12 @@ def execute(args):
         return publish(args.root, args.slot)
     if args.pack_stage == "init":
         return packs.initialize(
-            args.root, args.slot, args.original_id, subject=args.subject
+            args.root,
+            args.slot,
+            args.original_id,
+            subject=args.subject,
+            design=args.design,
+            design_sha256=args.design_sha256,
         )
     if args.pack_stage == "normalize":
         from .normalize import normalize_pack
@@ -108,17 +126,26 @@ def execute(args):
             args.native_file,
             packs.native_output_root(),
             args.prompt_file.read_text(encoding="utf8"),
+            anchor=args.anchor,
         )
     spec = packs.read(packs.pack(args.root, args.slot) / "pack.json")
     stage = (
         "Make one four-panel horizontal strip: front | left | back | right, aligned to one scale."
         if args.view == "sheet"
-        else f"Make one native square photograph of the {args.view} view, at least 1254 pixels per side. The last reference is its strip cell."
+        else f"Make one native square photograph of the {args.view} view, at least 1254 pixels per side. "
+        + (
+            f"Match the scale of the last reference, the {args.anchor} view."
+            if args.anchor
+            else "The last reference is its strip cell."
+        )
     )
     return {
         "provider": "native-codex",
         "references": [
-            str(p) for p in packs.input_paths(args.root, args.slot, args.view)
+            str(p)
+            for p in packs.input_paths(
+                args.root, args.slot, args.view, anchor=args.anchor
+            )
         ],
         "prompt": " ".join([stage, spec["camera"], spec["frame"], spec["subject"]]),
     }

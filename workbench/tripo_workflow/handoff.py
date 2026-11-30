@@ -1,4 +1,4 @@
-"""Publish manual Studio upload bundles from the currently qualified pack."""
+"""Publish verified input bundles for direct Studio Agentic Canvas operation."""
 
 import os
 import shutil

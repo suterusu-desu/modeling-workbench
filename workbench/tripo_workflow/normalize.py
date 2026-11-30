@@ -19,20 +19,24 @@ from .landmarks import (
 )
 from .packs import pack, raw_inputs, read, sha, workfile, write
 
+OBJECT_STATIONS = {
+    "body": ("chin", "belt", "fingertip", "boot_cuff"),
+    "garment-poncho": ("shoulder", "arm_opening", "center_hem"),
+}
 
-def _corrections(folder):
+
+def _corrections(folder, *, head=True):
     p = workfile(folder, "landmark-corrections.json")
     if not p.exists():
         return {}
     record = read(p)
-    if record.get("schema") != "workbench.head-landmarks/1" or not isinstance(
-        record.get("views"), dict
-    ):
+    schema = "workbench.head-landmarks/1" if head else "workbench.object-landmarks/1"
+    if record.get("schema") != schema or not isinstance(record.get("views"), dict):
         raise ValueError("Unrecognized source landmark correction document")
     return record["views"]
 
 
-def corrected(points, entry, raw_sha, view, shape, mask=None):
+def corrected(points, entry, raw_sha, view, shape, mask=None, *, object_stations=None):
     p = dict(points)
     sources = {n: "native image measurement" for n in p}
     if entry is None:
@@ -43,7 +47,8 @@ def corrected(points, entry, raw_sha, view, shape, mask=None):
         raise ValueError("Landmark corrections require an inspection reason")
     updates = entry.get("points", {})
     missing = set(entry.get("occluded", []))
-    if (set(updates) | missing) - ALL_KEYS or set(updates) & missing:
+    valid_keys = ALL_KEYS if object_stations is None else set(object_stations)
+    if (set(updates) | missing) - valid_keys or set(updates) & missing:
         raise ValueError("Invalid landmark names or visibility declaration")
     if view == "back" and FACIAL & set(updates):
         raise ValueError("Facial observations cannot be asserted in a rear photograph")
@@ -79,7 +84,7 @@ def corrected(points, entry, raw_sha, view, shape, mask=None):
     for n in missing:
         p.pop(n, None)
         sources.pop(n, None)
-    if not {"crown", "neck_cut"} <= set(p):
+    if object_stations is None and not {"crown", "neck_cut"} <= set(p):
         raise ValueError("Visible crown and neck cut are required to frame the head")
     return p, sources
 
@@ -294,7 +299,10 @@ def normalize_pack(root, slot, *, size=1254):
     keys = CENTER_KEYS if head else ("top", "bottom", "left", "right")
     folder = pack(root, slot)
     folder.mkdir(parents=True, exist_ok=True)
-    corrections = _corrections(folder)
+    corrections = _corrections(folder, head=head)
+    stations = OBJECT_STATIONS.get(slot, ())
+    if corrections and not head:
+        keys = ("top", *stations, "bottom")
     if set(corrections) - set(inputs):
         raise ValueError("Unrecognized view in landmark corrections")
     if not isinstance(size, int) or size < 1024:
@@ -326,6 +334,17 @@ def normalize_pack(root, slot, *, size=1254):
         else:
             landmarks = _object_landmarks(mask)
             sources = dict.fromkeys(landmarks, "measured foreground silhouette")
+            if view in corrections:
+                landmarks, observed = corrected(
+                    landmarks,
+                    corrections[view],
+                    digest,
+                    view,
+                    rgb.shape,
+                    mask,
+                    object_stations=stations,
+                )
+                sources.update({k: observed[k] for k in stations if k in observed})
         measured[view] = (clean, box, landmarks, sources, digest)
     limits = {
         name: entry["neck_crop"]
@@ -400,7 +419,11 @@ def normalize_pack(root, slot, *, size=1254):
         "anatomical_alignment_max_fraction": max(
             (r["post_range_fraction_canvas"] for r in comparable.values()), default=None
         ),
-        "anatomy_note": "Cross-view facial height residuals are independently observed, with occluded views omitted. Crown/neck framing is not a measure of facial identity.",
+        "anatomy_note": (
+            "Cross-view facial height residuals use independently observed visible features."
+            if head
+            else "The dotted lines mark front heights. Observed stations preserve differences between views."
+        ),
         "ruler": "landmark-ruler.png",
     }
     if head:

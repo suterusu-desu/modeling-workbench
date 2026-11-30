@@ -8,6 +8,52 @@ from workbench import workspace
 from workbench.tripo_workflow import handoff, packs, qa
 
 
+def test_wardrobe_design_and_cross_view_anchor_are_pinned(tmp_path, monkeypatch):
+    root = tmp_path / "asset"
+    workspace.init(root)
+    originals = root / "turnaround" / ("e" * 32)
+    originals.mkdir()
+    Image.new("RGB", (32, 32)).save(originals / "face.png")
+    design = root / "concepts" / "chosen.png"
+    design.parent.mkdir(exist_ok=True)
+    Image.new("RGB", (64, 32)).save(design)
+    with pytest.raises(ValueError, match="pinned"):
+        packs.initialize(
+            root,
+            "body",
+            originals.name,
+            design=design.relative_to(root),
+            design_sha256="bad",
+        )
+    packs.initialize(
+        root,
+        "body",
+        originals.name,
+        design=design.relative_to(root),
+        design_sha256=packs.sha(design),
+    )
+    assert packs.input_paths(root, "body", "sheet") == [design, originals / "face.png"]
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    native = packs.native_output_root()
+    native.mkdir(parents=True)
+    strip = native / "exec-strip.png"
+    Image.new("RGB", (800, 200)).save(strip)
+    packs.record_native(root, "body", "sheet", strip, native, "Strip")
+    view = native / "exec-view.png"
+    Image.new("RGB", (1024, 1024)).save(view)
+    for name in ("front", "back", "right"):
+        packs.record_native(root, "body", name, view, native, "View")
+    packs.record_native(
+        root, "body", "left", view, native, "Opposite view", anchor="right"
+    )
+    assert set(packs.raw_inputs(root, "body")) == set(packs.CARDINALS)
+    with pytest.raises(ValueError, match="directly registered"):
+        packs.input_paths(root, "body", "front", anchor="left")
+    Image.new("RGB", (64, 32), "red").save(design)
+    with pytest.raises(ValueError, match="pinned"):
+        packs.raw_inputs(root, "body")
+
+
 def test_first_bind_failure_does_not_claim_project_and_obliques_are_optional(tmp_path):
     root = tmp_path / "asset"
     workspace.init(root)

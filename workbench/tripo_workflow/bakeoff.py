@@ -29,6 +29,9 @@ def mapping(root, value):
 
 def photos(root, slot, references):
     spec = packs.read(packs.pack(root, slot) / "pack.json")
+    if "design" in spec and not references:
+        native = packs.raw_inputs(root, slot)
+        return {view: native[name] for view, name in PHOTO.items() if name in native}
     ident = spec["original_turnaround"]
     paths = {}
     for view, name in PHOTO.items():
