@@ -272,6 +272,18 @@ def test_terminal_failure_is_distinct_from_an_awaited_export(tmp_path, monkeypat
     page = Path(review["review"]).read_text(encoding="utf8")
     assert "HTTP 500 downstream_service_error" in page and "failed-123" in page
     assert "hy3d-3.6" not in page.split("Awaiting provider exports:")[1]
+    canvas = {
+        "slot": "head-haired",
+        "generator": "tripo-h3.5-4view",
+        "terminal_state": "timeout",
+        "attempt_count": 2,
+        "canvas_project_id": "test-project",
+    }
+    both = bakeoff.run_bakeoff(root, "head-haired", provider_error=[failure, canvas])
+    assert packs.read(both["receipt"])["provider_errors"] == [failure, canvas]
+    page = Path(both["review"]).read_text(encoding="utf8")
+    assert "Canvas generation timed out (2 attempts)" in page
+    assert "tripo-h3.5-4view" not in page.split("Awaiting provider exports:")[1]
 
 
 def test_cardinal_registration_resolves_quarter_turn():

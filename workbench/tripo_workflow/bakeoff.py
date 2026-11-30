@@ -255,7 +255,7 @@ def qualified_pack_plates(root, slot, resolution):
     return photos, provenance
 
 
-def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failure=None):
+def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failures=()):
     tile = min(220, resolution)
     labelw = 205
     rows = []
@@ -373,14 +373,13 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failur
                 ],
                 native=True,
             )
-    missing = [g for g in TAGS if not any(c[0]["generator"] == g for c in candidates)]
-    footers = [
-        name + " | awaiting export"
-        for name in missing
-        if not failure or name != failure["generator"]
+    expected = [g for g in TAGS if slot == "head-clean" or g != "tripo-h3.5-3view"]
+    missing = [
+        g for g in expected if not any(c[0]["generator"] == g for c in candidates)
     ]
-    if failure:
-        footers.insert(0, failure_label(failure))
+    failed = {f["generator"] for f in failures}
+    footers = [name + " | awaiting export" for name in missing if name not in failed]
+    footers = [failure_label(f) for f in failures] + footers
     im = Image.new(
         "RGB",
         (labelw + len(VIEWS) * tile, 36 + len(rows) * (tile + 8) + 28 * len(footers)),
@@ -414,10 +413,45 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failur
 
 
 def failure_label(failure):
+    if "canvas_project_id" in failure:
+        return f"{failure['generator']} | Canvas generation timed out ({failure['attempt_count']} attempts) | No GLB returned"
     return (
         f"{failure['generator']} | HTTP {failure['http_status']} "
         f"{failure.get('error_type') or ''} | No GLB returned by this request"
     )
+
+
+def terminal_receipts(root, slot, entries):
+    if entries is None:
+        return []
+    output = []
+    for entry in entries if isinstance(entries, (list, tuple)) else [entries]:
+        f = mapping(root, entry)
+        if f.get("slot") != slot or f.get("generator") not in TAGS:
+            raise ValueError("Expected a terminal provider error receipt for this slot")
+        if (
+            f.get("request_id")
+            and type(f.get("http_status")) is int
+            and 400 <= f["http_status"] < 600
+        ):
+            keys = ("slot", "generator", "request_id", "http_status", "error_type")
+        elif (
+            f.get("canvas_project_id")
+            and f.get("terminal_state") == "timeout"
+            and type(f.get("attempt_count")) is int
+            and f["attempt_count"] > 0
+        ):
+            keys = (
+                "slot",
+                "generator",
+                "canvas_project_id",
+                "terminal_state",
+                "attempt_count",
+            )
+        else:
+            raise ValueError("Expected a terminal provider error receipt for this slot")
+        output.append({k: f.get(k) for k in keys})
+    return output
 
 
 def bakeoff(
@@ -432,15 +466,8 @@ def bakeoff(
 ):
     root = Path(root).resolve(strict=True)
     packs.views(slot)
-    failure = mapping(root, provider_error)
-    if provider_error is not None and (
-        failure.get("slot") != slot
-        or failure.get("generator") not in TAGS
-        or not failure.get("request_id")
-        or not isinstance(failure.get("http_status"), int)
-        or not 400 <= failure["http_status"] < 600
-    ):
-        raise ValueError("Expected a terminal provider error receipt for this slot")
+    failures = terminal_receipts(root, slot, provider_error)
+    failed = {f["generator"] for f in failures}
     if (
         type(resolution) is not int
         or not 32 <= resolution <= 4096
@@ -529,24 +556,17 @@ def bakeoff(
             "gallery": packs.sha(Path(__file__)),
             "calibration": conf,
         }
-        if failure:
-            inputs["provider_error"] = {
-                k: failure.get(k)
-                for k in (
-                    "slot",
-                    "generator",
-                    "request_id",
-                    "http_status",
-                    "error_type",
-                )
-            }
+        if failures:
+            inputs["provider_errors"] = failures
+            if len(failures) == 1:
+                inputs["provider_error"] = failures[0]
         out = base / key(inputs)
         if not (out / "review.html").exists():
             with tempfile.TemporaryDirectory(dir=base, prefix=".gallery-") as tmp:
                 stage = Path(tmp) / "review"
                 stage.mkdir()
                 missing, links, derivatives = gallery(
-                    stage, slot, plates, batch, resolution, verified_pack, failure
+                    stage, slot, plates, batch, resolution, verified_pack, failures
                 )
                 receipt = {
                     **inputs,
@@ -586,22 +606,14 @@ def bakeoff(
                 (stage / "review.html").write_text(
                     "<!doctype html><meta charset=utf-8><title>Raw mesh bake-off</title><style>body{font:16px system-ui;background:#f7f7f7;color:#222}img{max-width:100%}a{margin-right:.4em}</style>"
                     + f"<h1>{esc(slot)} raw mesh comparison</h1><p>All mesh views use the same orthographic camera directions, neutral overcast lighting and zero exposure compensation. Center splits place the first named source on the left. Profile outlines are cyan for the first source and orange for the second. Original photo contours are backdrop estimates.</p>"
-                    + (
-                        f"<p><strong>{esc(failure_label(failure))}</strong> · {esc(failure['request_id'])}</p>"
-                        if failure
-                        else ""
+                    + "".join(
+                        f"<p><strong>{esc(failure_label(f))}</strong> · {esc(f.get('request_id') or f['canvas_project_id'])}</p>"
+                        for f in failures
                     )
                     + '<a href="contact-sheet.jpg"><img src="contact-sheet.jpg" alt="Five-view portraits, clay, split comparisons and silhouette overlays"></a>'
                     + "".join(cards)
                     + "<p>Awaiting provider exports: "
-                    + esc(
-                        ", ".join(
-                            g
-                            for g in missing
-                            if not failure or g != failure["generator"]
-                        )
-                        or "none"
-                    )
+                    + esc(", ".join(g for g in missing if g not in failed) or "none")
                     + '</p><a href="receipt.json">Provenance, camera calibration and native crop coordinates</a>',
                     encoding="utf8",
                 )

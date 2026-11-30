@@ -71,7 +71,8 @@ def add_cli(commands):
             p.add_argument(
                 "--provider-error",
                 type=Path,
-                help="Project-relative terminal provider-error.json for this slot",
+                action="append",
+                help="Project-relative HTTP or Canvas terminal receipt for this slot (repeatable)",
             )
             p.add_argument("--calibration", type=Path)
             p.add_argument("--resolution", type=int, default=512)

@@ -104,6 +104,11 @@ def test_material_qa_requires_visual_inspection_for_current_pixels(
     first = qa.run(root, "prop")
     assert first["metrics_pass"] and not first["passed"]
     folder = packs.pack(root, "prop")
+    box = first["views"]["front"]["native_detail"]["upper"]["box"]
+    expected = Image.open(view).crop(box)
+    with Image.open(folder / "patches-1to1.png") as sheet:
+        actual = sheet.crop((116, 30, 116 + expected.width, 30 + expected.height))
+    assert actual.tobytes() == expected.tobytes()
     review = packs.read(folder / "visual-inspection.template.json")
     for checks in review["views"].values():
         checks.update(dict.fromkeys(checks, True))

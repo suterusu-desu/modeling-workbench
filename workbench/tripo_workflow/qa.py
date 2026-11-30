@@ -341,7 +341,8 @@ def run(root, slot):
                 else material_patches(raw_im)
             )
             mm["native_detail"] = {
-                key: detail(p) for key, (p, _) in native_samples.items()
+                key: {"box": box, **detail(p)}
+                for key, (p, box) in native_samples.items()
             }
         measured = [
             m["laplacian_gradient_ratio"]
@@ -389,7 +390,7 @@ def run(root, slot):
                     or mm["eye_to_profile_edge_fraction"] > 0.13
                 ):
                     errors.append(name + " oblique profile / direction")
-        patches_for_sheet.append((name, samples))
+        patches_for_sheet.append((name, samples if head else native_samples))
     heights = [norm["views"][n]["foreground_height_px"] for n in CARDINALS]
     spread = (max(heights) - min(heights)) / max(heights)
     if spread >= 0.005 or norm["scale_drift"] >= 0.005:
@@ -475,6 +476,7 @@ def run(root, slot):
         "delta_e76": colors,
         "mirror": mirror,
         "views": measure,
+        "patch_sheet_pixel_space": "normalized" if head else "native",
     }
     if head:
         receipt["original_face_comparison"] = portrait_comparison(
