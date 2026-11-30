@@ -106,7 +106,7 @@ def lights(center, width, kind, resolution, samples):
     return scene
 
 
-def build(root, *, apply_gain=True):
+def build(root, *, apply_gain=True, appearance=None):
     import bpy
     from mathutils.bvhtree import BVHTree
     from .runtime import Runtime, Surface
@@ -115,6 +115,7 @@ def build(root, *, apply_gain=True):
     from .lookdev import make_material, optics, textures, seat_eye_film
     from .groom import smooth
 
+    lookdev = Path(appearance) if appearance else root / "lookdev"
     cfg = json.loads((root / "pass.json").read_text())
     rt = Runtime(cfg["bindings"], root / "veteran_head.dna")
     dcc = next((root / "ue-dcc-export").glob("*/head.dna")).parent
@@ -141,13 +142,13 @@ def build(root, *, apply_gain=True):
                 Path(cfg["floor"]) / "lookdev/ue-graphs",
                 tex,
                 names,
-                reprojected=root / "lookdev",
+                reprojected=lookdev,
                 use_hair_mask=False,
-                concept_albedo=root / "lookdev/skin-albedo.png",
-                physical_detail=root / "lookdev",
+                concept_albedo=lookdev / "skin-albedo.png",
+                physical_detail=lookdev,
             )
             tree = mat.node_tree
-            gain = root / "lookdev/overcast-gain.json"
+            gain = lookdev / "overcast-gain.json"
             if gain.is_file() and apply_gain:
                 old = shader.inputs["Base Color"].links[0].from_socket
                 node = tree.nodes.new("ShaderNodeVectorMath")
@@ -235,7 +236,7 @@ def build(root, *, apply_gain=True):
             mat = optics(role, tex, physical=True)
         else:
             iris = (
-                root / "lookdev" / (role + ".png")
+                lookdev / (role + ".png")
                 if role in ("eyeLeft", "eyeRight")
                 else None
             )

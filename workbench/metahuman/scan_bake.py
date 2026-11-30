@@ -59,7 +59,7 @@ def bake(root):
     )
 
 
-def poses(root, *, verify=False, report_dir=None):
+def poses(root, *, verify=False, report_dir=None, blink_samples=None):
     from mathutils import Quaternion
     from mathutils.bvhtree import BVHTree
     from .calibration import NativePerformer
@@ -100,9 +100,13 @@ def poses(root, *, verify=False, report_dir=None):
     )
     results = {}
     if verify:
-        for percent in range(5, 100, 5):
-            groups[f"blink-{percent}"] = (
-                {f"CTRL_expressions.eyeBlink{side}": percent / 100 for side in "LR"},
+        if blink_samples is not None and blink_samples < 3:
+            raise ValueError("A blink sweep requires at least three samples")
+        fractions = (np.linspace(0, 1, blink_samples)[1:-1] if blink_samples is not None
+                     else np.arange(5, 100, 5) / 100)
+        for fraction in fractions:
+            groups[f"blink-{fraction * 100:.8g}"] = (
+                {f"CTRL_expressions.eyeBlink{side}": float(fraction) for side in "LR"},
                 {},
             )
     for label, (raw, quats) in groups.items():
@@ -140,7 +144,8 @@ def poses(root, *, verify=False, report_dir=None):
                 total=len(pairs), anterior=int(anterior[pairs[:, 1]].sum())
             )
         results[label] = dict(
-            active_wrinkle_outputs=int(np.count_nonzero(values[3])), eyes=contacts
+            active_wrinkle_outputs=int(np.count_nonzero(values[3])), eyes=contacts,
+            eye_blink_lr=[float(raw.get("CTRL_expressions.eyeBlink"+side,0)) for side in "LR"]
         )
     receipt = "replay.json" if verify else "native.json"
     destination = Path(report_dir) if report_dir is not None else out

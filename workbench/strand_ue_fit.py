@@ -119,8 +119,9 @@ def signed_target(floor, archetype, output):
     floor = Path(floor)
     out = Path(output)
     out.mkdir(parents=True, exist_ok=True)
-    config = json.loads((floor / "case.json").read_text())
-    dna = floor / config["dna_name"]
+    case = floor / "case.json"
+    config = json.loads((case if case.is_file() else floor / "pass.json").read_text())
+    dna = floor / config.get("dna_name", "veteran_head.dna")
     rt = Runtime(config["bindings"], dna)
     d = rt.reader
     samples = np.load(floor / "poses/neutral.npz")

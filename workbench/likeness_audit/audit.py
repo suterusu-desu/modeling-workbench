@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from ..hair_author.projection import Mesh
-from .features import FIVE, JAW, Measurements, rgb
+from .features import JAW, Measurements, rgb
 from .metrics import REGIONS, crop_bounds, cut, hair_metrics, hairline, line_distance
 from .models import digest
 from .surface import aligned_original, track_polyline
@@ -32,6 +32,18 @@ def save(p, data):
     p.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf8")
 
 
+def photographed_face_control(photo, marks, scalp, floor):
+    """Positive control for a face-only change under the frozen scalp and framing."""
+    if floor.shape != photo.shape or scalp.shape != photo.shape[:2]:
+        raise ValueError("Control and native photograph must share the same grid")
+    inside = np.zeros(scalp.shape, "u1")
+    cv2.fillConvexPoly(inside, cv2.convexHull(marks[:468].round().astype("i4")), 255)
+    weight = cv2.GaussianBlur(inside.astype("f4") * (~scalp) / 255, (0, 0), 1.8)[
+        ..., None
+    ]
+    return np.rint(photo * weight + floor * (1 - weight)).astype("u1")
+
+
 def measure(config, out, prior=None, phase="full"):
     out = Path(out).resolve()
     pack, hair, images = map(
@@ -42,7 +54,8 @@ def measure(config, out, prior=None, phase="full"):
         if out.is_relative_to(protected.resolve()):
             raise ValueError("Audit output overlaps a source")
     out.mkdir(parents=True, exist_ok=True)
-    cams = read(hair / "portrait-cameras.json")
+    reference_cams = read(hair / "portrait-cameras.json")
+    cams = read(config["cameras"]) if config.get("cameras") else reference_cams
     traces = read(config["pinna"])
     refhash = read(pack / "normalization.json")["views"]
     cert = read(pack / "pack.json")["originals"]["face"]
@@ -53,6 +66,8 @@ def measure(config, out, prior=None, phase="full"):
     with np.load(config["neutral"]) as pose:
         current = pose["head"]
     old = read(prior) if prior else None
+    if phase == "face" and old is None:
+        raise ValueError("Face qualification requires the measured floor audit")
     networks = Measurements()
     source = rgb(face)
     base_marks = networks.landmarks(source)
@@ -68,6 +83,7 @@ def measure(config, out, prior=None, phase="full"):
         "failures": [],
     }
     embeds = {}
+    face_controls = {}
     landmarks = {}
     try:
         for view, name in VIEWS.items():
@@ -112,7 +128,11 @@ def measure(config, out, prior=None, phase="full"):
                 if view in traces:
                     photo_ear = traces[view]["photo"]
                     ear = track_polyline(
-                        mesh, current, cams[key], traces[view]["baseline"]
+                        mesh,
+                        current,
+                        reference_cams[key],
+                        traces[view]["baseline"],
+                        cams[key],
                     )
                     row["pinna"] = line_distance(photo_ear, ear)
                     lines(photo_ear, ear)
@@ -126,7 +146,11 @@ def measure(config, out, prior=None, phase="full"):
                 if "photo_jaw" in traces.get(view, {}):
                     src = traces[view]["photo_jaw"]
                     dst = track_polyline(
-                        mesh, current, cams[key], traces[view]["baseline_jaw"]
+                        mesh,
+                        current,
+                        reference_cams[key],
+                        traces[view]["baseline_jaw"],
+                        cams[key],
                     )
                     row["jaw"] = line_distance(src, dst)
                     lines(src, dst)
@@ -138,6 +162,28 @@ def measure(config, out, prior=None, phase="full"):
                     embeds[view] = enc
                     row["arcface"] = float(cand @ enc)
                     row["arcface_vs_original"] = float(cand @ origin)
+                    if phase == "face" and config.get("face_control_images"):
+                        floor_path = Path(config["face_control_images"]) / (
+                            name + ".png"
+                        )
+                        if digest(floor_path) != old["views"][view]["beauty_sha256"]:
+                            raise ValueError(
+                                "Frozen surroundings differ from the measured floor"
+                            )
+                        control = photographed_face_control(
+                            photo, lm, target, rgb(floor_path)
+                        )
+                        observed = networks.landmarks(control)
+                        if observed is None:
+                            raise ValueError(
+                                "Photographic positive control has no face"
+                            )
+                        face_controls[view] = float(
+                            origin @ networks.identity(control, observed)
+                        )
+                        Image.fromarray(control).save(
+                            out / (view + "-positive-control.png")
+                        )
                     ips = np.linalg.norm(lm[468] - lm[473])
                     regions = {}
 
@@ -210,6 +256,12 @@ def measure(config, out, prior=None, phase="full"):
         report["reference_identity_floor"] = min(
             report["source_identity_controls"].values()
         )
+        # A face-only phase retains the old scalp. The right three-quarter
+        # photographic face can itself fail the whole-portrait threshold under
+        # that constraint. Keep the final full-head threshold independent.
+        if face_controls:
+            report["frozen_surroundings_controls"] = face_controls
+            report["face_identity_floor"] = min(face_controls.values())
         if old and (
             old["models"] != report["models"]
             or old["original_sha256"] != cert
@@ -224,7 +276,9 @@ def measure(config, out, prior=None, phase="full"):
         for view, row in report["views"].items():
             failures = report["failures"]
             if view in FRONTAL:
-                if row["arcface_vs_original"] < report["reference_identity_floor"]:
+                if row["arcface_vs_original"] < report.get(
+                    "face_identity_floor", report["reference_identity_floor"]
+                ):
                     failures.append(view + " original identity")
                 if old:
                     p = old["views"][view]

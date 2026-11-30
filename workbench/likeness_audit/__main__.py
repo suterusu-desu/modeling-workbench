@@ -1,16 +1,31 @@
 import argparse
 from pathlib import Path
-from .audit import measure, read
 
 
-def main():
-    p = argparse.ArgumentParser(description="Offline photographic likeness gate")
+def arguments(p):
     p.add_argument("case", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--baseline", type=Path)
     p.add_argument("--phase", choices=("face", "full"), default="full")
-    args = p.parse_args()
+    return p
+
+
+def execute(args):
+    from .audit import measure, read
+
     result = measure(read(args.case), args.output, args.baseline, args.phase)
+    return {
+        "passed": result["passed"],
+        "report": str(args.output / "audit.json"),
+        "failures": result["failures"],
+    }
+
+
+def main():
+    args = arguments(
+        argparse.ArgumentParser(description="Offline photographic likeness gate")
+    ).parse_args()
+    result = execute(args)
     print(
         f"{args.output / 'audit.json'}: {len(result['failures'])} failed checks",
         flush=True,

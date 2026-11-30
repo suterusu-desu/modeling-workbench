@@ -5,8 +5,8 @@ import os
 from pathlib import Path
 
 
-def library_path(name):
-    return f"/MetaHumanCharacter/Optional/Grooms/GroomAssets/Hair/{name}/{name}"
+def library_path(name, family="Hair"):
+    return f"/MetaHumanCharacter/Optional/Grooms/GroomAssets/{family}/{name}/{name}"
 
 
 def run(config):
@@ -16,7 +16,7 @@ def run(config):
     out.mkdir(parents=True, exist_ok=True)
     result = {}
     for name in config["candidates"]:
-        path = library_path(name)
+        path = library_path(name, config.get("family", "Hair"))
         obj = unreal.load_asset(path)
         if not isinstance(obj, unreal.GroomAsset):
             raise TypeError(f"Missing native groom at {path}")
@@ -82,11 +82,11 @@ def bind(config):
     (out / "bindings.json").write_text(json.dumps(record, indent=2))
     for name in config["candidates"]:
         preset = unreal.load_asset(
-            f"/MetaHumanCharacter/Optional/Grooms/Bindings/Hair/{name}_Binding"
+            f"/MetaHumanCharacter/Optional/Grooms/Bindings/{config.get('family', 'Hair')}/{name}_Binding"
         )
         if not preset:
             raise RuntimeError(f"Missing native pregroom binding for {name}")
-        dest = f"{folder}/{name}_ToSigned"
+        dest = f"{folder}/{name}_To{config.get('target_name', 'Signed')}"
         error = unreal.StrandLabLibrary.bind_and_bake(
             preset, target, dest, str(out / name)
         )
@@ -97,7 +97,7 @@ def bind(config):
         matches = [
             p
             for p in assets
-            if name in p and isinstance(unreal.load_asset(p), unreal.GroomBindingAsset)
+            if p.split(".")[0] == dest and isinstance(unreal.load_asset(p), unreal.GroomBindingAsset)
         ]
         if not matches:
             raise RuntimeError(f"Native binding was not registered: {assets}")

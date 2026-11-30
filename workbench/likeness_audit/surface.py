@@ -17,7 +17,7 @@ def bindings(mesh, cam, xy):
     return ids, bc
 
 
-def track_polyline(mesh, current, camera, line):
+def track_polyline(mesh, current, camera, line, target_camera=None):
     xy = np.array(line, dtype=float)
     center = xy.mean(0)
     for fraction in (0, 0.025, 0.055, 0.09, 0.16):
@@ -27,9 +27,9 @@ def track_polyline(mesh, current, camera, line):
             break
     if (ids < 0).any():
         raise ValueError("Pinna annotation does not hit the native head")
-    delta = np.einsum("ni,nij->nj", bc, (current - mesh.xyz)[mesh.tri[ids]])
-    projected = xy + delta @ np.array(camera["projection"])[:, :3].T
-    return projected
+    old = np.einsum("ni,nij->nj", bc, mesh.xyz[mesh.tri[ids]])
+    new = np.einsum("ni,nij->nj", bc, current[mesh.tri[ids]])
+    return xy + project(target_camera or camera, new) - project(camera, old)
 
 
 def aligned_original(original, marks, target_marks, shape):
