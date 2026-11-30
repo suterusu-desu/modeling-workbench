@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 from filelock import FileLock
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from .. import blender, workspace
 from . import packs
@@ -359,6 +359,20 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failur
             ],
             native=True,
         )
+    if verified_pack:
+        for label, colored in groups:
+            row(
+                "Approved input / " + label + " absolute RGB difference ×4",
+                [
+                    ImageChops.difference(verified_pack[n][0], colored[n][0]).point(
+                        lambda x: min(255, 4 * x)
+                    )
+                    if n in verified_pack
+                    else None
+                    for n in VIEWS
+                ],
+                native=True,
+            )
     missing = [g for g in TAGS if not any(c[0]["generator"] == g for c in candidates)]
     footers = [
         name + " | awaiting export"
