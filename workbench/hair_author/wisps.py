@@ -13,7 +13,17 @@ from .lock_profiles import resample
 from .projection import Mesh, crop_box, project
 
 
-def image_paths(rgb, dense_hair, face_depth, span, front=True, occupied=None):
+def image_paths(
+    rgb,
+    dense_hair,
+    face_depth,
+    span,
+    front=True,
+    occupied=None,
+    *,
+    continuous=False,
+    anatomy=None,
+):
     """Follow narrow dark valleys from visible hair into surrounding exposed skin."""
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     size = max(5, int(span * 0.018) // 2 * 2 + 1)
@@ -97,6 +107,37 @@ def image_paths(rgb, dense_hair, face_depth, span, front=True, occupied=None):
         forbidden = excluded.astype(bool)
         signal[forbidden] = -2.0
         source[forbidden] = False
+    if continuous:
+        from .fringe import _ridge
+
+        # Cumulative scores can coast across bare skin and resume on a brow
+        # or ear edge. Require local, bilateral strand evidence along the route.
+        bilateral = _ridge(gray)
+        ridge_pixels = (bilateral > 0.48) & (shadow > 4)
+        distance = cv2.distanceTransform((~ridge_pixels).astype("u1"), cv2.DIST_L2, 5)
+        allowed = (distance <= max(2, span * 0.0028)) & face_depth
+        if anatomy is not None:
+            # Frontal traces end on cheek skin. In profile the separate
+            # reference target is a behind-ear/nape wisp, not the sideburn.
+            if front:
+                distal &= yy < (
+                    anatomy["pupils"][1]
+                    + 0.70 * (anatomy["lip_seam"][1] - anatomy["pupils"][1])
+                )
+            else:
+                ear = np.asarray(anatomy["ear_bottom"])
+                posterior = np.sign(ear[0] - anatomy["nose_tip"][0])
+                corridor = (xx - ear[0]) * posterior > 0
+                allowed &= corridor
+                source = (
+                    near
+                    & corridor
+                    & (yy >= anatomy["ear_top"][1])
+                    & (yy < ear[1] + 0.12 * span)
+                )
+                distal = corridor & (yy >= ear[1]) & (yy < anatomy["neck_cut"][1])
+        source &= allowed
+        signal += 0.35 * np.minimum(bilateral, 2.0)
     score = np.zeros((h, w), dtype="f4")
     slopes = np.arange(-2, 3)
     previous = np.zeros((5, w), np.float32)
@@ -118,6 +159,8 @@ def image_paths(rgb, dense_hair, face_depth, span, front=True, occupied=None):
             current[step] = np.where(
                 restart, 1.0, np.where(live, np.maximum(0, value), 0)
             )
+            if continuous:
+                current[step, ~allowed[y]] = 0
             predecessor[y, step] = np.where(restart | ~live, -1, best)
         direction[y] = np.argmax(current, axis=0)
         score[y] = current[direction[y], cols]
@@ -175,7 +218,14 @@ def image_paths(rgb, dense_hair, face_depth, span, front=True, occupied=None):
             break
     if front and occupied is None and found:
         more = image_paths(
-            rgb, dense_hair, face_depth, span, front, occupied=[found[0]]
+            rgb,
+            dense_hair,
+            face_depth,
+            span,
+            front,
+            occupied=[found[0]],
+            continuous=continuous,
+            anatomy=anatomy,
         )
         for extra in more:
             # At native resolution a genuinely separate wisp must spend much
@@ -190,6 +240,12 @@ def lift(path, box, field, depth, side_fields):
     y, x = np.rint(path).astype(int).T[::-1]
     local_depth = depth[y, x]
     valid = np.isfinite(local_depth)
+    if not valid.all():
+        rows = np.flatnonzero(valid)
+        runs = np.split(rows, np.flatnonzero(np.diff(rows) > 1) + 1)
+        keep = max(runs, key=len)
+        valid[:] = False
+        valid[keep] = True
     if valid.sum() < 4:
         return None
     path = path[valid] + np.asarray(box[:2])
@@ -224,7 +280,8 @@ def lift(path, box, field, depth, side_fields):
 def trace_wisps(folder, geometry, fields, locks):
     head = Mesh(geometry["xyz"], geometry["triangles"])
     v = geometry["hair_xyz"]
-    refs = json.loads((folder / "case.json").read_text(encoding="utf8"))["references"]
+    spec = json.loads((folder / "case.json").read_text(encoding="utf8"))
+    refs = spec["references"]
     output = []
     for index, name in enumerate(("face", "left", "right")):
         camera = fields[index][0]
@@ -237,7 +294,24 @@ def trace_wisps(folder, geometry, fields, locks):
         valid = np.isfinite(depth)
         if not np.any(valid):
             continue
-        paths = image_paths(rgb, mask, valid, max(x1 - x0, y1 - y0), index == 0)
+        anatomy = None
+        if spec.get("scan_carve"):
+            from pathlib import Path
+
+            metadata = json.loads(
+                (Path(refs[name]).parent.parent / "normalization.json").read_text()
+            )
+            landmarks = metadata["views"]["front" if name == "face" else name]["after"]
+            anatomy = {key: np.asarray(xy) - box[:2] for key, xy in landmarks.items()}
+        paths = image_paths(
+            rgb,
+            mask,
+            valid,
+            max(x1 - x0, y1 - y0),
+            index == 0,
+            continuous=anatomy is not None,
+            anatomy=anatomy,
+        )
         draw = ImageDraw.Draw(image)
         for path in paths:
             lifted = lift(
@@ -245,7 +319,7 @@ def trace_wisps(folder, geometry, fields, locks):
                 box,
                 fields[index],
                 depth,
-                [fields[j] for j in range(3) if j != index],
+                [field for j, field in enumerate(fields) if j != index],
             )
             if lifted is None:
                 continue

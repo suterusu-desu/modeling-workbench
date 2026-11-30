@@ -72,7 +72,8 @@ def test_four_physical_layers_taper_and_exact_roots(authored):
         r = hair[k + "_radius"]
         lo, hi = RADIUS_UM[k]
         assert r[:, 0].min() >= lo * 1e-6 - 1e-10 and r[:, 0].max() <= hi * 1e-6 + 1e-10
-        assert np.all(np.diff(r, axis=1) <= 0) and np.max(r[:, -1] / r[:, 0]) < 0.04
+        assert np.all(np.diff(r, axis=1) <= 0)
+        assert np.all((r[:, -1] >= 4e-6 - 1e-11) & (r[:, -1] <= 8e-6 + 1e-11))
         h, b = hair[k + "_host"], hair[k + "_bind"]
         np.testing.assert_allclose(
             p[:, 0], rooted(rest["xyz"], rest["triangles"], h, b), atol=1e-7
@@ -120,8 +121,15 @@ def test_children_sample_measured_sections_and_simulate_inside_own_bundle(author
                 tangent = np.mean(damp[:, station + 1] - damp[:, station - 1], axis=0)
                 tangent /= np.linalg.norm(tangent)
                 delta = damp[:, station] - np.median(damp[:, station], axis=0)
-                delta -= np.outer(delta @ tangent, tangent)
-                transverse.append(np.quantile(np.linalg.norm(delta, axis=1), 0.8))
+                # Feathered tips terminate at different arclengths on a curved
+                # ribbon. Remove its local quadratic centerline before measuring
+                # the dispersion perpendicular to that ribbon.
+                along = delta @ tangent
+                design = np.polynomial.polynomial.polyvander(along, 2)
+                centerline = design @ np.linalg.lstsq(design, delta, rcond=None)[0]
+                transverse.append(
+                    np.quantile(np.linalg.norm(delta - centerline, axis=1), 0.8)
+                )
             assert transverse[1] < transverse[0] * 0.5
     for name in GROUPS[:-1]:
         ids = g[name + "_guides"]

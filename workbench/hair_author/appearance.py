@@ -61,6 +61,40 @@ def features(rgb, mask):
     }
 
 
+def portrait_optics(
+    folder, views=("front", "three-quarter", "left-profile", "back", "top-part")
+):
+    """Audit the actual visible groom independently in each of the approved rigs."""
+    from PIL import Image
+    from .geometry import digest
+
+    folder = Path(folder)
+    output = {}
+    for rig in ("overcast", "raking"):
+        rows = {}
+        for view in views:
+            path = folder / rig / (view + ".png")
+            matte = folder / rig / (view + "-alpha.png")
+            rgb = np.asarray(Image.open(path).convert("RGB"))
+            alpha = np.asarray(Image.open(matte).convert("RGBA"))[:, :, 3]
+            mask = alpha > 235
+            sample = features(rgb, mask)
+            core = float(np.dot(sample["core_srgb"], LUMA))
+            high = float(np.dot(sample["highlight_srgb"], LUMA))
+            rows[view] = {
+                "core": core,
+                "highlight": high,
+                "core_srgb": sample["core_srgb"],
+                "highlight_srgb": sample["highlight_srgb"],
+                "above_175_fraction": float(np.mean((rgb[mask] @ LUMA) >= 175)),
+                "beauty_sha256": digest(path),
+                "matte_sha256": digest(matte),
+                "in_requested_bands": 32 <= core <= 44 and 85 <= high <= 125,
+            }
+        output[rig] = rows
+    return output
+
+
 def material(data):
     import math
 

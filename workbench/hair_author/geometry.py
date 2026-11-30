@@ -12,6 +12,20 @@ FIT_VIEWS = ("face", "left", "right", "back")
 HOLDOUT_VIEWS = ("front-left", "front-right", "back-three-quarter")
 
 
+def fit_views(folder):
+    """Legacy cases reserve their three-quarter photographs for validation."""
+    file = Path(folder) / "case.json"
+    if not file.exists():
+        return FIT_VIEWS
+    requested = json.loads(file.read_text(encoding="utf8")).get("training_views")
+    if requested is None:
+        return FIT_VIEWS
+    names = tuple(requested)
+    if names[:4] != FIT_VIEWS or len(set(names)) != len(names):
+        raise ValueError("Photo set must start with face, left, right and back")
+    return names
+
+
 def digest(path):
     with Path(path).open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()

@@ -7,7 +7,7 @@ from PIL import Image
 from scipy.ndimage import distance_transform_edt, gaussian_filter
 from scipy.spatial import cKDTree
 
-from .geometry import FIT_VIEWS
+from .geometry import fit_views
 from .projection import Mesh, read_json
 
 
@@ -101,6 +101,20 @@ class CoverageView:
         )
 
 
+def scalp_interior(density, support, valid):
+    """Canopy may span low-contact lock boundaries only on documented hair-bearing skin."""
+    from scipy.ndimage import grey_closing
+
+    radius = max(2, round(min(density.shape) * 0.004))
+    bridged = grey_closing(density, size=(radius * 2 + 1,) * 2)
+    canopy = np.where(valid, np.maximum(density, np.minimum(support, bridged)), 0)
+    interior = valid & (canopy > 0.48) & (support > 0.65)
+    distance = distance_transform_edt(interior)
+    fade = np.clip((distance - 1.5 * radius) / (3 * radius), 0, 1)
+    shadow = fade * fade * (3 - 2 * fade) * np.clip((canopy - 0.48) / 0.4, 0, 1)
+    return canopy.astype("f4"), shadow.astype("f4")
+
+
 def _views(fol):
     mesh = Mesh(fol.v, fol.tri)
     folder = getattr(fol, "training_folder", None)
@@ -116,7 +130,7 @@ def _views(fol):
 
         folder = Path(folder)
         cameras = read_json(folder / "cameras.json")
-        for name in FIT_VIEWS:
+        for name in fit_views(folder):
             camera = cameras[name]
             with Image.open(folder / "refs" / (name + "_mask.png")) as im:
                 mask = np.asarray(im.convert("L")) > 127
@@ -276,7 +290,7 @@ def _bridge(views, batch, fol, part, locks, probe, k, rng):
     axis = _unit(
         np.cos(angle)[:, None] * axis + np.sin(angle)[:, None] * np.cross(normal, axis)
     )
-    # Target one third of the observed 29–71 mm root-to-tip length. Placing
+    # Target one third of the observed 29â€“71 mm root-to-tip length. Placing
     # the root on a gap would put the densest shafts just outside its footprint.
     incoming = fol.p[targets] - axis * rng.uniform(0.012, 0.021, count)[:, None]
     _, roots = fol.tree.query(incoming)

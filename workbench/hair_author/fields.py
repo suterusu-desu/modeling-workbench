@@ -56,6 +56,36 @@ def orientation_field(rgb, mask, head_width):
     )
 
 
+def gabor_field(rgb, mask, head_width):
+    """Quadrature energy of six oriented band-pass filters in native photo pixels."""
+    grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype("f4") / 255
+    wavelength = max(3.0, head_width * 0.005)
+    sigma = wavelength * 0.72
+    size = 2 * int(np.ceil(3 * sigma)) + 1
+    x = np.zeros_like(grey)
+    y = x.copy()
+    energy = x.copy()
+    for theta in np.arange(6) * np.pi / 6:
+        mag = np.zeros_like(grey)
+        for phase in (0, np.pi / 2):
+            kernel = cv2.getGaborKernel(
+                (size, size), sigma, theta, wavelength, 0.55, phase, cv2.CV_32F
+            )
+            kernel -= kernel.mean()
+            kernel /= max(np.linalg.norm(kernel), 1e-8)
+            mag += cv2.filter2D(grey, -1, kernel) ** 2
+        # The Gabor wavevector is perpendicular to the shaft.
+        x -= mag * np.cos(2 * theta)
+        y -= mag * np.sin(2 * theta)
+        energy += mag
+    x, y, energy = [cv2.GaussianBlur(a, (0, 0), sigma) for a in (x, y, energy)]
+    confidence = np.hypot(x, y) / np.maximum(energy, 1e-8)
+    confidence *= np.minimum(1, energy / max(np.quantile(energy[mask], 0.55), 1e-8))
+    return np.where(mask, np.arctan2(y, x) * 0.5 % np.pi, 0).astype("f4"), np.where(
+        mask, confidence, 0
+    ).astype("f4")
+
+
 def visualize_field(rgb, mask, angle, conf, window):
     x0, y0, x1, y1 = window["box"]
     source = rgb[y0:y1, x0:x1]

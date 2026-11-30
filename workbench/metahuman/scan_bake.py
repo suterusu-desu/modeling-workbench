@@ -59,7 +59,7 @@ def bake(root):
     )
 
 
-def poses(root, *, verify=False):
+def poses(root, *, verify=False, report_dir=None):
     from mathutils import Quaternion
     from mathutils.bvhtree import BVHTree
     from .calibration import NativePerformer
@@ -143,7 +143,9 @@ def poses(root, *, verify=False):
             active_wrinkle_outputs=int(np.count_nonzero(values[3])), eyes=contacts
         )
     receipt = "replay.json" if verify else "native.json"
-    (out / receipt).write_text(
+    destination = Path(report_dir) if report_dir is not None else out
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / receipt).write_text(
         json.dumps(
             dict(
                 version=p.rt.version,

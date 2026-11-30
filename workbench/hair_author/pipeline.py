@@ -60,14 +60,15 @@ def run(root, stage, case=DEFAULT_CASE, operation=None):
         raise ValueError("Choose a private exports subdirectory containing case.json")
     folder = path.parent
     spec = json.loads(path.read_text(encoding="utf8"))
-    for name in (
-        "rest",
-        "volume",
-        "dna",
-        "volume_registration",
-        "source_registration",
-        "export_frame",
-    ):
+    scan = bool(spec.get("scan_carve"))
+    inputs = ["rest", "volume", "dna"]
+    if scan:
+        inputs.extend(["floor", "scan_carve", "native_poses"])
+        if spec.get("groom_contract"):
+            inputs.append("groom_contract")
+    else:
+        inputs.extend(["volume_registration", "source_registration", "export_frame"])
+    for name in inputs:
         if not Path(spec[name]).resolve(strict=True).is_relative_to(root):
             raise ValueError(f"{name} resolves outside the bound workspace")
     if any(
@@ -75,6 +76,11 @@ def run(root, stage, case=DEFAULT_CASE, operation=None):
         for p in spec["references"].values()
     ):
         raise ValueError("Reference resolves outside the bound workspace")
+    if scan and stage != "edit":
+        from .scan_fields import run_stage
+
+        with FileLock(str(folder / ".author-stage.lock"), timeout=10):
+            return run_stage(folder, stage, spec)
     if stage in PHASE_TWO:
         # Use the approved input only for reading, including when acquiring the stage lock.
         branch = (folder.parent / "phase2").resolve()

@@ -81,7 +81,7 @@ def calibrated_fibers(archive, calibration):
         c = dict(config)
         if silver:
             c.update(
-                name=c["name"] + " · silver", linear_reflectance=[0.17, 0.185, 0.20]
+                name=c["name"] + " Â· silver", linear_reflectance=[0.17, 0.185, 0.20]
             )
         mat = material(c)
         tree = mat.node_tree
@@ -136,6 +136,43 @@ def orient_lights(lights, transforms, angle):
     )
     for light in lights:
         light.matrix_world = turn @ transforms[light]
+
+
+def hair_matte(scene, path):
+    """Render a coverage matte with the original head, including ears, as occluder."""
+    import bpy
+
+    opaque = [
+        o
+        for o in scene.objects
+        if o.type in ("MESH", "CURVE", "CURVES")
+        and o.name not in studio.GROUPS
+        and not o.hide_render
+    ]
+    flags = [o.is_holdout for o in opaque]
+    previous = (
+        scene.render.film_transparent,
+        scene.render.image_settings.color_mode,
+        scene.cycles.samples,
+        scene.render.filepath,
+    )
+    try:
+        for o in opaque:
+            o.is_holdout = True
+        scene.render.film_transparent = True
+        scene.render.image_settings.color_mode = "RGBA"
+        scene.cycles.samples = 8
+        scene.render.filepath = str(path)
+        bpy.ops.render.render(write_still=True)
+    finally:
+        for o, flag in zip(opaque, flags, strict=True):
+            o.is_holdout = flag
+        (
+            scene.render.film_transparent,
+            scene.render.image_settings.color_mode,
+            scene.cycles.samples,
+            scene.render.filepath,
+        ) = previous
 
 
 def native_run(folder, destination, preview=False, requested=None):
@@ -244,28 +281,9 @@ def native_run(folder, destination, preview=False, requested=None):
                 mask = out / (name + "-alpha.png")
                 if mask.exists():
                     continue
-                visible = [
-                    o
-                    for o in scene.objects
-                    if o.type in ("MESH", "CURVES", "CURVE")
-                    and o.name not in studio.GROUPS
-                    and not o.hide_render
-                ]
-                flags = [o.is_holdout for o in visible]
-                try:
-                    for o in visible:
-                        o.is_holdout = True
-                    scene.render.film_transparent = True
-                    scene.render.image_settings.color_mode = "RGBA"
-                    scene.cycles.samples = 8
-                    scene.render.filepath = str(out / (name + "-alpha.partial.png"))
-                    bpy.ops.render.render(write_still=True)
-                    Path(scene.render.filepath).replace(mask)
-                finally:
-                    for o, flag in zip(visible, flags, strict=True):
-                        o.is_holdout = flag
-                    scene.render.film_transparent = False
-                    scene.cycles.samples = samples
+                partial = out / (name + "-alpha.partial.png")
+                hair_matte(scene, partial)
+                partial.replace(mask)
     receipt = {
         "dna": rig,
         "devices": devices,

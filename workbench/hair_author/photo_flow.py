@@ -5,7 +5,7 @@ from scipy.ndimage import gaussian_filter, gaussian_filter1d, map_coordinates
 
 from ..strand_binding import unit
 from .edits import arc
-from .geometry import FIT_VIEWS
+from .geometry import fit_views
 from .projection import Mesh, project
 
 
@@ -23,7 +23,7 @@ def make_photo_flow(folder, support, volume):
         np.add.at(smooth, col, normal)
     normals = unit(unit(smooth)[faces].mean(1))
     views = []
-    for name, view in zip(FIT_VIEWS, support.views, strict=True):
+    for name, view in zip(fit_views(folder), support.views, strict=True):
         camera, matrix, scale, _, _, _, box, head_z = view
         indices, hair_z = hair.raster(camera, box)
         x, y, X, Y = box

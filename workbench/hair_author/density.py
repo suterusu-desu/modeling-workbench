@@ -12,7 +12,7 @@ from scipy.special import expit
 
 from ..skin_transfer import cast
 from ..strand_binding import unit
-from .geometry import FIT_VIEWS
+from .geometry import fit_views
 from .projection import Mesh, crop_box, project, read_json
 
 
@@ -220,7 +220,7 @@ def bake(folder, size=1024, *, render_overlays=True):
     flow_weight = vote.copy()
     sideburn = np.zeros(len(ids))
     photos = read_json(folder / "case.json")["references"]
-    for name in FIT_VIEWS:
+    for name in fit_views(folder):
         cam = cams[name]
         projection = np.asarray(cam["projection"])
         toward = unit(np.asarray(cam["toward_camera"]))
@@ -280,9 +280,20 @@ def bake(folder, size=1024, *, render_overlays=True):
         (xyz[:, 2] - hair.xyz[:, 2].min() + span * 0.012) / (span * 0.040), 0, 1
     )
     density = np.maximum(density, sideburn * lateral_skin_region(head, xyz, span))
-    density *= 1 - pinna_exposure(head, xyz, span, cams, folder)
+    ear = pinna_exposure(head, xyz, span, cams, folder)
+    density *= 1 - ear
     field = np.zeros((size, size), "f4")
     field[valid] = density
+    if read_json(folder / "case.json").get("scan_carve"):
+        from .coverage_deficit import scalp_interior
+
+        support = np.zeros_like(field)
+        support[valid] = (visibility * photo + (1 - visibility) * contact) * (1 - ear)
+        canopy, shadow = scalp_interior(field, support, valid)
+        for name, value in (("canopy-support", canopy), ("root-shadow", shadow)):
+            Image.fromarray(np.rint(value.clip(0, 1) * 255).astype("u1")).save(
+                folder / (name + ".png")
+            )
     flow = np.zeros((size, size, 3), "f4")
     ax = ridge_flow(
         head, geom["uv"], np.asarray(read_json(folder / "parting.json")["points_m"])
@@ -323,7 +334,7 @@ def bake(folder, size=1024, *, render_overlays=True):
     sheet.save(folder / "hairline-density-uv.png")
     info = {
         "size": size,
-        "observed_views": list(FIT_VIEWS),
+        "observed_views": list(fit_views(folder)),
         "uv_convention": "image y down, UV v up; scalp-flow-uv stores cos(2 theta), sin(2 theta), confidence",
         "method": "outward original-volume contact, camera visibility and reference mask signed distances on the actual skin UV atlas",
         "covered_texels": int(valid.sum()),
@@ -348,7 +359,7 @@ def overlays(folder, heldout=False):
     uv = g["uv"]
     ridge = np.asarray(read_json(folder / "parting.json")["points_m"])
     density = np.asarray(Image.open(folder / "hairline_density.png")) / 255.0
-    for name in ("front-left",) if heldout else FIT_VIEWS:
+    for name in ("front-left",) if heldout else fit_views(folder):
         cam = cams[name]
         box = crop_box(cam, g["hair_xyz"])
         x0, y0, x1, y1 = box

@@ -13,7 +13,7 @@ from scipy.spatial import cKDTree
 from ..strand_binding import Surface, rooted
 from ..strand_clearance import Probe, adjust, check
 from .edits import atomic
-from .geometry import FIT_VIEWS, digest
+from .geometry import fit_views, digest
 from .lock_graph import border_alignment, surface_graph, watershed
 from .lock_profiles import (
     face_partition,
@@ -26,7 +26,7 @@ from .lock_profiles import (
 def read_fields(folder):
     cameras = json.loads((folder / "cameras.json").read_text(encoding="utf8"))
     fields = []
-    for view in FIT_VIEWS:
+    for view in fit_views(folder):
         file = folder / "refs" / view
         theta = np.load(str(file) + "_orientation.npy")
         confidence = np.load(str(file) + "_confidence.npy")
@@ -126,7 +126,7 @@ def measure_candidate(vertices, tri, mesh, fields, count, scalp, method):
     return locks, labels, metrics
 
 
-def qualify_wires(locks, scalp):
+def qualify_wires(locks, scalp, exterior=None):
     """Seat wires outside the native triangles before their proximal arc is edit-locked."""
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
     points = np.asarray([l["points_m"] for l in locks])
@@ -138,6 +138,10 @@ def qualify_wires(locks, scalp):
         feet_ids, feet, _ = scalp.nearest(points[:, 1:].reshape(-1, 3))
         normal = scalp.normals[feet_ids]
         signed = np.sum((points[:, 1:].reshape(-1, 3) - feet) * normal, axis=1)
+        if exterior is not None:
+            signed = exterior(
+                points[:, 1:], signed.reshape(points.shape[0], -1)
+            ).ravel()
         hit = signed < 0.00035
         if not hit.any():
             break
@@ -155,6 +159,8 @@ def qualify_wires(locks, scalp):
         l["points_m"] = p.tolist()
     ids, feet, _ = scalp.nearest(points[:, 1:].reshape(-1, 3))
     signed = np.sum((points[:, 1:].reshape(-1, 3) - feet) * scalp.normals[ids], axis=1)
+    if exterior is not None:
+        signed = exterior(points[:, 1:], signed.reshape(points.shape[0], -1)).ravel()
     stats["interior_stations"] = int(np.count_nonzero(signed < -0.00005))
     if stats["affected_strands"] or stats["interior_stations"]:
         raise ValueError(f"Wire clearance failed before root protection: {stats}")
@@ -294,7 +300,7 @@ def decompose(folder):
                 "inputs": {
                     "geometry_sha256": digest(folder / "geometry.npz"),
                     "parting_sha256": digest(folder / "parting.json"),
-                    "training_views": list(FIT_VIEWS),
+                    "training_views": list(fit_views(folder)),
                     "fields_sha256": {
                         view: {
                             kind: digest(folder / "refs" / (view + "_" + kind + ext))
@@ -304,16 +310,20 @@ def decompose(folder):
                                 ("confidence", ".npy"),
                             )
                         }
-                        for view in FIT_VIEWS
+                        for view in fit_views(folder)
                     },
                     "camera_sha256": hashlib.sha256(
                         json.dumps(
-                            {view: field[0] for view, field in zip(FIT_VIEWS, fields)},
+                            {
+                                view: field[0]
+                                for view, field in zip(fit_views(folder), fields)
+                            },
                             sort_keys=True,
                         ).encode()
                     ).hexdigest(),
                     "references_sha256": {
-                        view: digest(case["references"][view]) for view in FIT_VIEWS
+                        view: digest(case["references"][view])
+                        for view in fit_views(folder)
                     },
                 },
                 "input_face_count": len(t),
@@ -328,8 +338,18 @@ def decompose(folder):
                 "options": {k: x[2] for k, x in options.items()},
                 "hero_wisps": len(wisps),
             },
-            "wire_clearance": qualify_wires(locks, scalp),
         }
+        if case.get("scan_carve"):
+            # Preserve the measured source before collision repair. This is a
+            # reproducible input to guide fitting, never a qualified manifest.
+            raw = folder / "measured-guides.json"
+            atomic(raw, (json.dumps(result, indent=2, allow_nan=False) + "\n").encode())
+            np.save(folder / "measured-labels.npy", labels)
+            from .scan_guides import finish
+
+            finish(folder)
+            return json.loads((folder / "locks.json").read_text())
+        result["wire_clearance"] = qualify_wires(locks, scalp)
     payload = io.BytesIO()
     np.save(payload, labels, allow_pickle=False)
     atomic(folder / "face-labels.npy", payload.getvalue())

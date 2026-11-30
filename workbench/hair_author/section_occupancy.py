@@ -12,7 +12,7 @@ from scipy.spatial import cKDTree
 from ..strand_binding import Surface, unit
 from .edits import arc, protected_count
 from .envelopes import directions, loft
-from .geometry import FIT_VIEWS
+from .geometry import fit_views
 from .lock_graph import adjacency
 from .projection import Mesh, crop_box
 
@@ -323,7 +323,7 @@ class TrainingOccupancy:
         cameras = json.loads((self.folder / "cameras.json").read_text(encoding="utf8"))
         source = Mesh(mesh["hair_xyz"], mesh["hair_tri"])
         head = Mesh(mesh["xyz"], mesh["triangles"])
-        for name in FIT_VIEWS:
+        for name in fit_views(folder):
             cam = cameras[name]
             box = crop_box(cam, source.xyz, 0.16)
             x, y, X, Y = box

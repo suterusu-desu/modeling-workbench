@@ -296,7 +296,7 @@ def divide_patches(doc, labels, g, folder, scalp):
     return receipt, graph
 
 
-def prove_geometry(doc, g):
+def prove_geometry(doc, g, exterior=None):
     head = Mesh(g["xyz"], g["triangles"])
     scalp = Surface(g["xyz"], g["triangles"])
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-clearance")
@@ -315,7 +315,10 @@ def prove_geometry(doc, g):
             ("core", p),
             ("editable_cubic", np.array([spline_samples(l) for l in group])),
         ):
-            _, counts = qualify(probe, points, hosts, scalp.vertices, scalp.faces)
+            view_check = exterior(group) if exterior is not None else None
+            _, counts = qualify(
+                probe, points, hosts, scalp.vertices, scalp.faces, view_check
+            )
             dest = total.setdefault(kind, {})
             for key, val in counts.items():
                 dest[key] = dest.get(key, 0) + int(val)

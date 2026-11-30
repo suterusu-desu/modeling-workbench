@@ -58,12 +58,14 @@ def optimize(points, center, fields, hold_mm):
     return current, before, float(costs(np.array([points, current]), points, fields)[1])
 
 
-def qualify(probe, p, hosts, v, t):
+def qualify(probe, p, hosts, v, t, exterior=None):
     # This is the centerline qualification, with a 20 micron numerical shaft.
     # Per-station macro widths are measured volume envelopes, not fiber radii.
     r = np.full(p.shape[:2], 0.00002)
     bad, counts = check(probe, p, r, hosts, v, t)
     signed = signed_stations(probe, p, v, t)
+    if exterior is not None:
+        signed = exterior(p, signed)
     inside = signed[:, 1:] < -0.00005
     bad |= inside
     counts["interior_stations"] = int(inside.sum())

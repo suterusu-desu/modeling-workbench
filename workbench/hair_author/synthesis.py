@@ -184,9 +184,9 @@ def metadata(p, attachments, layer, lock, clump, fly, rng):
     n, k = p.shape[:2]
     upper = 35e-6 if layer >= 2 else 52e-6
     lower = 18e-6 if layer >= 2 else 32e-6
-    rad = rng.uniform(lower, upper, n)[:, None] * (
-        0.023 + 0.977 * (1 - np.linspace(0, 1, k)) ** 0.60
-    )
+    roots = rng.uniform(lower, upper, (n, 1))
+    tips = rng.uniform(4e-6, 8e-6, (n, 1))
+    rad = tips + (roots - tips) * (1 - np.linspace(0, 1, k)) ** 0.70
     return {
         "": p.astype("f4"),
         "_radius": rad.astype("f4"),
@@ -285,7 +285,11 @@ def macro(
     ids = fol.local(lock, n, rng)
     t = np.linspace(0, 1, k)[None, :]
     # Each wet bundle has a coherent tip length, low-frequency twist and wave phase.
-    extent = np.clip(layout[clus, 3] + rng.normal(0, 0.026, (n,)), 0.79, 1.025)
+    # Central fibers reach the donor tip. The periphery dies away progressively
+    # within the measured silhouette instead of extending past the source.
+    radial = np.sqrt(rng.random(n))[:, None]
+    stagger = rng.uniform(0.15, 0.35, len(layout))
+    extent = layout[clus, 3] * (1 - stagger[clus] * radial[:, 0] ** 2)
     arc_sample = np.repeat(t, n, axis=0)
     arc_sample[:, 1:-1] += rng.uniform(-0.34, 0.34, (n, k - 2)) / (k - 1)
     u = np.minimum(arc_sample * extent[:, None], 1)
@@ -300,7 +304,7 @@ def macro(
     w = interpolate(s, wa, u)
     h = interpolate(s, wb, u)
     ph = layout[clus, 2, None]
-    twist = 0.17 * np.sin(2 * np.pi * u + ph) * np.sin(np.pi * u)
+    twist = 0.028 * np.sin(2 * np.pi * u + ph) * np.sin(np.pi * u)
     section_xy = np.empty((n, k, 2))
     if sections is None:
         section_xy[:] = layout[clus, None, :2]
@@ -317,8 +321,7 @@ def macro(
             )
     cx, cy = section_xy[:, :, 0], section_xy[:, :, 1]
     # Local spread collapses into an individual bundle tip from 55% onward.
-    pinch = 1 - 0.92 * ease((u - 0.55) / 0.45)
-    radial = np.sqrt(rng.random(n))[:, None]
+    pinch = 1 - 0.92 * ease((arc_sample - 0.55) / 0.45)
     angle = rng.uniform(0, 2 * np.pi, n)[:, None]
     spread = 0.61 / np.sqrt(len(counts))
     gx = (cx * np.cos(twist) - cy * np.sin(twist)) + spread * radial * np.cos(
@@ -331,8 +334,8 @@ def macro(
     # parent profile. Linear stations sample different points on each smooth arc.
     metres = u * arc(p)[-1]
     strand_phase = rng.uniform(0, 2 * np.pi, (n, 1))
-    strand_length = rng.uniform(0.022, 0.054, (n, 1))
-    parent_length = 0.046 + 0.012 * np.cos(ph)
+    strand_length = rng.uniform(0.09, 0.18, (n, 1))
+    parent_length = 0.145 + 0.025 * np.cos(ph)
     strand_wave = 2 * np.pi * metres / strand_length + strand_phase
     parent_wave = 2 * np.pi * metres / parent_length + ph
     varying = np.sin(np.pi * np.minimum(u / 1.03, 1)) ** 0.58
@@ -343,12 +346,12 @@ def macro(
         return np.minimum(frac, period * slope / (2 * np.pi * np.maximum(span, 1e-6)))
 
     gx += varying * (
-        amplitude(0.21, w, parent_length, 0.17) * np.sin(parent_wave)
-        + amplitude(0.13, w, strand_length, 0.10) * np.sin(strand_wave)
+        amplitude(0.11, w, parent_length, 0.09) * np.sin(parent_wave)
+        + amplitude(0.035, w, strand_length, 0.04) * np.sin(strand_wave)
     )
     gy += varying * (
-        amplitude(0.30, h, parent_length, 0.16) * np.cos(parent_wave + 0.47)
-        + amplitude(0.20, h, strand_length, 0.085) * np.cos(strand_wave)
+        amplitude(0.10, h, parent_length, 0.07) * np.cos(parent_wave + 0.47)
+        + amplitude(0.035, h, strand_length, 0.035) * np.cos(strand_wave)
     )
     lift = ease(u / 0.13)
     shaft = (
@@ -396,9 +399,11 @@ def macro(
             amplitude,
         )
     if not guide and fly.any():
-        output["_radius"][fly] *= np.minimum(1, 37.0e-6 / output["_radius"][fly, 0])[
-            :, None
-        ]
+        radii = output["_radius"][fly]
+        tip = radii[:, -1:]
+        roots = radii[:, :1]
+        factor = (np.minimum(roots, 37e-6) - tip) / (roots - tip)
+        output["_radius"][fly] = tip + (radii - tip) * factor
     shaft[:, 0] = root
     output[""] = shaft.astype("f4")
     return output
@@ -471,7 +476,8 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
     # A long underfill curve crossing a hairline otherwise drapes over the bare ear
     # or forehead. Find the first UV threshold crossing along the true surface path.
     pilot_uv = np.einsum("ni,nij->nj", bary, fol.face_uv[host.ravel()])
-    density = sample_uv(fol.mask, pilot_uv).reshape(n, -1)
+    mask = getattr(fol, "canopy", fol.mask) if layer == 0 else fol.mask
+    density = sample_uv(mask, pilot_uv).reshape(n, -1)
     density[:, 0] = sample_uv(fol.mask, attachments[2])
     low_support = density[:, 1:] < 0.025
     edge = np.argmax(low_support, axis=1)
@@ -491,7 +497,7 @@ def short_layer(layer, n, fol, part, locks, probe, k, rng):
             faces = probe.query(fol.v, fol.tri, q[:, None])[:, 0]
             _, coordinates = triangle_feet(q, fol.v[fol.tri[faces]])
             uv = np.einsum("ni,nij->nj", coordinates, fol.face_uv[faces])
-            inside = sample_uv(fol.mask, uv) >= 0.025
+            inside = sample_uv(mask, uv) >= 0.025
             lo = np.where(inside, fraction, lo)
             hi = np.where(inside, hi, fraction)
         terminal[boundary_rows] = (e + lo) / (xi.shape[1] - 1)
@@ -527,6 +533,17 @@ def assemble(
     rng = np.random.default_rng(budget.seed)
     fol = Follicles(rest, density, flow, part, max(12000, budget.render * 5), rng)
     fol.training_folder = training_folder
+    if (
+        training_folder is not None
+        and (Path(training_folder) / "canopy-support.png").is_file()
+    ):
+        fol.canopy = (
+            np.array(
+                Image.open(Path(training_folder) / "canopy-support.png").convert("L"),
+                dtype="f4",
+            )
+            / 255
+        )
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
     mass = []
     layouts = []
@@ -859,10 +876,10 @@ def guide_bindings(data):
 def motion(case, rest):
     file = Path(case["native_poses"])
     with np.load(file) as poses:
-        result = {
-            "neutral": rest["xyz"],
-            **{k: poses[k + "_head"] for k in ("head-turn-35", "speech-frame")},
-        }
+        names = ["head-turn-35", "speech-frame"]
+        if "blink_head" in poses:
+            names.append("blink")
+        result = {"neutral": rest["xyz"], **{k: poses[k + "_head"] for k in names}}
     if any(
         p.shape != rest["xyz"].shape or not np.isfinite(p).all()
         for p in result.values()
@@ -874,8 +891,13 @@ def motion(case, rest):
 
 
 def source_fingerprint(folder, doc):
-    from .geometry import FIT_VIEWS
+    from .geometry import fit_views
 
+    case_path = folder / "case.json"
+    case = json.loads(case_path.read_text()) if case_path.exists() else {}
+    guide_report = (
+        "guide-measurement.json" if case.get("scan_carve") else "refinement-report.json"
+    )
     label = doc["face_labels"]
     if Path(label).name != label:
         raise ValueError(
@@ -892,12 +914,17 @@ def source_fingerprint(folder, doc):
             "cameras.json",
             *(
                 f"refs/{view}_{suffix}"
-                for view in FIT_VIEWS
+                for view in fit_views(folder)
                 for suffix in ("mask.png", "orientation.npy", "confidence.npy")
             ),
             "appearance-calibration.json",
             label,
-            "refinement-report.json",
+            guide_report,
+            *(
+                n
+                for n in ("canopy-support.png", "root-shadow.png")
+                if (folder / n).is_file()
+            ),
         )
     }
 
@@ -1017,7 +1044,7 @@ def synthesize(folder):
         flyaways = data["HairMain_flyaway"]
         fraction = float(flyaways.sum() / layers.sum())
         if not 0.03 <= fraction <= 0.06:
-            raise ValueError(f"Escaping fibers outside 3–6% budget: {fraction:.3%}")
+            raise ValueError(f"Escaping fibers outside 3â€“6% budget: {fraction:.3%}")
         if not (stage / "intersection-trim.json").exists():
             counts = {
                 g: {

@@ -13,7 +13,7 @@ from scipy.spatial import cKDTree
 from ..strand_binding import triangle_feet, unit
 from ..strand_clearance import Probe
 from .envelopes import directions
-from .geometry import FIT_VIEWS
+from .geometry import fit_views
 from .lock_profiles import contour
 from .projection import Mesh, crop_box, project, read_json
 
@@ -25,7 +25,7 @@ class BundleSupport:
         original = Mesh(*volume)
         cams = read_json(folder / "cameras.json")
         head = Mesh(rest["xyz"], rest["triangles"])
-        for name in FIT_VIEWS:
+        for name in fit_views(folder):
             cam = cams[name]
             p = np.asarray(cam["projection"])[:, :3]
             scale = np.linalg.norm(p[0])
