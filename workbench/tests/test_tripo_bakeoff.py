@@ -251,6 +251,29 @@ def test_one_command_discovers_drops_and_rejects_ambiguous_extra(tmp_path, monke
     assert workspace.read(root) == registry
 
 
+def test_terminal_failure_is_distinct_from_an_awaited_export(tmp_path, monkeypatch):
+    root, _, _ = case(tmp_path)
+    failure = {
+        "slot": "head-haired",
+        "generator": "hy3d-3.6",
+        "http_status": 500,
+        "error_type": "downstream_service_error",
+        "request_id": "failed-123",
+    }
+    packs.write(root / "provider-error.json", failure)
+    with pytest.raises(ValueError, match="for this slot"):
+        bakeoff.bakeoff(root, "head-clean", provider_error="provider-error.json")
+    monkeypatch.setattr(bakeoff, "photos", lambda *_: {})
+    review = bakeoff.run_bakeoff(
+        root, "head-haired", provider_error="provider-error.json"
+    )
+    assert packs.read(review["receipt"])["provider_error"] == failure
+    assert review["candidates"] == 0
+    page = Path(review["review"]).read_text(encoding="utf8")
+    assert "HTTP 500 downstream_service_error" in page and "failed-123" in page
+    assert "hy3d-3.6" not in page.split("Awaiting provider exports:")[1]
+
+
 def test_cardinal_registration_resolves_quarter_turn():
     refs = []
     for k in range(4):

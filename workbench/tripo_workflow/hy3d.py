@@ -184,12 +184,23 @@ def collect(directory):
         response = queue_get(req["response_url"])
         if response.is_error:
             try:
-                error_type = response.json().get("type")
+                body = response.json()
             except ValueError:
-                error_type = None
+                body = {}
+            error_type = body.get("type") if isinstance(body, dict) else None
+            details = body.get("detail") if isinstance(body, dict) else None
+            if (
+                not error_type
+                and isinstance(details, list)
+                and details
+                and isinstance(details[0], dict)
+            ):
+                error_type = details[0].get("type")
             packs.write(
                 directory / "provider-error.json",
                 {
+                    "slot": req["slot"],
+                    "generator": "hy3d-3.6",
                     "request_id": req["request_id"],
                     "http_status": response.status_code,
                     "error_type": error_type,

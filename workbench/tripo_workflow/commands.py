@@ -55,6 +55,11 @@ def add_cli(commands):
             ops.add_parser("normalize").add_argument("--size", type=int, default=1254)
         if name == "tripo-bakeoff":
             p.add_argument("--references", type=Path)
+            p.add_argument(
+                "--provider-error",
+                type=Path,
+                help="Project-relative terminal provider-error.json for this slot",
+            )
             p.add_argument("--calibration", type=Path)
             p.add_argument("--resolution", type=int, default=512)
             p.add_argument("--samples", type=int, default=48)
@@ -74,6 +79,7 @@ def execute(args):
             args.root,
             args.slot,
             references=args.references,
+            provider_error=args.provider_error,
             calibration=args.calibration,
             resolution=args.resolution,
             samples=args.samples,

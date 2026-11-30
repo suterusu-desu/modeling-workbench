@@ -252,7 +252,7 @@ def qualified_pack_plates(root, slot, resolution):
     return photos, provenance
 
 
-def gallery(stage, slot, photoset, candidates, resolution, verified_pack):
+def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failure=None):
     tile = min(220, resolution)
     labelw = 205
     rows = []
@@ -357,9 +357,16 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack):
             native=True,
         )
     missing = [g for g in TAGS if not any(c[0]["generator"] == g for c in candidates)]
+    footers = [
+        name + " | awaiting export"
+        for name in missing
+        if not failure or name != failure["generator"]
+    ]
+    if failure:
+        footers.insert(0, failure_label(failure))
     im = Image.new(
         "RGB",
-        (labelw + len(VIEWS) * tile, 36 + len(rows) * (tile + 8) + 28 * len(missing)),
+        (labelw + len(VIEWS) * tile, 36 + len(rows) * (tile + 8) + 28 * len(footers)),
         (26, 32, 37),
     )
     draw = ImageDraw.Draw(im)
@@ -378,10 +385,10 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack):
         for i, img in enumerate(images):
             if img is not None:
                 im.paste(img, (labelw + i * tile, y))
-    for i, name in enumerate(missing):
+    for i, message in enumerate(footers):
         draw.text(
             (9, 36 + len(rows) * (tile + 8) + 28 * i),
-            name + " | awaiting export",
+            message,
             fill="#b9c3cc",
             font=font,
         )
@@ -389,11 +396,34 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack):
     return missing, links, derivatives
 
 
+def failure_label(failure):
+    return (
+        f"{failure['generator']} | HTTP {failure['http_status']} "
+        f"{failure.get('error_type') or ''} | No GLB returned by this request"
+    )
+
+
 def bakeoff(
-    root, slot, *, references=None, calibration=None, resolution=640, samples=16
+    root,
+    slot,
+    *,
+    references=None,
+    calibration=None,
+    resolution=640,
+    samples=16,
+    provider_error=None,
 ):
     root = Path(root).resolve(strict=True)
     packs.views(slot)
+    failure = mapping(root, provider_error)
+    if provider_error is not None and (
+        failure.get("slot") != slot
+        or failure.get("generator") not in TAGS
+        or not failure.get("request_id")
+        or not isinstance(failure.get("http_status"), int)
+        or not 400 <= failure["http_status"] < 600
+    ):
+        raise ValueError("Expected a terminal provider error receipt for this slot")
     if (
         type(resolution) is not int
         or not 32 <= resolution <= 4096
@@ -482,13 +512,24 @@ def bakeoff(
             "gallery": packs.sha(Path(__file__)),
             "calibration": conf,
         }
+        if failure:
+            inputs["provider_error"] = {
+                k: failure.get(k)
+                for k in (
+                    "slot",
+                    "generator",
+                    "request_id",
+                    "http_status",
+                    "error_type",
+                )
+            }
         out = base / key(inputs)
         if not (out / "review.html").exists():
             with tempfile.TemporaryDirectory(dir=base, prefix=".gallery-") as tmp:
                 stage = Path(tmp) / "review"
                 stage.mkdir()
                 missing, links, derivatives = gallery(
-                    stage, slot, plates, batch, resolution, verified_pack
+                    stage, slot, plates, batch, resolution, verified_pack, failure
                 )
                 receipt = {
                     **inputs,
@@ -528,10 +569,22 @@ def bakeoff(
                 (stage / "review.html").write_text(
                     "<!doctype html><meta charset=utf-8><title>Raw mesh bake-off</title><style>body{font:16px system-ui;background:#f7f7f7;color:#222}img{max-width:100%}a{margin-right:.4em}</style>"
                     + f"<h1>{esc(slot)} raw mesh comparison</h1><p>All mesh views use the same orthographic camera directions, neutral overcast lighting and zero exposure compensation. Center splits place the first named source on the left. Profile outlines are cyan for the first source and orange for the second. Original photo contours are backdrop estimates.</p>"
+                    + (
+                        f"<p><strong>{esc(failure_label(failure))}</strong> · {esc(failure['request_id'])}</p>"
+                        if failure
+                        else ""
+                    )
                     + '<a href="contact-sheet.jpg"><img src="contact-sheet.jpg" alt="Five-view portraits, clay, split comparisons and silhouette overlays"></a>'
                     + "".join(cards)
                     + "<p>Awaiting provider exports: "
-                    + esc(", ".join(missing) or "none")
+                    + esc(
+                        ", ".join(
+                            g
+                            for g in missing
+                            if not failure or g != failure["generator"]
+                        )
+                        or "none"
+                    )
                     + '</p><a href="receipt.json">Provenance, camera calibration and native crop coordinates</a>',
                     encoding="utf8",
                 )
@@ -703,12 +756,21 @@ def measure_head_frame(root, slot, rec, raw_cache):
 
 
 def run_bakeoff(
-    root, slot=None, *, references=None, calibration=None, resolution=512, samples=48
+    root,
+    slot=None,
+    *,
+    references=None,
+    calibration=None,
+    resolution=512,
+    samples=48,
+    provider_error=None,
 ):
     """Discover and register raw drops, reuse calibrated v1 controls, then photograph the requested slots."""
     from .ingest import discover_inbox
 
     root = Path(root).resolve(strict=True)
+    if provider_error is not None and slot is None:
+        raise ValueError("Specify the slot for the provider error receipt")
     ingestion, _ = discover_inbox(root)
     records = (
         workspace.read(root).get("tripo_bakeoff", {}).get("candidates", {}).values()
@@ -758,6 +820,7 @@ def run_bakeoff(
             calibration=conf,
             resolution=resolution,
             samples=samples,
+            provider_error=provider_error,
         )
         if measurements:
             file = Path(review["receipt"]).parent / "registration.json"

@@ -164,8 +164,19 @@ def test_six_view_request_pairs_obliques_and_refuses_unreviewed_pixels(
     assert len(payloads) == 1
 
 
+@pytest.mark.parametrize(
+    "code,body,kind",
+    [
+        (403, {"type": "endpoint_not_priced"}, "endpoint_not_priced"),
+        (
+            500,
+            {"detail": [{"type": "downstream_service_error"}]},
+            "downstream_service_error",
+        ),
+    ],
+)
 def test_status_completed_with_failed_result_keeps_error_evidence(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, code, body, kind
 ):
     packs.write(
         tmp_path / "request.json",
@@ -181,14 +192,18 @@ def test_status_completed_with_failed_result_keeps_error_evidence(
         request = httpx.Request("GET", url)
         if url.endswith("status"):
             return httpx.Response(200, json={"status": "COMPLETED"}, request=request)
-        return httpx.Response(
-            403, json={"type": "endpoint_not_priced"}, request=request
-        )
+        return httpx.Response(code, json=body, request=request)
 
     monkeypatch.setattr(hy3d, "queue_get", get)
-    with pytest.raises(RuntimeError, match="endpoint_not_priced"):
+    with pytest.raises(RuntimeError, match=kind):
         hy3d.collect(tmp_path)
-    assert packs.read(tmp_path / "provider-error.json")["http_status"] == 403
+    assert packs.read(tmp_path / "provider-error.json") == {
+        "slot": "head-clean",
+        "generator": "hy3d-3.6",
+        "request_id": "test-request",
+        "http_status": code,
+        "error_type": kind,
+    }
     assert not list(tmp_path.glob("*.glb"))
 
 
