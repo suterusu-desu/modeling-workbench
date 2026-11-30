@@ -303,8 +303,10 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failur
     groups = []
     for rec, path, receipt in candidates:
         label = rec["generator"] + " / " + rec["sha256"][:9]
+        if rec.get("glb", {}).get("embedded_images") == 0:
+            label += " (no image maps)"
         colored = {n: plate(path / (n + "-overcast.png")) for n in VIEWS}
-        row(label + " | PBR", [colored[n][0] for n in VIEWS])
+        row(label + " | overcast", [colored[n][0] for n in VIEWS])
         row(label + " | clay", [plate(path / (n + "-clay.png"))[0] for n in VIEWS])
         row(
             "Photo | " + label,
@@ -414,6 +416,8 @@ def gallery(stage, slot, photoset, candidates, resolution, verified_pack, failur
 
 def failure_label(failure):
     if "canvas_project_id" in failure:
+        if failure.get("failed_node"):
+            return f"{failure['generator']} | {failure['failed_node']} timed out | No output from this node"
         return f"{failure['generator']} | Canvas generation timed out ({failure['attempt_count']} attempts) | No GLB returned"
     return (
         f"{failure['generator']} | HTTP {failure['http_status']} "
@@ -448,6 +452,8 @@ def terminal_receipts(root, slot, entries):
                 "terminal_state",
                 "attempt_count",
             )
+            if f.get("failed_node"):
+                keys += ("failed_node",)
         else:
             raise ValueError("Expected a terminal provider error receipt for this slot")
         output.append({k: f.get(k) for k in keys})

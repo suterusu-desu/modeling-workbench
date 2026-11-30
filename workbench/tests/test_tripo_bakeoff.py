@@ -169,6 +169,7 @@ def test_native_seam_and_matched_overcast_clay(tmp_path):
         root, "head-clean", calibration=settings, resolution=112, samples=3
     )
     gallery = packs.read(evidence["receipt"])
+    assert "(no image maps)" in Path(evidence["review"]).read_text(encoding="utf8")
     photos = [root / r["photography"] for r in gallery["candidates"]]
     a, b = [packs.read(p) for p in photos]
     assert a["views"] == b["views"] and len(a["images"]) == 10
@@ -284,6 +285,11 @@ def test_terminal_failure_is_distinct_from_an_awaited_export(tmp_path, monkeypat
     page = Path(both["review"]).read_text(encoding="utf8")
     assert "Canvas generation timed out (2 attempts)" in page
     assert "tripo-h3.5-4view" not in page.split("Awaiting provider exports:")[1]
+    texture = dict(canvas, failed_node="Texture Generation", attempt_count=1)
+    stage = bakeoff.terminal_receipts(root, "head-haired", texture)[0]
+    assert bakeoff.failure_label(stage) == (
+        "tripo-h3.5-4view | Texture Generation timed out | No output from this node"
+    )
 
 
 def test_cardinal_registration_resolves_quarter_turn():
