@@ -102,6 +102,8 @@ For Studio exports, drop the GLBs in `PROJECT/candidates/tripo-v2-inbox/` and ru
 
 The H3.5 Preview Ultra triangle target is 5 million. Hy3D 3.6 uses the maximum in fal’s model schema, currently 2 million. For authorized live fal runs install both the `tripo-workflow` and `fal-hy3d` extras. `workbench.tripo_workflow.hy3d.launch` accepts the project, slot, live catalog receipt, and private run directory. It checks the pack hashes, uses the public catalog ID for billing, and consumes one `WORKBENCH_FAL_GRANT` reservation before sending the queue request. Keep each request receipt to recover results with `hy3d.collect`. A queue state of `COMPLETED` can carry an error. Ingest the downloaded GLB only after a successful result.
 
+For a six-view haired-head request, pass `include_obliques=True` to `hy3d.launch`. The approved `front-left.png` and `front-right.png` join the four Studio views as fal’s `left_front` and `right_front`. The request receipt records each file hash and the view assignment.
+
 ## Offline scalp strand trials
 
 Use a private directory for each groom. The editor bridge in `python -m workbench.strand_ue_workflow --help` extracts native UE groom strands, builds a binding to a signed LOD0 target, checks its topology and combs the baked fibres. The Blender alternative, `python -m workbench.strand_blender case.json`, measures the registered hair volume and saves editable Geometry Nodes interpolation alongside sampled strands. Both authors write the same four groups in metres.

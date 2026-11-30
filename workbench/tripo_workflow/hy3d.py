@@ -39,7 +39,7 @@ def resolve_model(catalog, settings, views):
     return model["endpoint_id"]
 
 
-def launch(root, slot, catalog_path, directory):
+def launch(root, slot, catalog_path, directory, *, include_obliques=False):
     """An existing receipt is recoverable. A pending POST is never repeated."""
     folder = packs.pack(root, slot)
     bundle = packs.workfile(packs.area(root), "studio-upload/" + slot)
@@ -68,7 +68,31 @@ def launch(root, slot, catalog_path, directory):
     args = variant["settings"]
     if variant != recipes(slot, cards)["hy3d-3.6"]:
         raise ValueError("Unexpected Hy3D recipe")
-    route = resolve_model(packs.read(catalog_path), args, cards[1:])
+    paths = {view: bundle / (view + ".png") for view in cards}
+    if include_obliques:
+        if slot != "head-haired":
+            raise ValueError("Only the haired head pack has two qualified obliques")
+        registration = folder / "normalization.json"
+        if packs.sha(registration) != qa["normalization_sha256"]:
+            raise ValueError("The approved normalization receipt has changed")
+        normalized = packs.read(registration)["views"]
+        for view, name in (
+            ("left_front", "front-left"),
+            ("right_front", "front-right"),
+        ):
+            path = packs.workfile(folder, "normalized/" + name + ".png")
+            digest = packs.sha(path)
+            if (
+                digest != qa["normalized_sha256"][name]
+                or digest != normalized[name]["normalized_sha256"]
+                or packs.sha(native[name]) != normalized[name]["raw_sha256"]
+            ):
+                raise ValueError("Oblique differs from its approved reference: " + name)
+            paths[view] = path
+            actual[path.name] = digest
+    route = resolve_model(
+        packs.read(catalog_path), args, [v for v in paths if v != "front"]
+    )
     directory = Path(directory)
     directory.mkdir(exist_ok=True, parents=True)
     witness = directory / "request.json"
@@ -86,14 +110,14 @@ def launch(root, slot, catalog_path, directory):
                     "Reconcile the previous POST before any further submission"
                 )
             return old["request_id"]
-        urls = {v: provider.upload(bundle / (v + ".png")) for v in cards}
-        if any(packs.sha(bundle / n) != digest for n, digest in actual.items()):
+        urls = {view: provider.upload(path) for view, path in paths.items()}
+        if any(packs.sha(path) != actual[path.name] for path in paths.values()):
             raise ValueError("Bundle changed during upload")
         payload = {
             **args,
             "image_url": urls["front"],
             "view_images": [
-                {"view": v, "image_url": urls[v]} for v in cards if v != "front"
+                {"view": v, "image_url": urls[v]} for v in paths if v != "front"
             ],
         }
         record = {
@@ -103,7 +127,8 @@ def launch(root, slot, catalog_path, directory):
             "route": route,
             "files": actual,
             "settings": args,
-            "views": cards,
+            "views": list(paths),
+            "view_files": {view: path.name for view, path in paths.items()},
             "catalog_sha256": packs.sha(catalog_path),
             "recipe_sha256": packs.sha(bundle / "recipe.json"),
             "state": "submitting",

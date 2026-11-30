@@ -16,7 +16,17 @@ def catalog(settings):
             "schemas": {
                 "Input": {"properties": props},
                 "ViewImage": {
-                    "properties": {"view": {"enum": ["left", "right", "back"]}}
+                    "properties": {
+                        "view": {
+                            "enum": [
+                                "left",
+                                "right",
+                                "back",
+                                "left_front",
+                                "right_front",
+                            ]
+                        }
+                    }
                 },
             }
         },
@@ -75,6 +85,83 @@ def test_ambiguous_post_consumes_grant_and_does_not_retry(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="cap reached"):
         provider.submit_once("test/image-to-3d", {})
     assert attempted == ["https://queue.fal.run/test/image-to-3d"]
+
+
+def test_six_view_request_pairs_obliques_and_refuses_unreviewed_pixels(
+    tmp_path, monkeypatch
+):
+    from workbench import workspace
+
+    root = tmp_path / "project"
+    workspace.init(root)
+    slot = "head-haired"
+    folder = packs.pack(root, slot)
+    bundle = packs.area(root) / "studio-upload" / slot
+    bundle.mkdir(parents=True)
+    norm_dir = folder / "normalized"
+    norm_dir.mkdir(parents=True)
+    raw = {}
+    digests = {}
+    for name in packs.views(slot):
+        path = norm_dir / (name + ".png")
+        path.write_bytes(name.encode())
+        raw[name] = path
+        digests[name] = packs.sha(path)
+        if name in packs.CARDINALS:
+            (bundle / path.name).write_bytes(path.read_bytes())
+    monkeypatch.setattr(packs, "raw_inputs", lambda *_: raw)
+    norm = {n: {"normalized_sha256": h, "raw_sha256": h} for n, h in digests.items()}
+    packs.write(folder / "normalization.json", {"views": norm})
+    packs.write(
+        folder / "qa.json",
+        {
+            "passed": True,
+            "normalized_sha256": digests,
+            "normalization_sha256": packs.sha(folder / "normalization.json"),
+        },
+    )
+    providers = handoff.recipes(slot, packs.CARDINALS)
+    cards = list(packs.CARDINALS)
+    packs.write(
+        bundle / "recipe.json",
+        {
+            "slot": slot,
+            "views": cards,
+            "providers": providers,
+            "qa_sha256": packs.sha(folder / "qa.json"),
+            "files": {v + ".png": digests[v] for v in cards},
+            "native_sha256": {v: digests[v] for v in cards},
+        },
+    )
+    catalog_path = tmp_path / "catalog.json"
+    packs.write(catalog_path, catalog(providers["hy3d-3.6"]["settings"]))
+    payloads = []
+
+    def submit(route, payload, *, on_reserved):
+        assert route == hy3d.CATALOG_ID
+        on_reserved()
+        payloads.append(payload)
+        return {"request_id": "test"}
+
+    monkeypatch.setattr(provider, "submit_once", submit)
+    monkeypatch.setattr(provider, "upload", lambda path: path.name)
+    case = tmp_path / "run"
+    assert hy3d.launch(root, slot, catalog_path, case, include_obliques=True) == "test"
+    assert hy3d.launch(root, slot, catalog_path, case, include_obliques=True) == "test"
+    assert len(payloads) == 1
+    payload = payloads[0]
+    assert payload["image_url"] == "front.png"
+    assert {row["view"]: row["image_url"] for row in payload["view_images"]} == {
+        "left": "left.png",
+        "back": "back.png",
+        "right": "right.png",
+        "left_front": "front-left.png",
+        "right_front": "front-right.png",
+    }
+    (norm_dir / "front-left.png").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Oblique differs"):
+        hy3d.launch(root, slot, catalog_path, tmp_path / "other", include_obliques=True)
+    assert len(payloads) == 1
 
 
 def test_status_completed_with_failed_result_keeps_error_evidence(
