@@ -1,0 +1,150 @@
+import httpx
+import pytest
+
+from workbench.skills import provider
+from workbench.tripo_workflow import handoff, hy3d, packs
+
+
+def catalog(settings):
+    backend = "fal-ai/fixture/v3.6/image-to-3d"
+    props = {k: {} for k in settings}
+    props["face_count"] = {"type": "integer", "maximum": 2000000}
+    schema = {
+        "servers": [{"url": "https://queue.fal.run"}],
+        "info": {"x-fal-metadata": {"endpointId": backend}},
+        "components": {
+            "schemas": {
+                "Input": {"properties": props},
+                "ViewImage": {
+                    "properties": {"view": {"enum": ["left", "right", "back"]}}
+                },
+            }
+        },
+        "paths": {
+            "/" + backend: {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/Input"}
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    return {
+        "endpoint": {
+            "endpoint_id": hy3d.CATALOG_ID,
+            "metadata": {"status": "active"},
+            "openapi": schema,
+        }
+    }
+
+
+def test_public_route_and_provider_specific_maximum():
+    options = handoff.recipes("head-haired", packs.CARDINALS)
+    tripo = options["tripo-h3.5-4view"]
+    assert tripo["face_target"] == 5000000 and tripo["geometry_quality"] == "Ultra"
+    settings = options["hy3d-3.6"]["settings"]
+    assert settings["face_count"] == 2000000 and settings["texture_resolution"] == "8k"
+    schema = catalog(settings)
+    assert (
+        hy3d.resolve_model(schema, settings, ["left", "right", "back"])
+        == hy3d.CATALOG_ID
+    )
+    with pytest.raises(ValueError, match="live maximum"):
+        hy3d.resolve_model(schema, dict(settings, face_count=5000000), ["left"])
+
+
+def test_ambiguous_post_consumes_grant_and_does_not_retry(tmp_path, monkeypatch):
+    attempted = []
+    grant = tmp_path / "grant.json"
+    packs.write(grant, {"remaining": 1})
+    monkeypatch.setenv(provider.GRANT, str(grant))
+    monkeypatch.setenv("FAL_KEY", "test")
+
+    def timeout(url, **kwargs):
+        attempted.append(url)
+        raise httpx.ReadTimeout("ambiguous")
+
+    monkeypatch.setattr(httpx, "post", timeout)
+    with pytest.raises(RuntimeError, match="Ambiguous"):
+        provider.submit_once("test/image-to-3d", {})
+    with pytest.raises(ValueError, match="cap reached"):
+        provider.submit_once("test/image-to-3d", {})
+    assert attempted == ["https://queue.fal.run/test/image-to-3d"]
+
+
+def test_status_completed_with_failed_result_keeps_error_evidence(
+    tmp_path, monkeypatch
+):
+    packs.write(
+        tmp_path / "request.json",
+        {
+            "slot": "head-clean",
+            "request_id": "test-request",
+            "status_url": "https://queue.fal.run/test/status",
+            "response_url": "https://queue.fal.run/test/result",
+        },
+    )
+
+    def get(url):
+        request = httpx.Request("GET", url)
+        if url.endswith("status"):
+            return httpx.Response(200, json={"status": "COMPLETED"}, request=request)
+        return httpx.Response(
+            403, json={"type": "endpoint_not_priced"}, request=request
+        )
+
+    monkeypatch.setattr(hy3d, "queue_get", get)
+    with pytest.raises(RuntimeError, match="endpoint_not_priced"):
+        hy3d.collect(tmp_path)
+    assert packs.read(tmp_path / "provider-error.json")["http_status"] == 403
+    assert not list(tmp_path.glob("*.glb"))
+
+
+def test_download_is_receipted_and_reopen_uses_local_bytes(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    req = {
+        "slot": "head-haired",
+        "request_id": "synthetic",
+        "status_url": "https://queue.fal.run/t/status",
+        "response_url": "https://queue.fal.run/t/result",
+        "settings": {"face_count": 2000000},
+        "views": list(packs.CARDINALS),
+        "files": {"front.png": "f" * 64},
+    }
+    packs.write(tmp_path / "request.json", req)
+    data = b"glTF" + bytes(64)
+
+    def get(url):
+        body = (
+            {"status": "COMPLETED"}
+            if url.endswith("status")
+            else {
+                "model_glb": {
+                    "url": "https://cdn.example.test/model.glb",
+                    "file_size": len(data),
+                }
+            }
+        )
+        return httpx.Response(200, request=httpx.Request("GET", url), json=body)
+
+    @contextmanager
+    def stream(method, url, **kwargs):
+        assert method == "GET" and not kwargs.get("headers")
+        yield httpx.Response(200, request=httpx.Request(method, url), content=data)
+
+    monkeypatch.setattr(hy3d, "queue_get", get)
+    monkeypatch.setattr(httpx, "stream", stream)
+    assert hy3d.collect(tmp_path) == "downloaded"
+    entry = packs.read(tmp_path / "manifest.json")["candidates"][0]
+    assert entry["job_id"] == "synthetic" and entry["generator"] == "hy3d-3.6"
+    assert entry["sha256"] == packs.sha(tmp_path / entry["file"])
+    monkeypatch.setattr(
+        hy3d, "queue_get", lambda *_: pytest.fail("Repolled completed model")
+    )
+    assert hy3d.collect(tmp_path) == "downloaded"

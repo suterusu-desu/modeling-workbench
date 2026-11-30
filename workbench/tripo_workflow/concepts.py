@@ -39,16 +39,7 @@ def bounds(mask):
     return (xs.start, ys.start, xs.stop, ys.stop)
 
 
-def mount_sheet(native, destination):
-    """Place intact native figure pixels on #C8C8C8 and pad to exactly 16:9."""
-    with Image.open(native) as original:
-        if (
-            original.format != "PNG"
-            or abs(original.width / original.height - 16 / 9) > 0.025
-        ):
-            raise ValueError("Expected a native widescreen PNG")
-        size = original.size
-        p, bg, delta, exterior = matte(original)
+def _studio_pixels(p, bg, delta, exterior):
     # Photographed edge pixels retain their antialiasing. Only the connected
     # studio surround changes; enclosed highlights and sharp clothing stay intact.
     u = np.clip((delta - 7) / 29, 0, 1)
@@ -60,6 +51,20 @@ def mount_sheet(native, destination):
     figure_pixels = ~exterior
     if np.any(replaced[figure_pixels] != p[figure_pixels]):
         raise ValueError("A protected figure pixel changed")
+    return replaced
+
+
+def mount_sheet(native, destination):
+    """Place intact native figure pixels on #C8C8C8 and pad to exactly 16:9."""
+    with Image.open(native) as original:
+        if (
+            original.format != "PNG"
+            or abs(original.width / original.height - 16 / 9) > 0.025
+        ):
+            raise ValueError("Expected a native widescreen PNG")
+        size = original.size
+        p, bg, delta, exterior = matte(original)
+    replaced = _studio_pixels(p, bg, delta, exterior)
     view_boxes = []
     for i in range(3):
         start, end = size[0] * i // 3, size[0] * (i + 1) // 3
@@ -171,4 +176,114 @@ def overview(destination, options, original_body, original_garment):
         "size": list(out.size),
         "sha256": digest(destination),
         "comparison_crown_to_sole_px": h,
+    }
+
+
+def body_observations(source, cell, landmarks):
+    """Measure an upright subject using visible points on the native photograph.
+
+    Cell is a horizontal [left, right) range. Width stations are points inside
+    silhouette runs in original image coordinates. Widths include the clothes.
+    """
+    with Image.open(source) as raw:
+        region = raw.convert("RGB").crop((cell[0], 0, cell[1], raw.height))
+    _, _, difference, _ = matte(region)
+    x0, crown, x1, sole = bounds(difference > 45)
+    chin = landmarks["chin_y"]
+    inseam = landmarks["inseam_y"]
+    trap = landmarks["neck_to_trap_y"]
+    if not crown + 2 < chin <= trap < inseam < sole:
+        raise ValueError("Unordered body landmarks")
+    height = sole - crown
+    head = chin - crown
+    widths = {}
+    for label, (x, y) in landmarks["stations"].items():
+        if not (crown <= y < sole and cell[0] <= x < cell[1]):
+            raise ValueError(f"{label} is outside the figure")
+        inside = ndimage.binary_closing(difference[y] > 24, structure=np.ones(5))
+        spans = np.flatnonzero(np.diff(np.r_[False, inside, False])).reshape(-1, 2)
+        span = next(((int(a), int(b)) for a, b in spans if a <= x - cell[0] < b), None)
+        if span is None:
+            raise ValueError(f"{label} does not cross a measured silhouette")
+        width = span[1] - span[0]
+        widths[label] = {
+            "x": [span[0] + cell[0], span[1] + cell[0]],
+            "y": y,
+            "width_px": width,
+            "fraction_of_height": round(width / height, 6),
+        }
+    return {
+        "image": str(source),
+        "sha256": digest(source),
+        "cell": list(cell),
+        "bbox": [cell[0] + x0, crown, cell[0] + x1, sole],
+        "landmarks": landmarks,
+        "standing_px": height,
+        "head_px": head,
+        "heads": round(height / head, 3),
+        "heads_chin_tolerance_2px": [
+            round(height / (head + 2), 3),
+            round(height / (head - 2), 3),
+        ],
+        "inseam_fraction": round((sole - inseam) / height, 6),
+        "neck_to_trap_fraction_of_head": round((trap - chin) / head, 4),
+        "widths": widths,
+    }
+
+
+def proportion_strip(
+    destination, entries, standing_height=880, *, title="Underlayer proportions"
+):
+    """Mount intact underlayers with equal crown-to-sole height and isotropic scaling."""
+    if len(entries) < 2 or standing_height < 1:
+        raise ValueError("At least two figures and a positive height are required")
+    views = []
+    for name, record in entries:
+        with Image.open(record["image"]) as source:
+            x0, x1 = record["cell"]
+            region = source.convert("RGB").crop((x0, 0, x1, source.height))
+            level = Image.fromarray(_studio_pixels(*matte(region)))
+            l, t, r, b = record["bbox"]
+            crop = level.crop((l - x0, t, r - x0, b))
+        width = round(crop.width * standing_height / crop.height)
+        views.append(
+            (
+                name,
+                record,
+                crop.resize((width, standing_height), Image.Resampling.LANCZOS),
+            )
+        )
+    column = max(im.width for _, _, im in views) + 58
+    margin, top, footer = 35, 109, 92
+    out = Image.new(
+        "RGB",
+        (2 * margin + column * len(views), top + standing_height + footer),
+        "#EBEAE6",
+    )
+    draw = ImageDraw.Draw(out)
+    draw.text((margin, 14), title, font=font(33, True), fill="#202323")
+    for i, (label, record, im) in enumerate(views):
+        x = margin + i * column
+        draw.text((x, 69), label, font=font(23, True), fill="#282A29")
+        draw.rectangle(
+            (x, top - 4, x + column - 10, top + standing_height + 3), fill="#C8C8C8"
+        )
+        out.paste(im, (x + (column - 10 - im.width) // 2, top))
+        draw.text(
+            (x, top + standing_height + 15),
+            f"{record['heads']:.2f} head lengths",
+            font=font(22, True),
+            fill="#252726",
+        )
+    draw.text(
+        (margin, top + standing_height + 52),
+        f"All figures aligned to {standing_height} px from hair crown to boot sole.",
+        font=font(18),
+        fill="#545852",
+    )
+    out.save(destination)
+    return {
+        "sha256": digest(destination),
+        "size": list(out.size),
+        "standing_height_px": standing_height,
     }

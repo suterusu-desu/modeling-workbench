@@ -31,7 +31,15 @@ def add_cli(commands):
             p.add_argument("manifest", type=Path)
             p.add_argument("--seam-mm", type=float)
             continue
-        p.add_argument("slot", choices=SLOTS)
+        if name == "tripo-bakeoff":
+            p.add_argument(
+                "slot",
+                choices=SLOTS,
+                nargs="?",
+                help="Omit to compare all registered slots; accepts <slot>__<generator>.glb or manifest.json in candidates/tripo-v2-inbox",
+            )
+        else:
+            p.add_argument("slot", choices=SLOTS)
         if name == "tripo-pack":
             ops = p.add_subparsers(dest="pack_stage", required=True)
             init = ops.add_parser("init")
@@ -48,8 +56,8 @@ def add_cli(commands):
         if name == "tripo-bakeoff":
             p.add_argument("--references", type=Path)
             p.add_argument("--calibration", type=Path)
-            p.add_argument("--resolution", type=int, default=640)
-            p.add_argument("--samples", type=int, default=16)
+            p.add_argument("--resolution", type=int, default=512)
+            p.add_argument("--samples", type=int, default=48)
 
 
 def execute(args):
@@ -60,9 +68,9 @@ def execute(args):
 
         return ingest_batch(args.root, args.manifest, seam_mm=args.seam_mm)
     if args.cmd == "tripo-bakeoff":
-        from .bakeoff import bakeoff
+        from .bakeoff import run_bakeoff
 
-        return bakeoff(
+        return run_bakeoff(
             args.root,
             args.slot,
             references=args.references,

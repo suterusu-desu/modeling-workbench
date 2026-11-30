@@ -14,6 +14,7 @@ dependencies = ["mcp>=1.12,<2", "Pillow>=11,<13", "httpx>=0.27,<1", "filelock>=3
 
 [project.optional-dependencies]
 tripo-workflow = ["numpy>=1.26", "scipy>=1.12", "opencv-python-headless>=4.9"]
+fal-hy3d = ["fal-client>=1.0,<2"]
 hair-author = ["numpy>=1.26", "scipy>=1.12", "embreex>=2.17", "opencv-python-headless>=4.9"]
 sculpt = ["numpy", "scipy", "scikit-image", "Pillow", "matplotlib", "fal-client"]
 blockout = ["numpy", "scipy", "scikit-image", "Pillow", "opencv-python-headless>=4.9,<5", "torch", "torchvision", "lpips", "fal-client", "plyfile", "trimesh"]

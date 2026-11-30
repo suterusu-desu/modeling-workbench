@@ -191,7 +191,68 @@ def contours(a, b, ma, mb):
     return rgb
 
 
-def gallery(stage, slot, photoset, candidates, resolution):
+def qualified_pack_plates(root, slot, resolution):
+    """Use the exact QA-accepted inputs to measure reconstruction separately from concept drift."""
+    from .landmarks import matte
+
+    folder = packs.pack(root, slot)
+    qa_file = folder / "qa.json"
+    if not qa_file.is_file():
+        return {}, {}
+    qa = packs.read(qa_file)
+    if not qa.get("passed"):
+        return {}, {}
+    norm_file = folder / "normalization.json"
+    if qa["normalization_sha256"] != packs.sha(norm_file):
+        raise ValueError("The qualified normalization receipt changed")
+    records = packs.read(norm_file)["views"]
+    photos = {}
+    provenance = {}
+    frontal = records["front"]["after"]
+    for name, stem in PHOTO.items():
+        if stem not in qa["normalized_sha256"]:
+            continue
+        rec = records[stem]
+        file = folder / "normalized" / (stem + ".png")
+        if (
+            packs.sha(file) != qa["normalized_sha256"][stem]
+            or rec["normalized_sha256"] != qa["normalized_sha256"][stem]
+        ):
+            raise ValueError("The QA-approved source pack changed")
+        with Image.open(file) as image:
+            rgb = image.convert("RGB")
+        _, mask = matte(np.asarray(rgb))
+        if slot.startswith("head-") and "chin" in frontal:
+            crown = rec["after"]["crown"][1]
+            chin = rec["after"].get(
+                "chin", [0, crown + frontal["chin"][1] - frontal["crown"][1]]
+            )[1]
+            side = round((chin - crown) / 0.74)
+            y = round(crown - side * 0.07)
+            x = round((rgb.width - side) / 2)
+        else:
+            side = max(rgb.size)
+            x = (rgb.width - side) // 2
+            y = (rgb.height - side) // 2
+        crop = (x, y, x + side, y + side)
+        canvas = Image.new("RGB", (side, side), "#cccccc")
+        canvas.paste(rgb, (-x, -y))
+        photos[name] = (
+            canvas.resize((resolution, resolution), Image.Resampling.LANCZOS),
+            Image.fromarray(mask)
+            .crop(crop)
+            .resize((resolution, resolution), Image.Resampling.NEAREST)
+            .convert("L"),
+        )
+        provenance[name] = {
+            "source": workspace.relative(root, file),
+            "sha256": qa["normalized_sha256"][stem],
+            "crop": list(crop),
+        }
+    return photos, provenance
+
+
+def gallery(stage, slot, photoset, candidates, resolution, verified_pack):
     tile = min(220, resolution)
     labelw = 205
     rows = []
@@ -230,6 +291,12 @@ def gallery(stage, slot, photoset, candidates, resolution):
         [photo[n][0] if n in photo else None for n in VIEWS],
         native=True,
     )
+    if verified_pack:
+        row(
+            "QA-approved normalized input",
+            [verified_pack[n][0] if n in verified_pack else None for n in VIEWS],
+            native=True,
+        )
     groups = []
     for rec, path, receipt in candidates:
         label = rec["generator"] + " / " + rec["sha256"][:9]
@@ -251,6 +318,32 @@ def gallery(stage, slot, photoset, candidates, resolution):
             ],
             native=True,
         )
+        if verified_pack:
+            row(
+                "Approved input | " + label,
+                [
+                    split(verified_pack[n][0], colored[n][0])
+                    if n in verified_pack
+                    else None
+                    for n in VIEWS
+                ],
+                native=True,
+            )
+            row(
+                "Approved input / " + label + " outline",
+                [
+                    contours(
+                        verified_pack[n][0],
+                        colored[n][0],
+                        verified_pack[n][1],
+                        colored[n][1],
+                    )
+                    if is_profile(n) and n in verified_pack
+                    else None
+                    for n in VIEWS
+                ],
+                native=True,
+            )
         groups.append((label, colored))
         links.append((label, path, receipt))
     for (la, a), (lb, b) in itertools.combinations(groups, 2):
@@ -352,8 +445,12 @@ def bakeoff(
             n: reference_plate(path, slot, crops.get(n), resolution)
             for n, path in refs.items()
         }
+        verified_pack, pack_provenance = qualified_pack_plates(root, slot, resolution)
+        from ..skin_maps import inspect as inspect_materials
+
         inputs = {
             "slot": slot,
+            "approved_source_pack": pack_provenance,
             "resolution": resolution,
             "samples": samples,
             "photos": {
@@ -370,6 +467,13 @@ def bakeoff(
                     "sha256": rec["sha256"],
                     "generator": rec["generator"],
                     "model": rec["model"],
+                    "mesh_objects": rec["native"]["objects"],
+                    "triangles": sum(
+                        obj["triangles"] for obj in rec["native"]["objects"]
+                    ),
+                    "materials": inspect_materials(
+                        workspace.local(root, rec["source"])
+                    ),
                     "settings": rec["settings"],
                     "photography": workspace.relative(root, path / "photography.json"),
                 }
@@ -384,7 +488,7 @@ def bakeoff(
                 stage = Path(tmp) / "review"
                 stage.mkdir()
                 missing, links, derivatives = gallery(
-                    stage, slot, plates, batch, resolution
+                    stage, slot, plates, batch, resolution, verified_pack
                 )
                 receipt = {
                     **inputs,
@@ -402,6 +506,18 @@ def bakeoff(
                     )
                     cards.append(
                         f"<p><b>{esc(label)}</b> · {esc(proof['framing'])}<br>{anchors}</p>"
+                    )
+                for raw in inputs["candidates"]:
+                    dimensions = sorted(
+                        {
+                            f"{role} {mat[role]['width']}×{mat[role]['height']}"
+                            for mat in raw["materials"]
+                            for role in ("base_color", "normal")
+                            if (mat.get(role) or {}).get("width")
+                        }
+                    )
+                    cards.append(
+                        f"<p><b>{esc(raw['generator'])}</b> · {raw['triangles']:,} native triangles · {len(raw['mesh_objects'])} mesh objects · {esc(', '.join(dimensions) or 'No verified base-color or normal map')}</p>"
                     )
                 for label, files in derivatives.items():
                     anchors = " ".join(
@@ -443,3 +559,211 @@ def bakeoff(
             "receipt": str(out / "receipt.json"),
             "candidates": len(batch),
         }
+
+
+def signature(rgb, mask):
+    """A scale-independent cardinal plate with broad colour and silhouette evidence."""
+    import cv2
+
+    y, x = np.nonzero(mask)
+    if len(x) < 24:
+        raise ValueError("Empty camera-registration plate")
+    box = np.s_[y.min() : y.max() + 1, x.min() : x.max() + 1]
+    thumb = cv2.resize(rgb[box], (64, 80), interpolation=cv2.INTER_AREA)
+    silhouette = (
+        cv2.resize(mask[box].astype("f4"), (64, 80), interpolation=cv2.INTER_AREA) > 0.5
+    )
+    low = cv2.GaussianBlur(thumb, (0, 0), 1.8).astype("f4") / 255
+    from scipy.ndimage import gaussian_filter1d
+
+    # A profile's projecting nose and chin disambiguate a cropped bust whose
+    # shoulder contour disagrees with a tight head-and-neck reference.
+    top = int(y.min())
+    h = int(np.ptp(y))
+    rows = np.arange(top + int(0.25 * h), top + int(0.68 * h))
+    window = max(1, round(0.1 * h))
+    relief = []
+    for side in (mask, np.fliplr(mask)):
+        edge = gaussian_filter1d(
+            np.argmax(side, axis=1).astype(float), max(0.7, h * 0.009)
+        )
+        outward = (edge[rows - window] + edge[rows + window]) * 0.5 - edge[rows]
+        relief.append(float(np.quantile(outward, 0.93)) / h)
+    return low, silhouette, relief[0] - relief[1]
+
+
+def cardinal_scores(refs, rendered):
+    def distance(a, b):
+        ac, am, ad = a
+        bc, bm, bd = b
+        common = am & bm
+        if not common.any():
+            return 2.0
+        silhouette = 1 - common.sum() / (am | bm).sum()
+        residual = ac[common] - bc[common]
+        return (
+            silhouette
+            + np.abs(residual - np.median(residual, axis=0)).mean()
+            + 3.0 * abs(ad - bd)
+        )
+
+    return [
+        float(np.mean([distance(refs[i], rendered[(i + k) % 4]) for i in range(4)]))
+        for k in range(4)
+    ]
+
+
+def measure_head_frame(root, slot, rec, raw_cache):
+    """Measure cardinal orientation from all four pack views and rim-to-chin height in projection."""
+    from .landmarks import detect, matte
+
+    folder = packs.pack(root, slot)
+    norm = packs.read(folder / "normalization.json")
+    ref = []
+    for view in ("front", "left", "back", "right"):
+        img = folder / "normalized" / (view + ".png")
+        if packs.sha(img) != norm["views"][view]["normalized_sha256"]:
+            raise ValueError("Changed normalized registration reference")
+        with Image.open(img) as src:
+            rgb = np.asarray(
+                src.convert("RGB").resize((256, 256), Image.Resampling.LANCZOS)
+            )
+        _, mask = matte(rgb)
+        ref.append(signature(rgb, mask))
+    # Four cardinal views of the unaltered import resolve a rotated export before final photography.
+    probe, doc = raw_photo(root, rec, {}, 256, 4, raw_cache)
+    ring = ("front", "left-profile", "back", "right-profile")
+    plates = []
+    for name in ring:
+        rgb, alpha = plate(probe / (name + "-overcast.png"))
+        plates.append((np.asarray(rgb), np.asarray(alpha) > 127))
+    scores = cardinal_scores(ref, [signature(*p) for p in plates])
+    turn = int(np.argmin(scores))
+    world = np.asarray(doc["views"][ring[turn]]["matrix_world"])
+    forward = world[:3, 2]
+    up = world[:3, 1]
+    center = np.array(doc["center_m"])
+    span = doc["views"]["front"]["ortho_span_m"]
+    height = doc["resolution"]
+    chins = []
+    crowns = []
+    observations = {}
+    shifts = []
+    for i, name in ((0, "front"), (1, "left"), (3, "right")):
+        j = (turn + i) % 4
+        rgb, mask = plates[j]
+        points = detect(rgb, mask, name)
+        yy, xx = np.nonzero(mask)
+        crown = float(np.quantile(yy, 0.001))
+        crowns.append(crown)
+        if "chin" in points:
+            chins.append(float(points["chin"][1]))
+        # Mid-skull silhouette, above the neck and shoulders, determines the transverse centre.
+        band = xx[(yy >= crown + 0.23 * np.ptp(yy)) & (yy <= crown + 0.55 * np.ptp(yy))]
+        midpoint = (np.quantile(band, 0.003) + np.quantile(band, 0.997)) * 0.5
+        axis = np.asarray(doc["views"][ring[j]]["matrix_world"])[:3, 0]
+        shifts.append(axis * ((midpoint + 0.5) / height - 0.5) * span)
+        observations[name] = {
+            "probe_view": ring[j],
+            "crown_y_px": crown,
+            "landmarks": points,
+            "silhouette_center_x_px": float(midpoint),
+        }
+    if not chins:
+        raise ValueError(
+            "No visible chin landmark for registration. Supply an explicit camera calibration."
+        )
+    crown_y = float(np.median(crowns))
+    chin_y = float(np.median(chins))
+    if chin_y - crown_y < height * 0.2:
+        raise ValueError(
+            "Degenerate registered head height; supply explicit camera calibration"
+        )
+    center += shifts[0] + (shifts[1] + shifts[2]) * 0.5
+
+    def at_y(py):
+        return (center + up * (0.5 - (py + 0.5) / height) * span).tolist()
+
+    settings = {
+        "front": forward.tolist(),
+        "up": up.tolist(),
+        "crown": at_y(crown_y),
+        "chin": at_y(chin_y),
+    }
+    return settings, {
+        "probe": workspace.relative(root, probe / "photography.json"),
+        "orientation_scores": dict(zip(ring, scores, strict=True)),
+        "selected_front": ring[turn],
+        "runner_up_gap": float(sorted(scores)[1] - min(scores)),
+        "observations": observations,
+        "chin_range_px": float(np.ptp(chins)),
+        "source_bounds": rec["native"]["bounds"],
+        "camera": settings,
+    }
+
+
+def run_bakeoff(
+    root, slot=None, *, references=None, calibration=None, resolution=512, samples=48
+):
+    """Discover and register raw drops, reuse calibrated v1 controls, then photograph the requested slots."""
+    from .ingest import discover_inbox
+
+    root = Path(root).resolve(strict=True)
+    ingestion, _ = discover_inbox(root)
+    records = (
+        workspace.read(root).get("tripo_bakeoff", {}).get("candidates", {}).values()
+    )
+    if slot is not None:
+        slots = [slot]
+    else:
+        slots = sorted({r["slot"] for r in records})
+    if (references or calibration) and len(slots) != 1:
+        raise ValueError(
+            "Specify one slot when overriding reference or calibration files"
+        )
+    cache = workspace.local(root, AREA + "/raw-photography")
+    cache.mkdir(exist_ok=True, parents=True)
+    reviews = {}
+    for subject in slots:
+        baseline = workspace.local(
+            root, AREA + "/v1-control/" + subject + "-calibration.json"
+        )
+        conf = packs.read(baseline) if baseline.exists() else {}
+        changes = mapping(root, calibration)
+        if set(changes) - {"candidates", "reference_crops"}:
+            raise ValueError("Unknown calibration keys")
+        for k, v in changes.items():
+            conf[k] = {**conf.get(k, {}), **v}
+        cameras = conf.setdefault("candidates", {})
+        measurements = {}
+        for rec in records:
+            if rec["slot"] != subject or any(
+                k in cameras for k in (rec["id"], rec["sha256"], rec["generator"])
+            ):
+                continue
+            if (
+                subject.startswith("head-")
+                and (packs.pack(root, subject) / "normalization.json").is_file()
+            ):
+                with FileLock(
+                    str(cache / (".raw-" + rec["sha256"] + ".lock")), timeout=180
+                ):
+                    cameras[rec["id"]], measurements[rec["id"]] = measure_head_frame(
+                        root, subject, rec, cache
+                    )
+        review = bakeoff(
+            root,
+            subject,
+            references=references,
+            calibration=conf,
+            resolution=resolution,
+            samples=samples,
+        )
+        if measurements:
+            file = Path(review["receipt"]).parent / "registration.json"
+            packs.write(file, measurements)
+            review["registration"] = str(file)
+        reviews[subject] = review
+    if slot is not None:
+        return reviews[slot]
+    return {"inbox": ingestion, "reviews": reviews}

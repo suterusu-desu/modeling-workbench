@@ -59,6 +59,39 @@ def result(handle):
         ) from None
 
 
+def submit_once(endpoint, arguments, *, on_reserved=None):
+    """Send one queue POST. Count ambiguous failures without SDK transport retries."""
+    import re
+
+    import httpx
+
+    if not re.fullmatch(r"[a-z0-9._-]+(?:/[a-z0-9._-]+)+", endpoint):
+        raise ValueError("Invalid fal queue endpoint")
+    reserve()
+    if on_reserved is not None:
+        on_reserved()
+    try:
+        response = httpx.post(
+            "https://queue.fal.run/" + endpoint,
+            headers={"Authorization": "Key " + os.environ["FAL_KEY"]},
+            json=arguments,
+            timeout=120,
+        )
+        response.raise_for_status()
+        data = response.json()
+        return {
+            name: data[name] for name in ("request_id", "status_url", "response_url")
+        }
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(
+            f"fal queue POST returned HTTP {exc.response.status_code}"
+        ) from None
+    except (httpx.HTTPError, ValueError, KeyError):
+        raise RuntimeError(
+            "Ambiguous fal queue submission. Reconcile provider history."
+        ) from None
+
+
 def upload(path):
     try:
         return client().upload_file(path)

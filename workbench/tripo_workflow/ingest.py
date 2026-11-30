@@ -174,6 +174,7 @@ def validate_entry(item, base, root):
         "settings",
         "sha256",
         "recipe",
+        "project_recipe",
         "job_id",
     }
     if set(item) - allowed:
@@ -227,8 +228,16 @@ def validate_entry(item, base, root):
         for k in ("slot", "generator", "model", "settings", "job_id")
         if k in item
     }
-    if "recipe" in item:
-        recipe = inbox_file(base, item["recipe"], ".json")
+    if "recipe" in item or "project_recipe" in item:
+        if "project_recipe" in item:
+            if "recipe" in item:
+                raise ValueError("Choose one recipe location")
+            recipe = workspace.local(root, item["project_recipe"])
+            handoff = root / "turnaround/tripo-v2/studio-upload"
+            if recipe.parent.parent != handoff or recipe.name != "recipe.json":
+                raise ValueError("Expected the published slot handoff recipe")
+        else:
+            recipe = inbox_file(base, item["recipe"], ".json")
         document = json.loads(recipe.read_text(encoding="utf8"))
         if (
             not isinstance(document, dict)
@@ -254,6 +263,10 @@ def ingest_batch(root, manifest, *, seam_mm=None):
         path = root / path
     path = path.resolve(strict=True)
     blob = path.read_bytes()
+    return _ingest_document(root, path.parent, blob, seam_mm)
+
+
+def _ingest_document(root, base_inputs, blob, seam_mm):
     doc = json.loads(blob)
     if (
         doc.get("format") != "tripo-inbox/1"
@@ -266,7 +279,7 @@ def ingest_batch(root, manifest, *, seam_mm=None):
     ):
         raise ValueError("Seam distance must be a positive number of millimetres")
     manifest_sha = hashlib.sha256(blob).hexdigest()
-    entries = [validate_entry(e, path.parent, root) for e in doc["candidates"]]
+    entries = [validate_entry(e, base_inputs, root) for e in doc["candidates"]]
     workspace.read(root)
     base = workspace.local(root, AREA)
     base.mkdir(parents=True, exist_ok=True)
@@ -348,3 +361,82 @@ def ingest_batch(root, manifest, *, seam_mm=None):
             registry.setdefault("candidates", {}).update(additions)
             registry.setdefault("batches", {})[manifest_sha] = receipt
         return receipt
+
+
+def discover_inbox(root):
+    """Consume a manifest and unambiguously named raw exports without editing the drop."""
+    root = Path(root).resolve(strict=True)
+    inbox = workspace.local(root, "candidates/tripo-v2-inbox")
+    if not inbox.is_dir():
+        return None, []
+    entries = []
+    for control in sorted(inbox.rglob("manifest.json")):
+        if control.resolve() != control:
+            raise ValueError("Redirected Tripo inbox manifest")
+        doc = json.loads(control.read_bytes())
+        if doc.get("format") != "tripo-inbox/1" or not isinstance(
+            doc.get("candidates"), list
+        ):
+            raise ValueError("Invalid Tripo inbox manifest: " + str(control.name))
+        for source_entry in doc["candidates"]:
+            e = dict(source_entry)
+            e["file"] = (
+                inbox_file(control.parent, e.get("file"), ".glb")
+                .relative_to(inbox)
+                .as_posix()
+            )
+            if "recipe" in e:
+                e["recipe"] = (
+                    inbox_file(control.parent, e["recipe"], ".json")
+                    .relative_to(inbox)
+                    .as_posix()
+                )
+            entries.append(e)
+    listed = set()
+    for e in entries:
+        name = e.get("file")
+        path = inbox_file(inbox, name, ".glb")
+        if path in listed:
+            raise ValueError(f"Ambiguous duplicate inbox declaration for {name}")
+        listed.add(path)
+    for path in sorted(inbox.rglob("*")):
+        if (
+            not path.is_file()
+            or path.suffix.lower() != ".glb"
+            or path.resolve() in listed
+        ):
+            continue
+        match = re.fullmatch(
+            r"([a-z0-9-]+)__(tripo-h3\.5-[34]view|hy3d-3\.6)", path.stem
+        )
+        if not match or match[1] not in SLOTS:
+            raise ValueError(
+                f"Ambiguous inbox file {path.name}. Use <slot>__<generator>.glb or declare its provenance in manifest.json"
+            )
+        slot, tag = match.groups()
+        count = 3 if tag == "tripo-h3.5-3view" else 4
+        item = {
+            "file": path.relative_to(inbox).as_posix(),
+            "generator": tag,
+            "slot": slot,
+            "model": "Hy3D 3.6" if tag == "hy3d-3.6" else "Tripo H3.5 Preview",
+            "settings": {
+                "views": count,
+                "provenance": "Slot, model and view count declared by export filename. Other executed settings unreported.",
+            },
+        }
+        name = slot + "-3view" if count == 3 else slot
+        recipe = root / "turnaround/tripo-v2/studio-upload" / name / "recipe.json"
+        if recipe.is_file():
+            item["project_recipe"] = workspace.relative(root, recipe)
+        entries.append(item)
+    if not entries:
+        return None, []
+    blob = json.dumps(
+        {"format": "tripo-inbox/1", "candidates": entries},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return _ingest_document(root, inbox, blob, None), sorted(
+        {r["slot"] for r in entries}
+    )

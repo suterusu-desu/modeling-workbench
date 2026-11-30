@@ -210,3 +210,57 @@ def test_native_seam_and_matched_overcast_clay(tmp_path):
         bakeoff.bakeoff(
             root, "head-clean", calibration=settings, resolution=112, samples=3
         )
+
+
+def test_one_command_discovers_drops_and_rejects_ambiguous_extra(tmp_path, monkeypatch):
+    import argparse
+
+    from workbench.tripo_workflow import commands
+
+    root, _, raw = case(tmp_path)
+    inbox = root / "candidates/tripo-v2-inbox"
+    inbox.mkdir(parents=True)
+    dest = inbox / "head-clean__tripo-h3.5-4view.glb"
+    dest.write_bytes(raw.read_bytes())
+    other = inbox / "model.glb"
+    other.write_bytes(raw.read_bytes())
+    monkeypatch.setattr(
+        blender, "run", lambda *a, **kw: {"objects": [{"triangles": 4}], "images": []}
+    )
+    before = workspace.read(root)
+    with pytest.raises(ValueError, match="Ambiguous inbox file"):
+        bakeoff.run_bakeoff(root)
+    assert workspace.read(root) == before
+    manifest(inbox, [dict(entry(other, "hy3d-3.6"), job_id="receipt-001")]).rename(
+        inbox / "manifest.json"
+    )
+    monkeypatch.setattr(
+        bakeoff,
+        "bakeoff",
+        lambda root, slot, **opts: {"slot": slot, "resolution": opts["resolution"]},
+    )
+    parser = argparse.ArgumentParser()
+    commands.add_cli(parser.add_subparsers(dest="cmd"))
+    reply = commands.execute(parser.parse_args(["tripo-bakeoff", str(root)]))
+    assert reply["reviews"] == {"head-clean": {"slot": "head-clean", "resolution": 512}}
+    registry = workspace.read(root)
+    candidates = list(registry["tripo_bakeoff"]["candidates"].values())
+    assert {r["generator"] for r in candidates} == {"tripo-h3.5-4view", "hy3d-3.6"}
+    assert next(r["job_id"] for r in candidates if "job_id" in r) == "receipt-001"
+    assert commands.execute(parser.parse_args(["tripo-bakeoff", str(root)])) == reply
+    assert workspace.read(root) == registry
+
+
+def test_cardinal_registration_resolves_quarter_turn():
+    refs = []
+    for k in range(4):
+        m = np.zeros((70, 70), bool)
+        m[6:64, 18 + 3 * k : 53] = True
+        m[18 + 5 * k : 25 + 5 * k, 9:25] = True
+        rgb = np.full((*m.shape, 3), 204, np.uint8)
+        rgb[m] = 70
+        rgb[23 + 2 * k : 30 + 2 * k, 26:42] = 140
+        refs.append(bakeoff.signature(rgb, m))
+    camera_order = refs[1:] + refs[:1]
+    scores = bakeoff.cardinal_scores(refs, camera_order)
+    assert np.argmin(scores) == 3 and scores[3] == 0
