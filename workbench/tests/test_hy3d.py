@@ -68,6 +68,114 @@ def test_public_route_and_provider_specific_maximum():
         hy3d.resolve_model(schema, dict(settings, face_count=5000000), ["left"])
 
 
+def test_released_bare_head_obliques_are_hash_bound_to_turnaround(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "turnaround" / "study" / "head-clean"
+    (folder / "candidate").mkdir(parents=True)
+    release = folder / "release.json"
+    hashes = {}
+    for name in (*packs.CARDINALS, "front-left", "front-right"):
+        path = folder / "candidate" / (name + ".png")
+        path.write_bytes(name.encode())
+        hashes[name] = packs.sha(path)
+    packs.write(
+        release,
+        {
+            "source_origin": "original-art",
+            "reference_pack": "turnaround/study/head-clean",
+            "upload_sha256": hashes,
+        },
+    )
+    monkeypatch.setattr(hy3d, "_submit_views", lambda *args: args)
+    job = hy3d.launch_released(tmp_path, release, None, None, include_obliques=True)
+    assert job[4]["left_front"].name == "front-left.png"
+    assert job[4]["right_front"].name == "front-right.png"
+    assert job[6]["source_origin"] == "original-art"
+    (folder / "candidate" / "front-right.png").write_bytes(b"replacement")
+    with pytest.raises(ValueError, match="Changed or redirected"):
+        hy3d.launch_released(tmp_path, release, None, None, include_obliques=True)
+    packs.write(release, {"source_origin": "metahuman"})
+    with pytest.raises(ValueError, match="original-art"):
+        hy3d.launch_released(tmp_path, release, None, None, include_obliques=True)
+
+
+def test_geometry_and_lighter_texture_overrides_respect_schema(tmp_path, monkeypatch):
+    folder = tmp_path / "turnaround" / "study" / "head-clean"
+    (folder / "candidate").mkdir(parents=True)
+    release = folder / "release.json"
+    hashes = {}
+    for name in (*packs.CARDINALS, "front-left", "front-right"):
+        path = folder / "candidate" / (name + ".png")
+        path.write_bytes(name.encode())
+        hashes[name] = packs.sha(path)
+    packs.write(
+        release,
+        {
+            "source_origin": "original-art",
+            "reference_pack": "turnaround/study/head-clean",
+            "upload_sha256": hashes,
+        },
+    )
+    monkeypatch.setattr(hy3d, "_submit_views", lambda *args: args)
+    geom_job = hy3d.launch_released(
+        tmp_path,
+        release,
+        None,
+        None,
+        include_obliques=True,
+        generate_type="Geometry",
+    )
+    assert geom_job[3] == {
+        "generate_type": "Geometry",
+        "face_count": 2000000,
+        "face_strict_mode": False,
+    }
+    schema = catalog(handoff.recipes("head-clean", packs.CARDINALS)["hy3d-3.6"]["settings"])
+    schema["endpoint"]["openapi"]["components"]["schemas"]["Input"]["properties"][
+        "generate_type"
+    ] = {"enum": ["Normal", "Geometry"]}
+    schema["endpoint"]["openapi"]["components"]["schemas"]["Input"]["properties"][
+        "texture_resolution"
+    ] = {"enum": ["2k", "4k", "8k"]}
+    schema["endpoint"]["openapi"]["components"]["schemas"]["Input"]["properties"][
+        "texture_format"
+    ] = {"enum": ["png", "jpeg", "jpg", "webp"]}
+    assert (
+        hy3d.resolve_model(
+            schema, geom_job[3], ["left", "right", "back", "left_front", "right_front"]
+        )
+        == hy3d.CATALOG_ID
+    )
+    light_job = hy3d.launch_released(
+        tmp_path,
+        release,
+        None,
+        None,
+        include_obliques=True,
+        texture_resolution="4k",
+        texture_format="jpeg",
+    )
+    assert light_job[3]["texture_resolution"] == "4k"
+    assert light_job[3]["texture_format"] == "jpeg"
+    assert (
+        hy3d.resolve_model(
+            schema, light_job[3], ["left", "right", "back", "left_front", "right_front"]
+        )
+        == hy3d.CATALOG_ID
+    )
+    with pytest.raises(ValueError, match="Geometry mode"):
+        hy3d.launch_released(
+            tmp_path,
+            release,
+            None,
+            None,
+            include_obliques=True,
+            generate_type="Geometry",
+            texture_resolution="4k",
+        )
+
+
 def test_ambiguous_post_consumes_grant_and_does_not_retry(tmp_path, monkeypatch):
     attempted = []
     grant = tmp_path / "grant.json"

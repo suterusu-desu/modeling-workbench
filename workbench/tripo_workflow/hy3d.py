@@ -30,6 +30,8 @@ def resolve_model(catalog, settings, views):
     if settings["face_count"] != props["face_count"]["maximum"]:
         raise ValueError("Requested face count differs from the live maximum")
     for key, value in settings.items():
+        if key not in props:
+            raise ValueError("Unsupported model option: " + key)
         if "enum" in props[key] and value not in props[key]["enum"]:
             raise ValueError("Unsupported model option: " + key)
     if not set(views) <= set(schemas["ViewImage"]["properties"]["view"]["enum"]):
@@ -39,7 +41,38 @@ def resolve_model(catalog, settings, views):
     return model["endpoint_id"]
 
 
-def launch(root, slot, catalog_path, directory, *, include_obliques=False):
+def _apply_overrides(
+    base, *, generate_type=None, texture_resolution=None, texture_format=None
+):
+    args = dict(base)
+    if generate_type is not None:
+        args["generate_type"] = generate_type
+    if args.get("generate_type") == "Geometry":
+        if texture_resolution is not None or texture_format is not None:
+            raise ValueError("Geometry mode does not accept texture overrides")
+        return {
+            k: args[k]
+            for k in ("generate_type", "face_count", "face_strict_mode")
+            if k in args
+        }
+    if texture_resolution is not None:
+        args["texture_resolution"] = texture_resolution
+    if texture_format is not None:
+        args["texture_format"] = texture_format
+    return args
+
+
+def launch(
+    root,
+    slot,
+    catalog_path,
+    directory,
+    *,
+    include_obliques=False,
+    generate_type=None,
+    texture_resolution=None,
+    texture_format=None,
+):
     """An existing receipt is recoverable. A pending POST is never repeated."""
     folder = packs.pack(root, slot)
     bundle = packs.workfile(packs.area(root), "studio-upload/" + slot)
@@ -65,9 +98,14 @@ def launch(root, slot, catalog_path, directory, *, include_obliques=False):
             "Submitted views differ from approved originals or normalized pixels"
         )
     variant = recipe["providers"]["hy3d-3.6"]
-    args = variant["settings"]
     if variant != recipes(slot, cards)["hy3d-3.6"]:
         raise ValueError("Unexpected Hy3D recipe")
+    args = _apply_overrides(
+        variant["settings"],
+        generate_type=generate_type,
+        texture_resolution=texture_resolution,
+        texture_format=texture_format,
+    )
     paths = {view: bundle / (view + ".png") for view in cards}
     if include_obliques:
         if slot != "head-haired":
@@ -90,6 +128,71 @@ def launch(root, slot, catalog_path, directory, *, include_obliques=False):
                 raise ValueError("Oblique differs from its approved reference: " + name)
             paths[view] = path
             actual[path.name] = digest
+    return _submit_views(
+        slot,
+        catalog_path,
+        directory,
+        args,
+        paths,
+        actual,
+        {"recipe_sha256": packs.sha(bundle / "recipe.json")},
+    )
+
+
+def launch_released(
+    root,
+    release_path,
+    catalog_path,
+    directory,
+    *,
+    include_obliques,
+    generate_type=None,
+    texture_resolution=None,
+    texture_format=None,
+):
+    """Use a hash-pinned release of an original-art head pack in turnaround."""
+    release_path = Path(release_path).resolve(strict=True)
+    root = Path(root).resolve(strict=True)
+    release = packs.read(release_path)
+    folder = release_path.parent
+    if (
+        not folder.is_relative_to(root / "turnaround")
+        or release.get("source_origin") != "original-art"
+        or folder.name != "head-clean"
+        or release.get("reference_pack") != folder.relative_to(root).as_posix()
+    ):
+        raise ValueError("Expected a released original-art bare head in turnaround")
+    slot = "head-clean"
+    names = {name: name for name in packs.CARDINALS}
+    if include_obliques:
+        names.update(left_front="front-left", right_front="front-right")
+    paths, actual = {}, {}
+    for view, name in names.items():
+        path = folder / "candidate" / (name + ".png")
+        if path.resolve(strict=True) != path or packs.sha(path) != release[
+            "upload_sha256"
+        ].get(name):
+            raise ValueError("Changed or redirected released view: " + name)
+        paths[view] = path
+        actual[path.name] = release["upload_sha256"][name]
+    args = _apply_overrides(
+        recipes(slot, list(packs.CARDINALS))["hy3d-3.6"]["settings"],
+        generate_type=generate_type,
+        texture_resolution=texture_resolution,
+        texture_format=texture_format,
+    )
+    return _submit_views(
+        slot,
+        catalog_path,
+        directory,
+        args,
+        paths,
+        actual,
+        {"source_origin": "original-art", "release_sha256": packs.sha(release_path)},
+    )
+
+
+def _submit_views(slot, catalog_path, directory, args, paths, actual, provenance):
     route = resolve_model(
         packs.read(catalog_path), args, [v for v in paths if v != "front"]
     )
@@ -130,7 +233,7 @@ def launch(root, slot, catalog_path, directory, *, include_obliques=False):
             "views": list(paths),
             "view_files": {view: path.name for view, path in paths.items()},
             "catalog_sha256": packs.sha(catalog_path),
-            "recipe_sha256": packs.sha(bundle / "recipe.json"),
+            **provenance,
             "state": "submitting",
         }
         ticket = provider.submit_once(
