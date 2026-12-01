@@ -19,6 +19,7 @@ def main():
             "coverage",
             "qualify",
             "render",
+            "alignment",
             "review",
         ),
     )
@@ -39,7 +40,17 @@ def main():
     elif args.stage == "skin":
         from ..metahuman.portrait_projection import project_skin
 
-        project_skin(root)
+        import json
+
+        if (
+            json.loads((root / "case.json").read_text()).get("polish_profile")
+            == "damp-sweep"
+        ):
+            from ..metahuman.portrait_polish import maps
+
+            maps(root)
+        else:
+            project_skin(root)
     elif args.stage == "face":
         from ..metahuman.finalist_bristles import build
 
@@ -78,6 +89,34 @@ def main():
 
         repair(root, folder="ridge")
         export(root, folder="ridge")
+        from ..tripo_workflow import packs
+
+        cfg = packs.read(root / "case.json")
+        if cfg.get("polish_profile") == "damp-sweep":
+            from ..trials import run_native
+
+            run_native(
+                None,
+                "from workbench.metahuman.eye_clearance_audit import reopened_sweep; reopened_sweep(sys.argv[-2], destination=sys.argv[-1], archived_poses=('neutral','blink','speech','jaw-open','head-turn-35'))",
+                [cfg["floor"], root],
+            )
+    elif args.stage == "alignment":
+        from ..trials import run_native
+        from .split_registration import audit, review
+
+        report = audit(root)
+        accepted = [view for view, row in report.items() if row["accepted"]]
+        if accepted:
+            run_native(
+                None,
+                "from workbench.hair_author.finalist_studio import render; render(sys.argv[sys.argv.index('--')+1],sys.argv[sys.argv.index('--')+2:],stage='ridge',camera_set='face-cameras.json',destination='face-camera')",
+                [root, *accepted],
+                threads=8,
+                timeout=420,
+                progress_dir=root / "face-camera/studio",
+                stall_timeout=150,
+            )
+        review(root)
     elif args.stage == "render":
         from ..trials import run_native
 

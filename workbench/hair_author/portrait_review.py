@@ -44,7 +44,10 @@ def publish(root):
     d = root / "plates"
     d.mkdir(exist_ok=True)
     new = root / "ridge/studio"
-    old = Path(cfg["previous"]) / "artist/studio"
+    polish = cfg.get("polish_profile") == "damp-sweep"
+    prior = "v4" if polish else "v3"
+    version = "V5" if polish else "V4"
+    old = Path(cfg["previous"]) / ("ridge/studio" if polish else "artist/studio")
     cams = packs.read(root / "studio-cameras.json")
     marks = packs.read(pack / "normalization.json")["views"]
     lm = np.load(floor / "scan-landmarks.npz")
@@ -74,7 +77,12 @@ def publish(root):
     grid = Image.new("RGB", (4 * 300, 40 + len(VIEWS) * 322), "#23272a")
     draw = ImageDraw.Draw(grid)
     for j, label in enumerate(
-        ("Photograph", "V3 artist groom", "V4 ridge strands", "Photo | V4")
+        (
+            "Photograph",
+            prior.upper() + " groom",
+            version + " strands",
+            "Photo | " + version,
+        )
     ):
         draw.text((j * 300 + 10, 12), label, fill="white")
     for i, v in enumerate(VIEWS):
@@ -88,6 +96,15 @@ def publish(root):
             raise ValueError("Native grid mismatch")
         pairs[v] = (photo, b)
         split = bakeoff.split(photo, b)
+        if polish:
+            divider = (
+                round(marks[v]["after"]["nose_base"][0])
+                if v in ("front", "front-left")
+                else None
+            )
+            if divider is not None:
+                split = b.copy()
+                split.paste(photo.crop((0, 0, divider, photo.height)), (0, 0))
         ps = d / (v + "-split.png")
         split.save(ps)
         diff = ImageChops.difference(photo, b)
@@ -109,7 +126,8 @@ def publish(root):
                 np.array(Image.open(folder / (v + "-matte.png")).getchannel("A")) >= 128
             )
 
-        current, prior = matte(new), matte(old)
+        current, previous_matte = matte(new), matte(old)
+        prior_key = prior
         met = {}
         interior = cv2.erode(mask.astype("u1"), np.ones((15, 15), "u1")).astype(bool)
         control = root / "ridge/coverage-control"
@@ -118,7 +136,7 @@ def publish(root):
                 met[name + "_missed_photo_interior_percent"] = float(
                     100 * np.mean(~m[interior])
                 )
-        for name, m in [("v3", prior), ("ridge", current)]:
+        for name, m in [(prior_key, previous_matte), ("ridge", current)]:
             met[name + "_hair_iou"] = float((m & mask).sum() / (m | mask).sum())
         met["full_frame_l1_8bit"] = float(np.array(diff).mean())
         if v in ("left", "right"):
@@ -127,7 +145,11 @@ def publish(root):
             pinna = np.zeros(mask.shape, "u1")
             cv2.fillConvexPoly(pinna, polygon, 1)
             inside = pinna.astype(bool)
-            for name, m in [("photo", mask), ("v3", prior), ("ridge", current)]:
+            for name, m in [
+                ("photo", mask),
+                (prior, previous_matte),
+                ("ridge", current),
+            ]:
                 met[name + "_pinna_visible_percent"] = float(100 * np.mean(~m[inside]))
         metrics[v] = met
         views.append(
@@ -184,7 +206,7 @@ def publish(root):
         k: stromas(floor, cams["front"], p)
         for k, p in [
             ("photo", pack / "normalized/front.png"),
-            ("v3", old / "front.png"),
+            (prior, old / "front.png"),
             ("ridge", new / "front.png"),
         ]
     }
@@ -196,15 +218,44 @@ def publish(root):
             stroma_rgb=irises,
             mean_hair_iou={
                 k: float(np.mean([v[k + "_hair_iou"] for v in metrics.values()]))
-                for k in ("v3", "ridge")
+                for k in (prior, "ridge")
             },
             head_sha256=cfg["dna_sha256"],
         ),
     )
+    if polish:
+        result = packs.read(file)
+        regions = {}
+        for name, (view, box) in cfg["review_regions"].items():
+            row = {"view": view, "box": box}
+            for label, folder in [
+                ("photo", pack / "normalized"),
+                (prior, old),
+                ("ridge", new),
+            ]:
+                im = bakeoff.plate(folder / (view + ".png"))[0].crop(tuple(box))
+                luma = np.asarray(im, "f4") @ [0.2126, 0.7152, 0.0722]
+                row[label] = dict(
+                    luminance=float(np.median(luma)),
+                    detail_rms=float(
+                        np.std(luma - cv2.GaussianBlur(luma, (0, 0), 1.7))
+                    ),
+                )
+            regions[name] = row
+        result["registered_regions"] = regions
+        for mode in ("control", "substrate"):
+            probe = root / ("eye-" + mode) / "studio/front.png"
+            if probe.is_file():
+                result.setdefault("iris_substrate_probe", {})[mode] = stromas(
+                    floor, cams["front"], probe
+                )
+        result["exterior_contacts"] = packs.read(root / "posed-exterior.json")
+        result["scalp"] = packs.read(root / "ridge/groom.json")["renderStrands"]
+        packs.write(file, result)
     readout = [
-        f"<tr><td>{v}</td><td>{s['v3_hair_iou']:.3f}</td><td>{s['ridge_hair_iou']:.3f}</td><td>{s.get('ridge_pinna_visible_percent', 0):.1f}%</td></tr>"
+        f"<tr><td>{v}</td><td>{s[prior + '_hair_iou']:.3f}</td><td>{s['ridge_hair_iou']:.3f}</td><td>{s.get('ridge_pinna_visible_percent', 0):.1f}%</td></tr>"
         if "ridge_pinna_visible_percent" in s
-        else f"<tr><td>{v}</td><td>{s['v3_hair_iou']:.3f}</td><td>{s['ridge_hair_iou']:.3f}</td><td>—</td></tr>"
+        else f"<tr><td>{v}</td><td>{s[prior + '_hair_iou']:.3f}</td><td>{s['ridge_hair_iou']:.3f}</td><td>—</td></tr>"
         for v, s in metrics.items()
     ]
     receipts = [
@@ -223,6 +274,20 @@ def publish(root):
         ("facial-hair/facial-hair.glb", "Facial LSS"),
         ("ridge/ridge-locks.blend", "Editable Geometry Nodes"),
     ]
+    if polish:
+        receipts = [
+            (p, k)
+            for p, k in receipts
+            if p not in ("intrinsics/inference.json", "geom-hair/telemetry.json")
+        ]
+        receipts.extend(
+            [
+                ("lookdev/polish.json", "Localized skin transfer"),
+                ("posed-exterior.json", "Five posed lid checks"),
+            ]
+        )
+    if polish and (root / "registration-audit.json").is_file():
+        receipts.append(("registration-audit.json", "Photo registration"))
     if (root / "repeatability.json").is_file():
         receipts.append(("repeatability.json", "Independent front render repeat"))
     face = packs.read(root / "facial-hair/groom.json")
@@ -238,7 +303,7 @@ def publish(root):
         + f". The five poses recorded {failed} contact, detachment or vermilion failures.</p>"
     )
     eye_table = (
-        "<h2>Rendered iris stroma</h2><table><tr><th>Eye</th><th>Photograph RGB</th><th>V4 RGB</th></tr>"
+        f"<h2>Rendered iris stroma</h2><table><tr><th>Eye</th><th>Photograph RGB</th><th>{version} RGB</th></tr>"
         + "".join(
             "<tr><td>"
             + role
@@ -276,12 +341,16 @@ def publish(root):
         )
     page = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Veteran · local strand review</title><style>
     *{box-sizing:border-box}body{max-width:1680px;margin:auto;padding:3vw;background:#171a1d;color:#edf0ee;font:16px/1.55 system-ui}h1{font-size:clamp(2rem,4vw,4.1rem);margin-bottom:.25em}h2{font-size:1.4rem;margin:2em 0 .5em}.row{display:flex;gap:.65rem;overflow-x:auto}.row figure{flex:1 0 170px;margin:0}img{width:100%;display:block}figcaption{font-size:.85rem;color:#bdc4c6}p{max-width:85ch}a{color:#bdded1}table{border-collapse:collapse}td,th{padding:.35rem 1rem;text-align:left;border-bottom:1px solid #4a4f52}.receipts{line-height:2}</style>
-    <h1>Veteran · local strand review</h1><p>Arm B uses the Tripo shell and five photographic flow fields. Click any plate for its native pixels. Each center split shows the photograph on the left and the rendered groom on the right. The rendered portraits share registered cameras. The photographs retain their original lighting.</p>
-    <p>Arm A completed the CUDA preprocessing orbit. The released optimizer loads the Neural Haircut strand decoder. Its authors restrict the model to scientific research. Its default HAAR diffusion prior also carries non-commercial terms. No neural strand asset was exported. <a href="https://github.com/Vanessik/NeuralHaircut#license">Neural Haircut terms</a> · <a href="https://github.com/Vanessik/HAAR/blob/master/LICENSE.txt">HAAR terms</a></p>"""
+    <h1>Veteran · local strand review</h1><p>The groom follows the Tripo shell and registered photographic flow. Click any plate for its native pixels. Each center split shows the photograph on the left and the rendered groom on the right. The rendered portraits share registered cameras. The photographs retain their original lighting.</p>
+    """
+    if not polish:
+        page += """<p>Arm A completed the CUDA preprocessing orbit. The released optimizer loads the Neural Haircut strand decoder. Its authors restrict the model to scientific research. Its default HAAR diffusion prior also carries non-commercial terms. No neural strand asset was exported. <a href="https://github.com/Vanessik/NeuralHaircut#license">Neural Haircut terms</a> · <a href="https://github.com/Vanessik/HAAR/blob/master/LICENSE.txt">HAAR terms</a></p>"""
+    if polish and (root / "alignment.html").is_file():
+        page += '<p><strong><a href="alignment.html">Inspect camera scale and drag the facial wipe</a></strong> · <a href="registration-audit.json">Landmark residuals</a></p>'
     page += (
         assessment
         + figure(root / "finalist-grid.jpg", "Five registered views")
-        + "<h2>Hair silhouette and ear exposure</h2><table><tr><th>View</th><th>V3 IoU</th><th>Ridge IoU</th><th>Ridge pinna visible</th></tr>"
+        + f"<h2>Hair silhouette and ear exposure</h2><table><tr><th>View</th><th>{prior.upper()} IoU</th><th>Ridge IoU</th><th>Ridge pinna visible</th></tr>"
         + "".join(readout)
         + "</table><p>Ear exposure measures pixels clear of scalp strands inside the projected outer-helix outline. Beard and sideburns are separate layers.</p>"
         + "".join(views + macros)

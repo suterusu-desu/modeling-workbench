@@ -16,7 +16,9 @@ VIEWS = {
 
 
 def point_attribute(obj, name, values):
-    attr = obj.data.attributes.new(name, "FLOAT", "POINT")
+    attr = obj.data.attributes.get(name)
+    if attr is None:
+        attr = obj.data.attributes.new(name, "FLOAT", "POINT")
     attr.data.foreach_set("value", np.asarray(values, "f4"))
 
 
@@ -142,7 +144,7 @@ def lights(center, width, kind, resolution, samples):
     return scene
 
 
-def build(root, *, apply_gain=True, appearance=None):
+def build(root, *, apply_gain=True, appearance=None, native_fibers=True):
     import bpy
     from mathutils.bvhtree import BVHTree
     from .runtime import Runtime, Surface
@@ -299,7 +301,7 @@ def build(root, *, apply_gain=True, appearance=None):
             )
     seat_eye_film(meshes["eyeshell"], neutral, physical=True)
     fibers = None
-    if cfg.get("facial_attachment"):
+    if native_fibers and cfg.get("facial_attachment"):
         from .photo_fibers_native import FaceFibers
 
         with np.load(root / "lookdev/surface.npz") as skin:

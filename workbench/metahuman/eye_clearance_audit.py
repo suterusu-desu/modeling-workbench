@@ -87,7 +87,9 @@ def inspect(root):
     return report
 
 
-def reopened_sweep(root, *, performance_frames=False, destination=None):
+def reopened_sweep(
+    root, *, performance_frames=False, destination=None, archived_poses=()
+):
     from mathutils.bvhtree import BVHTree
     from .calibration import NativePerformer
     from .scan_clearance import socket_chart
@@ -113,8 +115,16 @@ def reopened_sweep(root, *, performance_frames=False, destination=None):
         groups = {
             str(i): performance(i / FPS, FPS, speech) for i in range(round(7.5 * FPS))
         }
-    for label, (controls, rotations) in groups.items():
-        g, values, _ = p.evaluate(controls, rotations)
+    if archived_poses:
+        groups = dict.fromkeys(archived_poses)
+    for label, control_pair in groups.items():
+        if archived_poses:
+            with np.load(root / "poses" / (label + ".npz")) as archive:
+                g = {k: archive[k] for k in ("head", *eyes)}
+                active = int(np.count_nonzero(archive["weights"]))
+        else:
+            g, values, _ = p.evaluate(*control_pair)
+            active = int(np.count_nonzero(values[3]))
         skin = BVHTree.FromPolygons(
             g["head"].tolist(), tri[exterior].tolist(), all_triangles=True
         )
@@ -130,11 +140,13 @@ def reopened_sweep(root, *, performance_frames=False, destination=None):
         ]
         observations[label] = {
             "exterior_contacts_lr": pairs,
-            "active_wrinkles": int(np.count_nonzero(values[3])),
+            "active_wrinkles": active,
         }
     receipt = (
         "performance-clearance.json" if performance_frames else "exterior-replay.json"
     )
+    if archived_poses:
+        receipt = "posed-exterior.json"
     (Path(destination or root) / receipt).write_text(json.dumps(observations, indent=2))
     if any(any(row["exterior_contacts_lr"]) for row in observations.values()):
         raise ValueError("Reopened DNA exterior lid contacts in the native sweep")

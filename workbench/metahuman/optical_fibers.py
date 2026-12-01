@@ -69,6 +69,20 @@ def budget(root, groups, rng):
             # optical budget. Thickening every surviving shaft makes an ink band.
             fraction = 0.82 + 0.18 * frac
             radius_scale = np.clip(frac / fraction, 0.39, 1)
+        if cfg.get("polish_profile") == "damp-sweep":
+            if k == "Moustache":
+                radius_scale = np.maximum(radius_scale, 0.57)
+            if k == "Goatee":
+                with np.load(Path(cfg["floor"]) / "scan-landmarks.npz") as lm:
+                    lip = np.concatenate([lm["crv_lip_lower_outer_" + s] for s in "lr"])
+                from .finalist_bristles import contour_height
+
+                y, z = lines[:, 0, 1], lines[:, 0, 2]
+                depth = contour_height(lip, y) - z
+                soul = np.exp(-((y / 0.010) ** 2) - ((depth - 0.006) / 0.005) ** 2)
+                radius_scale = np.maximum(radius_scale, 0.39 + 0.56 * soul)
+            if k == "JawStubble":
+                fraction = np.maximum(fraction, 0.41)
         take = rng.random(len(h)) < fraction
         groups[k] = (lines[take], (r * radius_scale[:, None])[take], h[take], b[take])
         report[k] = dict(

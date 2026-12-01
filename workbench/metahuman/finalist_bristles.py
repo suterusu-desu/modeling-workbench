@@ -23,7 +23,7 @@ def contour_height(curve, y):
     return np.interp(y, seq[:, 1], seq[:, 2])
 
 
-def bristles(roots, n, kind, rng, field=None):
+def bristles(roots, n, kind, rng, field=None, *, polish=False):
     side = np.tanh(roots[:, 1] / 0.005)
     length = {
         "Moustache": (0.0015, 0.0038),
@@ -59,6 +59,17 @@ def bristles(roots, n, kind, rng, field=None):
     curve = roots[:, None] + rng.uniform(*length, (len(n), 1, 1)) * (
         t * tangent[:, None] + lift * (t - 0.29 * t * t) * n[:, None]
     )
+    if polish and kind == "Moustache":
+        # Neighbouring shafts share the lean of a tiny tuft but separate at their tips.
+        from scipy.spatial import cKDTree
+
+        centers = rng.choice(len(roots), max(1, len(roots) // 21), replace=False)
+        _, nearest = cKDTree(roots[centers]).query(roots)
+        bend = rng.uniform(-0.70, 0.70, len(centers))[nearest]
+        bend += rng.normal(0, 0.31, len(roots))
+        across = unit(np.cross(n, tangent))
+        run = np.linalg.norm(curve[:, -1] - roots, axis=1)
+        curve += t**1.55 * (run * bend)[:, None, None] * across[:, None]
     if field is not None:
         extent = np.linalg.norm(np.diff(curve, axis=1), axis=2).sum(1)
         curve = (
@@ -71,6 +82,8 @@ def bristles(roots, n, kind, rng, field=None):
         if kind == "Brows"
         else rng.uniform(45e-6, 55e-6, len(n))
     )
+    if polish and kind == "Moustache":
+        radius *= 1.16
     return curve.astype("f4"), (
         radius[:, None]
         * (
@@ -81,7 +94,7 @@ def bristles(roots, n, kind, rng, field=None):
     ).astype("f4")
 
 
-def seed(floor, src, portrait=None):
+def seed(floor, src, portrait=None, *, polish=False):
     g = np.load(floor / "lookdev/surface.npz")
     mesh, tri = g["xyz"], g["triangles"]
     lm = np.load(floor / "scan-landmarks.npz")
@@ -193,6 +206,28 @@ def seed(floor, src, portrait=None):
                 * band((abs(y) - 0.046) / 0.015),
             )
         brow *= 0.56 + 0.44 * band((abs(y) - 0.012) / 0.012)
+    bridge = np.zeros(len(p))
+    if polish:
+        cfg = packs.read(portrait / "case.json")
+        trace = cfg["jaw_trace"]
+        cam = packs.read(portrait / "studio-cameras.json")[trace["view"]]
+        pixels = project(cam, p)
+        path = np.asarray(trace["pixels"])
+        px = cam["pixel_scale_per_m"]
+        along, height = pixels.T
+        above_line = (np.interp(along, *path.T) - height) / px
+        bridge = (
+            np.exp(-0.5 * (above_line / 0.0038) ** 2)
+            * band((along - path[0, 0]) / (0.009 * px))
+            * band((path[-1, 0] - along) / (0.009 * px))
+            * band((normals[host] @ cam["toward_camera"] - 0.27) / 0.52)
+        )
+        goatee *= 1 + 2.3 * soul
+        # Rear-jaw follicles feather towards the sideburn within its own width.
+        ear = lm["crv_ear_inner_helix_r"]
+        below_ear = band((ear[:, 2].min() - z + 0.002) / 0.016)
+        jaw = np.maximum(jaw, 0.60 * sideburn * below_ear)
+        moust *= 0.84 + 0.16 * np.sin(y / 0.0013 + z / 0.0021) * np.cos(z / 0.0018)
     groups = {}
     for k, w, count in [
         ("Moustache", moust, 3550 if portrait else 2550),
@@ -202,6 +237,10 @@ def seed(floor, src, portrait=None):
         *([("Sideburns", sideburn, 2700)] if portrait else []),
     ]:
         strength = w * (pigment if k != "Brows" else 0.65 + 0.35 * pigment)
+        if polish and k == "JawStubble":
+            strength = np.maximum(strength, 0.56 * bridge)
+        if polish and k == "Goatee":
+            strength = np.maximum(strength, 0.66 * soul * front * band(lower / 0.14))
         ids = np.flatnonzero(strength > 0.001)
         # Weighted sampling without replacement, followed by minimum follicle spacing.
         order = ids[
@@ -213,6 +252,7 @@ def seed(floor, src, portrait=None):
             k,
             rng,
             None if field is None else field[order],
+            polish=polish,
         )
         keep = spaced_stubble(
             line[:, 0],
@@ -239,6 +279,7 @@ def seed(floor, src, portrait=None):
             packs.read(portrait / "studio-cameras.json")["front"],
             lm,
             rng,
+            dense_upper=polish,
         )
         p, r, h, b = (np.concatenate(col) for col in zip(*lash.values(), strict=True))
         groups["Eyelashes"] = (p, r, h, np.c_[b, np.zeros(len(b))])
@@ -252,7 +293,12 @@ def build(root):
     dst = root / "facial-hair"
     dst.mkdir(exist_ok=True)
     portrait = root if (root / "fields/registration.json").is_file() else None
-    groups, lips = seed(floor, Path(cfg["bakeoff"]), portrait)
+    groups, lips = seed(
+        floor,
+        Path(cfg["bakeoff"]),
+        portrait,
+        polish=cfg.get("polish_profile") == "damp-sweep",
+    )
     if portrait:
         from .optical_fibers import budget
 

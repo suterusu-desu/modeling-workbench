@@ -77,7 +77,7 @@ def shade_head(head, dst):
     return tree, s
 
 
-def black_hair(scalp):
+def black_hair(scalp, damp=False):
     from ..strand_studio import hair_material
 
     mat = hair_material()
@@ -92,6 +92,12 @@ def black_hair(scalp):
         "Tint": (0.48, 0.68, 0.94, 1.0),
     }.items():
         shader.inputs[name].default_value = value
+    if damp:
+        shader.inputs["Random Color"].default_value = 0
+        shader.inputs["Random Roughness"].default_value = 0
+        shader.inputs["Melanin"].default_value = 0.997
+        if not scalp:
+            shader.inputs["Radial Roughness"].default_value = 0.34
     if scalp:
         tree = mat.node_tree
         strand = tree.nodes.new("ShaderNodeHairInfo").outputs["Random"]
@@ -99,8 +105,21 @@ def black_hair(scalp):
         lock.attribute_name = "Lock variation"
         for key, base, spread, signal in (
             ("Offset", 0.031, 0.029, lock.outputs["Fac"]),
-            ("Melanin", 0.951, 0.044, strand),
-            ("Roughness", 0.235, 0.095, lock.outputs["Fac"]),
+            ("Melanin", 0.985 if damp else 0.951, 0.015 if damp else 0.044, strand),
+            (
+                "Roughness",
+                0.13 if damp else 0.235,
+                0.07 if damp else 0.095,
+                lock.outputs["Fac"],
+            ),
+            *(
+                [
+                    ("Radial Roughness", 0.18, 0.06, lock.outputs["Fac"]),
+                    ("Coat", 0.25, 0.15, lock.outputs["Fac"]),
+                ]
+                if damp
+                else []
+            ),
         ):
             node = tree.nodes.new("ShaderNodeMath")
             node.operation = "MULTIPLY_ADD"
@@ -145,6 +164,9 @@ def render(
     legacy_camera=False,
     destination=None,
     preview=False,
+    eye_probe=None,
+    neck_probe=None,
+    camera_set=None,
 ):
     import bpy
 
@@ -153,15 +175,29 @@ def render(
 
     root = Path(root)
     cfg = json.loads((root / "case.json").read_text())
+    damp = cfg.get("polish_profile") == "damp-sweep"
     floor = Path(cfg["floor"])
     src = Path(cfg["bakeoff"])
     bpy.ops.wm.read_factory_settings(use_empty=True)
     appearance = root / "lookdev"
     measured = appearance.is_dir()
     apply = build(
-        floor, apply_gain=not measured, appearance=appearance if measured else None
+        floor,
+        apply_gain=not measured,
+        appearance=appearance if measured else None,
+        native_fibers=not damp,
     )
     apply(pose)
+    if damp:
+        for obj in bpy.context.scene.objects:
+            role = obj.get("riglogic_role")
+            if role == "eyelashes":
+                obj.hide_render = True
+            if role in ("eyeLeft", "eyeRight") and eye_probe != "control":
+                shader = obj.data.materials[0].node_tree.nodes.get("Principled BSDF")
+                shader.inputs["Coat Weight"].default_value = 0
+                shader.inputs["Specular IOR Level"].default_value = 0
+                shader.inputs["Roughness"].default_value = 0.40
     head = next(
         o for o in bpy.context.scene.objects if o.get("riglogic_role") == "head"
     )
@@ -173,6 +209,150 @@ def render(
     if measured:
         scene.cycles.samples = 128
     tree, skin = shade_head(head, root)
+    if damp and not eye_probe:
+        from ..metahuman.portrait_polish import posed_lid_shadow, smooth
+        from ..metahuman.scan_portraits import point_attribute
+        from mathutils import Vector
+
+        def pigment(obj, shader, attr_name, values, color, *, multiply=True):
+            point_attribute(obj, attr_name, values)
+            nodes = obj.data.materials[0].node_tree
+            mix = nodes.nodes.new("ShaderNodeMixRGB")
+            mix.blend_type = "MULTIPLY" if multiply else "MIX"
+            attr = nodes.nodes.new("ShaderNodeAttribute")
+            attr.attribute_name = attr_name
+            nodes.links.new(attr.outputs["Fac"], mix.inputs[0])
+            nodes.links.new(
+                shader.inputs["Base Color"].links[0].from_socket, mix.inputs[1]
+            )
+            if isinstance(color, tuple):
+                mix.inputs[2].default_value = color
+            else:
+                nodes.links.new(color, mix.inputs[2])
+            nodes.links.new(mix.outputs[0], shader.inputs["Base Color"])
+
+        pigment(
+            head,
+            skin,
+            "Scalp follicles",
+            np.load(appearance / "scalp-shadow.npy"),
+            (0.19, 0.20, 0.22, 1),
+        )
+        neck = json.loads((floor / "lookdev/scan-pbr.json").read_text())["neck_z_m"]
+        collar = head.data.color_attributes.new("Collar colour", "FLOAT_COLOR", "POINT")
+        swatches = np.load(appearance / "collar-continuation.npy")
+        collar.data.foreach_set(
+            "color", np.c_[swatches, np.ones(len(rest))].astype("f4").ravel()
+        )
+        dye = tree.nodes.new("ShaderNodeAttribute")
+        dye.attribute_name = collar.name
+        rear = smooth((0.037 - rest[:, 0]) / 0.094)
+        pigment(
+            head,
+            skin,
+            "Lower scan transition",
+            smooth((neck + 0.029 + 0.036 * rear - rest[:, 2]) / (0.020 + 0.002 * rear)),
+            dye.outputs["Color"],
+            multiply=False,
+        )
+        # The donor cut crosses a UV island above the bottom of the bust.
+        point_attribute(
+            head,
+            "Native facial detail",
+            smooth((rest[:, 2] - neck - 0.014 - 0.031 * rear) / (0.010 + 0.012 * rear)),
+        )
+        point_attribute(
+            head,
+            "Neck normal coverage",
+            smooth((rest[:, 2] - neck - 0.023 - 0.023 * rear) / 0.021),
+        )
+        # Project the photograph's high-frequency exposed neck grain once in rest space.
+        cam = json.loads((root / "studio-cameras.json").read_text())["back"]
+        matrix = np.asarray(cam["projection"])
+        coords = (rest @ matrix[:, :3].T + matrix[:, 3]) / cam["size"]
+        uv_layers = head.data.uv_layers
+        active = uv_layers.active_index
+        render_uv = next(layer for layer in uv_layers if layer.active_render)
+        uv = uv_layers.new(name="Rear neck grain")
+        uv_layers.active_index = active
+        render_uv.active_render = True
+        loops = np.empty(len(head.data.loops), "i4")
+        head.data.loops.foreach_get("vertex_index", loops)
+        uv.data.foreach_set(
+            "uv",
+            np.column_stack((coords[:, 0], 1 - coords[:, 1]))[loops]
+            .astype("f4")
+            .ravel(),
+        )
+        sampler = tree.nodes.new("ShaderNodeUVMap")
+        sampler.uv_map = uv.name
+        grain = tree.nodes.new("ShaderNodeTexImage")
+        grain.image = bpy.data.images.load(str(appearance / "rear-neck-grain.png"))
+        grain.image.colorspace_settings.name = "Non-Color"
+        grain.extension = "EXTEND"
+        tree.links.new(sampler.outputs[0], grain.inputs[0])
+        gain = tree.nodes.new("ShaderNodeVectorMath")
+        gain.operation = "SCALE"
+        gain.inputs["Scale"].default_value = 2.0
+        tree.links.new(grain.outputs[0], gain.inputs[0])
+        pigment(
+            head,
+            skin,
+            "Posterior neck grain",
+            rear * smooth((neck + 0.083 - rest[:, 2]) / 0.025),
+            gain.outputs[0],
+        )
+        pigment_tex = tree.nodes.new("ShaderNodeTexImage")
+        pigment_tex.image = bpy.data.images.load(str(appearance / "lash-root-bed.png"))
+        pigment_tex.image.colorspace_settings.name = "Non-Color"
+        mix = tree.nodes.new("ShaderNodeMixRGB")
+        mix.blend_type = "MULTIPLY"
+        tree.links.new(pigment_tex.outputs["Color"], mix.inputs[0])
+        tree.links.new(skin.inputs["Base Color"].links[0].from_socket, mix.inputs[1])
+        mix.inputs[2].default_value = (0.25, 0.23, 0.24, 1)
+        tree.links.new(mix.outputs[0], skin.inputs["Base Color"])
+        border = tree.nodes.new("ShaderNodeMapRange")
+        border.interpolation_type = "SMOOTHERSTEP"
+        border.inputs["From Min"].default_value = neck
+        border.inputs["From Max"].default_value = neck + 0.0028
+        height = tree.nodes.new("ShaderNodeAttribute")
+        height.attribute_name = "Capture height"
+        tree.links.new(height.outputs["Fac"], border.inputs[0])
+        tree.links.new(border.outputs[0], skin.inputs["Alpha"])
+        with (
+            np.load(floor / "scan-landmarks.npz") as lm,
+            np.load(floor / "poses" / (pose + ".npz")) as pack,
+        ):
+            for obj in scene.objects:
+                role = obj.get("riglogic_role")
+                if role not in ("eyeLeft", "eyeRight"):
+                    continue
+                side = "l" if role == "eyeLeft" else "r"
+                values = posed_lid_shadow(
+                    pack[role], rest, posed, lm["crv_eyelid_upper_" + side]
+                )
+                shader = obj.data.materials[0].node_tree.nodes.get("Principled BSDF")
+                pigment(
+                    obj, shader, "Upper tarsal shadow", values, (0.26, 0.26, 0.28, 1)
+                )
+        # The photographic rear neck faces the soft sky. Supply that missing
+        # hemisphere with a flagged rear bounce, without lifting scalp reflections.
+        bounce = bpy.data.lights.new("Posterior neck bounce", "AREA")
+        bounce.shape = "DISK"
+        bounce.size = 0.42
+        bounce.energy = (
+            cfg.get("neck_bounce_watts", 2.0) if neck_probe is None else neck_probe
+        )
+        obj = bpy.data.objects.new(bounce.name, bounce)
+        scene.collection.objects.link(obj)
+        target = Vector((-0.053, 0, neck + 0.034))
+        obj.location = target + Vector((-0.40, 0, -0.018))
+        obj.rotation_euler = (target - obj.location).to_track_quat("-Z", "Y").to_euler()
+        receivers = bpy.data.collections.new("Neck bounce receiver")
+        receivers.objects.link(head)
+        obj.light_linking.receiver_collection = receivers
+        scene.cycles.samples = 256
+        scene.cycles.adaptive_threshold = 0.004
     patch = root / "facial-hair/forehead-repair.json"
     if patch.exists():
         for key, name in json.loads(patch.read_text()).get("images", {}).items():
@@ -185,7 +365,7 @@ def render(
                     old = n.image
                     n.image = bpy.data.images.load(str(root / "facial-hair" / name))
                     n.image.colorspace_settings.name = old.colorspace_settings.name
-    mat = black_hair(False)
+    mat = black_hair(False, damp)
     with np.load(root / "facial-hair/attachment.npz") as f:
         groups = [k[:-5] for k in f.files if k.endswith("_host")]
         for k in groups + (
@@ -203,14 +383,21 @@ def render(
             "witness": root / "artist/evaluated.npz",
             "control": src / "artist/seated.npz",
         }[stage]
-        scalp = black_hair(True)
+        scalp = black_hair(True, damp)
         with np.load(chosen) as f:
             hair = draw_curves(f, GROUPS[:-1], posed, rest, tri, scalp)
         # Flag the hair softbox off the cheek and cut neck. The key and fill remain common.
         receivers = bpy.data.collections.new("Hair rim receivers")
         for name in sorted(hair):
             receivers.objects.link(scene.objects[name])
-        rim = max((o for o in scene.objects if o.type == "LIGHT"), key=lambda o: o.name)
+        rim = max(
+            (
+                o
+                for o in scene.objects
+                if o.type == "LIGHT" and o.data.name != "Posterior neck bounce"
+            ),
+            key=lambda o: o.name,
+        )
         rim.light_linking.receiver_collection = receivers
         if measured:
             from mathutils import Vector
@@ -229,7 +416,7 @@ def render(
                 obj.location = Vector(center) + direction
                 obj.rotation_euler = (-direction).to_track_quat("-Z", "Y").to_euler()
                 obj.light_linking.receiver_collection = receivers
-    registration = root / "studio-cameras.json"
+    registration = root / (camera_set or "studio-cameras.json")
     cams = json.loads(
         (
             registration
@@ -249,6 +436,8 @@ def render(
     recipe = {
         "dna": cfg["dna_sha256"],
         "pose": pose,
+        "eye_probe": eye_probe,
+        "camera_set": registration.name,
         "facial_attachment": fingerprint(root / "facial-hair/attachment.npz"),
         "skin_albedo": fingerprint(
             appearance / "skin-albedo.png"
@@ -278,12 +467,22 @@ def render(
         }
     for view in views:
         camera(scene, cams[view])
+        if neck_probe is not None:
+            scene.render.use_border = True
+            scene.render.border_min_x, scene.render.border_max_x = 0.34, 0.72
+            scene.render.border_min_y, scene.render.border_max_y = 0.01, 0.21
+            scene.cycles.samples = 48
+        if eye_probe:
+            # Same seed, film, camera and native pixels for the two substrate passes.
+            scene.render.use_border = True
+            scene.render.border_min_x, scene.render.border_max_x = 0.31, 0.76
+            scene.render.border_min_y, scene.render.border_max_y = 0.42, 0.55
         if preview:
             scene.render.resolution_percentage = 45
             scene.cycles.samples = 12
         scene.render.filepath = str(dest / (view + ".png"))
         bpy.ops.render.render(write_still=True)
-        if hair and pose == "neutral":
+        if hair and pose == "neutral" and neck_probe is None:
             hair_matte(scene, dest / (view + "-matte.png"), hair_objects=hair)
         (dest / (view + ".json")).write_text(
             json.dumps({**recipe, "camera": cams[view]}, indent=2), encoding="utf8"

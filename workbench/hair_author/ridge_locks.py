@@ -5,6 +5,80 @@ import numpy as np
 from ..strand_binding import unit
 
 
+def sweeping_guides(cfg, cameras, landmarks, rng):
+    """Seat photographed fringe ribbons on the existing five-view relief guides."""
+    from scipy.interpolate import CubicSpline
+    from .finalist_locks import triangulate
+    from ..tripo_workflow import packs
+
+    ridge = Path(cfg["previous"]) / "ridge"
+    baseline = packs.read(ridge / "construction.json")
+    if baseline["cage_sha256"] != cfg["cage_sha"]:
+        raise ValueError("Guide and photographic cage differ")
+    with np.load(ridge / "guides.npz") as old:
+        lines, angles = list(old["points"]), list(old["angle"])
+    from scipy.ndimage import gaussian_filter1d
+
+    lines = [gaussian_filter1d(line, 1.7, axis=0, mode="nearest") for line in lines]
+    u = np.linspace(0, 1, len(lines[0]))
+    traced = []
+    for trace in packs.read(cfg["lock_traces"]):
+        path = triangulate(cameras, trace["views"])
+        arc = np.r_[0.0, np.linalg.norm(np.diff(path, axis=0), axis=1).cumsum()]
+        axis = CubicSpline(arc / arc[-1], path, bc_type="natural")(u)
+        # In the profile projection the long forelock passes ahead of the pinna.
+        # Lateral curtains instead sweep behind it. Keep a whole lock on one side.
+        helix = landmarks[
+            "ear_outer_helix_r" if axis[-1, 1] < 0 else "crv_ear_outer_helix_l"
+        ]
+        bottom, top = helix[:, 2].min(), helix[:, 2].max()
+
+        def fade(x):
+            x = np.clip(x, 0, 1)
+            return x * x * (3 - 2 * x)
+
+        z = axis[:, 2]
+        pinna = fade((z - bottom + 0.014) / 0.012) * fade((top + 0.019 - z) / 0.017)
+        if trace["over_forehead"]:
+            axis[:, 0] += np.maximum(0, helix[:, 0].max() + 0.008 - axis[:, 0]) * pinna
+        else:
+            axis[:, 0] -= np.maximum(0, axis[:, 0] - helix[:, 0].min() + 0.006) * pinna
+        radial = unit(axis - [-0.027, 0.0, 0.146])
+        across = unit(np.cross(radial, unit(np.gradient(axis, axis=0))))
+        if trace["over_forehead"]:
+            traced.append(axis)
+        for spread in np.linspace(-1, 1, 5):
+            lines.append(
+                axis
+                + across * spread * (0.006 + 0.003 * u[:, None])
+                + radial * rng.uniform(0.0, 0.003)
+            )
+            angles.append(np.arctan2(radial[0, 1], radial[0, 0]))
+    # A shell ridge can turn back into the lifted part. Check only the visible
+    # leading arc inside the marked part, then substitute the measured fringe.
+    from .projection import project
+
+    cam = cameras["front"]
+    lo, hi = np.asarray(cfg["part_window"])
+    repaired = []
+    for i in range(baseline["locks"]):
+        line = lines[i]
+        xy = project(cam, line[:15])
+        if not ((xy[0] >= lo) & (xy[0] <= hi)).all():
+            continue
+        travel = np.linalg.norm(np.diff(xy, axis=0), axis=1).sum()
+        if travel < 1.53 * max(1.0, np.linalg.norm(xy[-1] - xy[0])):
+            continue
+        template = min(traced, key=lambda path: np.linalg.norm(line[0] - path[0]))
+        if np.linalg.norm(template[0] - line[0]) > 0.041:
+            continue
+        delta = line[0] - template[0]
+        lines[i] = template + delta[None, :] * (1 - 0.65 * u[:, None])
+        repaired.append(i)
+    baseline = dict(baseline, repaired_part_guides=repaired)
+    return np.array(lines), np.array(angles), baseline
+
+
 def scalp(root, count=186, strands=58100, *, coverage=None):
     from ..tripo_workflow import packs
     from .projection import Mesh
@@ -21,11 +95,9 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
     rng = np.random.default_rng(4182)
     with np.load(floor / "lookdev/surface.npz") as s:
         mesh = Mesh(s["xyz"], s["triangles"])
-    with np.load(src / "cage/carved/geometry.npz") as f:
-        xyz, tri = f["hair_xyz"], f["hair_tri"]
+    damp = cfg.get("polish_profile") == "damp-sweep"
     center = np.array([-0.027, 0, 0.146])
-    skin, peaks, relief = ridges(xyz[::3], center)
-    axes, confidence = photographed_flow(root, src, Path(cfg["pack"]), xyz, tri, skin)
+
     from .ridge_field import trace
 
     lm = np.load(floor / "scan-landmarks.npz")
@@ -51,19 +123,43 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
         )
     scalp_ids = np.flatnonzero(allowed)
     scalp_tree = cKDTree(centroids[scalp_ids])
-    guide, angle, rear = trace(
-        skin,
-        peaks,
-        axes,
-        confidence,
-        center,
-        lm,
-        count,
-        rng,
-        packs.read(root / "studio-cameras.json"),
-        src,
-        coverage=coverage,
-    )
+    cameras = packs.read(root / "studio-cameras.json")
+    if damp:
+        if coverage is not None:
+            raise ValueError("The saved guides already contain the coverage pass")
+        guide, angle, baseline = sweeping_guides(cfg, cameras, lm, rng)
+        rear = np.clip((0.6 - np.cos(angle)) / 1.6, 0, 1)
+        count = len(guide)
+        strands = baseline["groups"]["HairMain"]["strands"]
+        evidence = {
+            k: baseline[k]
+            for k in ("crest_samples", "crest_median_mm", "flow_support_fraction")
+        }
+    else:
+        with np.load(src / "cage/carved/geometry.npz") as f:
+            xyz, tri = f["hair_xyz"], f["hair_tri"]
+        skin, peaks, relief = ridges(xyz[::3], center)
+        axes, confidence = photographed_flow(
+            root, src, Path(cfg["pack"]), xyz, tri, skin
+        )
+        guide, angle, rear = trace(
+            skin,
+            peaks,
+            axes,
+            confidence,
+            center,
+            lm,
+            count,
+            rng,
+            cameras,
+            src,
+            coverage=coverage,
+        )
+        evidence = dict(
+            crest_samples=len(peaks),
+            crest_median_mm=float(np.median(relief) * 1000),
+            flow_support_fraction=float(np.mean(confidence > 0.25)),
+        )
     if coverage is not None:
         guide -= unit(guide - center) * 0.004
     u = np.linspace(0, 1, 30)[None, :]
@@ -80,13 +176,24 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
     az = 3 * np.sin(angle) + 8 * angle + rng.normal(0, 0.38, count)
     wave = 0.055 + 0.008 * np.cos(3 * angle) + rng.uniform(-0.003, 0.003, count)
     amp = rng.uniform(0.0038, 0.0074, count)
+    bundles = 28 if damp else 16
+    if damp:
+        nape = (rear > 0.62) & (guide[:, -1, 2] < center[2])
+        wave = np.where(
+            nape, rng.uniform(0.06, 0.09, count), rng.uniform(0.09, 0.14, count)
+        )
+        amp = rng.uniform(0.0013, 0.0053, count)
+        convergence = rng.uniform(0.88, 0.95, (count, bundles))
+        end = rng.uniform(0.69, 1.0, (count, bundles))
+        tip_side = rng.normal(0, 0.0039, (count, bundles))
+        tip_out = rng.uniform(-0.0018, 0.0028, (count, bundles))
     guide_arc = np.c_[
         np.zeros(count),
         np.cumsum(np.linalg.norm(np.diff(guide, axis=1), axis=2), axis=1),
     ]
-    width = rng.uniform(-0.008, 0.008, (count, 16))
-    depth = rng.normal(0, 0.0018, (count, 16))
-    subphase = rng.uniform(-0.26, 0.26, (count, 16))
+    width = rng.uniform(-0.008, 0.008, (count, bundles))
+    depth = rng.normal(0, 0.0018, (count, bundles))
+    subphase = rng.uniform(-0.26, 0.26, (count, bundles))
     for name, n in [
         ("HairMain", strands),
         ("BabyHairFront", 2300),
@@ -104,19 +211,25 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
         if name != "HairMain":
             start = rng.uniform(0.55, 0.82, n)
         stop = np.minimum(1, rng.uniform(0.79, 1.13, n))
-        stop = np.maximum(start + 0.10, stop)
+        if damp:
+            sub = rng.integers(0, bundles, n)
+            if name == "HairMain":
+                start = 0.66 * rng.beta(0.68, 3.2, n)
+            stop = np.clip(end[lock, sub] + rng.normal(0, 0.021, n), 0.68, 1.0)
+        stop = np.minimum(1.0, np.maximum(start + 0.10, stop))
         station = start[:, None] + (stop - start)[:, None] * u
         axis = interpolate(guide[lock], station)
         rad = unit(axis - center)
         forward = unit(np.gradient(axis, axis=1))
         tangent = unit(np.cross(rad, forward))
-        sub = rng.integers(0, 16, n)
+        if not damp:
+            sub = rng.integers(0, bundles, n)
         bundle = (
             width[lock, sub, None, None] * tangent + depth[lock, sub, None, None] * rad
         )
         stray = (
-            rng.normal(0, 0.00086, (n, 1, 1)) * tangent
-            + rng.normal(0, 0.00053, (n, 1, 1)) * rad
+            rng.normal(0, 0.00023 if damp else 0.00086, (n, 1, 1)) * tangent
+            + rng.normal(0, 0.00018 if damp else 0.00053, (n, 1, 1)) * rad
         )
         offset = bundle + stray
         # Radial rays at the nape also intersect the shoulders. Only the external
@@ -144,6 +257,18 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
         base[:, 1] += nrm * 0.0007
         smooth = u * u * (3 - 2 * u)
         clump = -(0.70 * bundle + stray) * smooth[:, :, None]
+        if damp:
+            clump = (
+                -(convergence[lock, sub, None, None] * bundle + 0.93 * stray)
+                * smooth[:, :, None]
+            )
+        if damp:
+            # Converge to individual terminal tendrils, not a single macro-lock tip.
+            rail = (
+                tip_side[lock, sub, None, None] * tangent
+                + tip_out[lock, sub, None, None] * rad
+            )
+            clump += rail * smooth[:, :, None]
         # Root-local arc would offset the phase independently for every shaft
         # partway down the same wave, turning a common crest into diffuse fuzz.
         arc = interpolate(guide_arc[lock, :, None], station)[:, :, 0]
@@ -167,8 +292,26 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
         data[name + "_bind"] = np.c_[b[:, 1:], np.zeros(n)].astype("f4")
         data[name + "_lock"] = lock.astype("i4")
         r = rng.uniform(29e-6, 44e-6, (n, 1)) * (1 - 0.945 * u**1.55)
+        if damp:
+            tip = rng.uniform(0.20, 0.30, (n, 1))
+            r = r[:, :1] * (1 - (1 - tip) * u**1.45)
         data[name + "_radius"] = (r * (1 if name == "HairMain" else 0.73)).astype("f4")
         recs[name] = {"strands": n, "flyaways": int(fly.sum())}
+        if damp and name == "HairMain":
+            from .scalp_coverage import undercoat
+
+            size = n // 4
+            seated, h, bc, labels = undercoat(
+                mesh, faces, scalp_ids, center, guide, cameras, src, rng, size
+            )
+            data[name][:size] = seated
+            for k in ("_amplitude", "_clump", "_wisp", "_nape"):
+                data[name + k][:size] = 0
+            data[name + "_host"][:size] = h
+            data[name + "_bind"][:size] = np.c_[bc[:, 1:], np.zeros(size)]
+            data[name + "_lock"][:size] = labels
+            recs[name]["undercoat"] = size
+            recs[name]["flyaways"] = int(fly[size:].sum())
     if coverage is not None:
         baseline = packs.read(coverage / "construction.json")
         with np.load(coverage / "input.npz") as old:
@@ -193,10 +336,15 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
             locks=count,
             stations=30,
             groups=recs,
-            crest_samples=len(peaks),
-            crest_median_mm=float(np.median(relief) * 1000),
+            **evidence,
+            sub_bundles=bundles,
+            **(
+                {"repaired_part_guides": baseline["repaired_part_guides"]}
+                if damp
+                else {}
+            ),
+            tip_convergence=[0.88, 0.95] if damp else [0.553, 0.553],
             photo_views=5,
-            flow_support_fraction=float(np.mean(confidence > 0.25)),
             cage_sha256=cfg["cage_sha"],
             wave_m=[float(wave.min()), float(wave.max())],
         ),
@@ -222,7 +370,13 @@ def evaluate(root):
     scale = lambda a, b: graph.vec("SCALE", a, b)
     add = lambda a, b: graph.vec("ADD", a, b)
     graph.section("Attract shafts to the native ridge", 0)
-    geom = graph.place(geom, scale(vec("clump"), 0.79))
+    import json
+
+    damp = (
+        json.loads((root / "case.json").read_text()).get("polish_profile")
+        == "damp-sweep"
+    )
+    geom = graph.place(geom, vec("clump") if damp else scale(vec("clump"), 0.79))
     graph.section("Arc-length S wave and lock twist", 600)
     phase = attr("phase")
     side = vec("side")

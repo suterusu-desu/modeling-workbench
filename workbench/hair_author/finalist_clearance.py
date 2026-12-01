@@ -29,6 +29,14 @@ def repair(root, *, covered=False, folder="artist"):
         )
     }
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
+    damp = cfg.get("polish_profile") == "damp-sweep" and folder == "ridge"
+    if damp:
+        from .scalp_coverage import concealed_ear_strands
+        from .projection import Mesh
+
+        head = Mesh(v, t)
+        cams = packs.read(root / "studio-cameras.json")
+        landmarks = np.load(floor / "scan-landmarks.npz")
     out = {}
     report = {}
     with np.load(dest / ("covered.npz" if covered else "evaluated.npz")) as source:
@@ -73,6 +81,12 @@ def repair(root, *, covered=False, folder="artist"):
                 failed[name] = bad.any(1)
                 errors[name] = d
                 keep &= ~failed[name] & (d < 1e-6)
+            obscured = (
+                concealed_ear_strands(p, head, cams, landmarks)
+                if damp
+                else np.zeros(len(p), bool)
+            )
+            keep &= ~obscured
             if not keep.any():
                 raise ValueError("No qualified strands for " + k)
             for suffix, arr in zip(
@@ -83,6 +97,7 @@ def repair(root, *, covered=False, folder="artist"):
                 "input": len(p),
                 "retained": int(keep.sum()),
                 "culled": int((~keep).sum()),
+                **({"pinna_crossing_candidates": int(obscured.sum())} if damp else {}),
                 "max_root_displacement_mm": float(
                     np.linalg.norm(original[:, 0] - p[:, 0], axis=1).max() * 1000
                 ),
@@ -136,6 +151,10 @@ def export(root, *, folder="artist"):
         "longitudinalRoughness": 0.275,
         "azimuthalRoughness": 0.31,
     }
+    if cfg.get("polish_profile") == "damp-sweep":
+        material.update(
+            melanin=0.993, longitudinalRoughness=0.165, azimuthalRoughness=0.21
+        )
     palette = [("Cool black", material)]
     mids = {}
     bounds = {}

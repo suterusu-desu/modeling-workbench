@@ -326,7 +326,7 @@ def photo_groups(config, root, mesh, rng):
     return groups
 
 
-def lid_fibers(root, mesh, cam, contours, rng):
+def lid_fibers(root, mesh, cam, contours, rng, *, dense_upper=False):
     groups = {}
     # Native upper/lower margins supply the host triangles in the exposed
     # neutral, with tapered lash length at the canthi.
@@ -336,7 +336,7 @@ def lid_fibers(root, mesh, cam, contours, rng):
             curve = contours[
                 "crv_eyelid_" + ("upper" if upper else "lower") + "_" + side
             ]
-            count = 132 if upper else 62
+            count = (186 if dense_upper else 132) if upper else 62
             f = (np.arange(count) + rng.uniform(0.18, 0.82, count)) / count
             margin = interp_curve(curve, f)
             sign = 1 if side == "l" else -1
@@ -356,6 +356,8 @@ def lid_fibers(root, mesh, cam, contours, rng):
             radius = rng.uniform(
                 31e-6 if upper else 17e-6, 44e-6 if upper else 26e-6, count
             )[:, None] * (1 - 0.95 * t[..., 0])
+            if dense_upper and upper:
+                radius *= 1 + 0.78 * (1 - t[..., 0]) ** 2
             probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
             with np.load(root / "poses/blink.npz") as pack:
                 closed = dict(pack)
