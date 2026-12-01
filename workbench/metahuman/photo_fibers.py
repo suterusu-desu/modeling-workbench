@@ -423,14 +423,18 @@ def native_fuzz(root, mesh, probe):
 
 def build(config, root):
     root = Path(root)
-    dst = root / "facial-hair"
-    dst.mkdir(exist_ok=True)
     with np.load(root / "lookdev/surface.npz") as g:
         mesh = Mesh(g["xyz"], g["triangles"])
     rng = np.random.default_rng(4028)
     groups = photo_groups(config, root, mesh, rng)
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
     groups["Peachfuzz"] = native_fuzz(root, mesh, probe)
+    qualify_groups(root, mesh, groups, probe)
+
+
+def qualify_groups(root, mesh, groups, probe):
+    dst = root / "facial-hair"
+    dst.mkdir(exist_ok=True)
     labels = ("neutral", "speech", "blink", "head-turn-35", "jaw-open")
     poses = {}
     eyes = {}
@@ -451,6 +455,8 @@ def build(config, root):
         eligible = np.ones(len(p), bool)
         for label, v in poses.items():
             at = np.flatnonzero(eligible)
+            if not len(at):
+                break
             moved = transport(p[at], host[at], bind[at], mesh.xyz, v, mesh.tri)
             hit, _ = check(probe, moved, r[at], host[at], v, mesh.tri)
             if name.endswith("Lashes"):

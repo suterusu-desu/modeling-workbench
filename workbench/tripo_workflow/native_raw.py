@@ -195,9 +195,16 @@ def photograph(job):
         "back": -forward,
     }
     manifest = {}
+    if "camera_angles" in job:
+        views = {}
+        for name, (yaw, pitch) in job["camera_angles"].items():
+            yaw, pitch = math.radians(yaw), math.radians(pitch)
+            horizontal = forward * math.cos(yaw) + side * math.sin(yaw)
+            views[name] = horizontal * math.cos(pitch) + up * math.sin(pitch)
     for name, toward in views.items():
         right = up.cross(toward).normalized()
-        rot = Matrix([right, up, toward]).transposed().to_4x4()
+        camera_up = toward.cross(right).normalized()
+        rot = Matrix([right, camera_up, toward]).transposed().to_4x4()
         rot.translation = center + toward * (extent * 3)
         obj.matrix_world = rot
         manifest[name] = {

@@ -181,6 +181,13 @@ def skin_graph(
             fallback = neutral
             if not is_normal and physical_detail:
                 fallback = image(Path(physical_detail) / "fallback-albedo.png").outputs[0]
+                observed = Path(physical_detail) / "observed-skin-fill.png"
+                if observed.is_file():
+                    lining = tree.nodes.new("ShaderNodeMixRGB")
+                    links.new(safe.outputs["Fac"], lining.inputs[0])
+                    links.new(fallback, lining.inputs[1])
+                    links.new(image(observed).outputs[0], lining.inputs[2])
+                    fallback = lining.outputs[0]
             if not is_normal and fallback_gain is not None:
                 tint = tree.nodes.new("ShaderNodeVectorMath")
                 tint.operation = "MULTIPLY"

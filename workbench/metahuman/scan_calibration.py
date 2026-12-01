@@ -149,6 +149,27 @@ def fit(root):
     root, p, scan, tree, curves = resources(root)
     np.savez(root / "scan-landmarks.npz", **curves)
     basis, origin = register_pose(root, p, tree, curves)
+    if cfg.get("geometry_policy") == "native-rest":
+        # Rigid registration lives in the renderer's coordinate transform.
+        # Keep UE's serialized mesh, joint rest transforms and all correctives.
+        import shutil
+        from ..trials import fingerprint
+
+        output = root / "veteran_head.dna"
+        shutil.copyfile(dna, output)
+        np.savez_compressed(root / "pose-topology.npz", **p.tri)
+        if fingerprint(output) != fingerprint(Path(dna)):
+            raise ValueError("Native rest DNA copy differs from its UE export")
+        lip = np.concatenate([v for k, v in curves.items() if k.startswith("crv_lip_") and "inner" in k])
+        (root / "anatomy.json").write_text(json.dumps({
+            "lips": lip.tolist(),
+            "brows": [curves["crv_brow_lower_" + side].tolist() for side in ("l", "r")],
+        }))
+        (root / "rest-fit.json").write_text(json.dumps({
+            "policy": "native-rest", "source_dna_sha256": fingerprint(output),
+            "post_conformance_max_mm": 0.0, "head_vertices": len(p.parts["head"].rest),
+        }, indent=2))
+        return
     rt, reader = p.rt, p.rt.reader
     inverse = np.linalg.inv(basis)
     neutral = {k: s.rest @ basis + origin for k, s in p.parts.items()}

@@ -316,6 +316,15 @@ def register_detail(folder, image, pairs):
     return aligned[:, :, :3].astype("f4"), np.clip(valid / 9, 0, 1)
 
 
+def pigment_detail(rgb):
+    """Retain pore-scale variation within a surface without printing its silhouette."""
+    import cv2
+
+    rgb = np.ascontiguousarray(rgb, dtype="f4")
+    within = cv2.bilateralFilter(rgb, 9, sigmaColor=12, sigmaSpace=2.2)
+    return rgb - within
+
+
 def project_views(project, spec, root):
     import cv2
     from PIL import Image
@@ -369,7 +378,7 @@ def project_views(project, spec, root):
                 valid,
                 low,
                 mid - low,
-                registered - mid,
+                pigment_detail(registered) if detail_only and spec.get("edge_aware_pigment") else registered - mid,
             )
         )
     atlas = geo["uv"].reshape(-1, 2)
@@ -449,6 +458,7 @@ def project_views(project, spec, root):
                 "views": list(views),
                 "normal_power": p,
                 "photographic_detail_only": detail_only,
+                "edge_aware_pigment": bool(detail_only and spec.get("edge_aware_pigment")),
                 "covered_texels": seen,
                 "surface_texels": int(domain.sum()),
             },

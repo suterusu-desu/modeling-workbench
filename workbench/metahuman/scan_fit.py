@@ -22,6 +22,25 @@ def markers(text):
     return curves
 
 
+def tracking_overlay(root):
+    """Draw the tracker result in the original promoted-frame pixel coordinates."""
+    from PIL import Image, ImageDraw
+
+    root = Path(root)
+    curves = markers((root / "markers-tracked.t3d").read_text(encoding="utf-8-sig"))
+    with Image.open(root / "input/tracking-front.png") as source:
+        image = source.convert("RGB")
+    draw = ImageDraw.Draw(image)
+    for key, points in curves.items():
+        if len(points) > 1:
+            draw.line(list(map(tuple, points)), fill="#36e4b0", width=2)
+        elif len(points) == 1:
+            draw.point(tuple(points[0]), fill="#feb80c")
+    target = root / "input/tracking-overlay.png"
+    image.save(target)
+    return target
+
+
 def scan_object(root):
     import bpy
     from mathutils import Matrix

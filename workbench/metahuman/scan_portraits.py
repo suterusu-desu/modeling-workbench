@@ -20,6 +20,42 @@ def point_attribute(obj, name, values):
     attr.data.foreach_set("value", np.asarray(values, "f4"))
 
 
+def shade_ocular_lining(obj, surface, neutral, measured):
+    from .lookdev import make_material
+    from .scan_clearance import socket_chart
+    from .groom import smooth
+
+    mat, shader = make_material("Wet conjunctiva")
+    shader.inputs["Roughness"].default_value = 0.29
+    shader.inputs["Coat Weight"].default_value = 0.30
+    shader.inputs["Coat Roughness"].default_value = 0.07
+    tree = mat.node_tree
+    mix = tree.nodes.new("ShaderNodeMixRGB")
+    for socket, key in zip((1, 2), ("canthus", "sclera"), strict=True):
+        srgb = np.asarray(measured[key]) / 255
+        linear = np.where(srgb < 0.04045, srgb / 12.92, ((srgb + 0.055) / 1.055) ** 2.4)
+        mix.inputs[socket].default_value = (*linear, 1)
+    attr = tree.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "Ocular lining blend"
+    tree.links.new(attr.outputs["Fac"], mix.inputs[0])
+    tree.links.new(mix.outputs[0], shader.inputs["Base Color"])
+    obj.data.materials.append(mat)
+    slot = len(obj.data.materials) - 1
+    weight = np.zeros(len(neutral["head"]))
+    for role in ("eyeLeft", "eyeRight"):
+        _, verts, ids, _ = socket_chart(surface, neutral["head"], neutral[role])
+        members = set(verts[ids].tolist())
+        for poly in obj.data.polygons:
+            if members.issuperset(poly.vertices):
+                poly.material_index = slot
+        eye = neutral[role]
+        center = (eye.max(0) + eye.min(0)) / 2
+        radius = np.ptp(eye[:, 1]) / 2
+        distance = np.linalg.norm(neutral["head"][verts[ids]] - center, axis=1)
+        weight[verts[ids]] = smooth((radius + 0.002 - distance) / 0.002)
+    point_attribute(obj, attr.attribute_name, weight)
+
+
 def camera_frame(root):
     # Kept independent of host-only photographic processing inside Blender.
     height = json.loads((root / "input/export.json").read_text())["height_m"]
@@ -164,7 +200,21 @@ def build(root, *, apply_gain=True, appearance=None):
             neck = json.loads((root / "lookdev/scan-pbr.json").read_text())["neck_z_m"]
             # The native DCC face maps include a saturated coverage border
             # inside the captured low neck. The scan supplies that bare skin.
-            point_attribute(obj, "Native facial detail", smooth((xyz[:,2]-neck-0.014)/0.010))
+            point_attribute(
+                obj, "Native facial detail", smooth((xyz[:, 2] - neck - 0.014) / 0.010)
+            )
+            if cfg.get("reference_pack"):
+                # Selected-to-active tangent normals at the scan cut encode the
+                # end of the donor, where the receiver's anatomical neck continues.
+                normal_map = shader.inputs["Normal"].links[0].from_node
+                collar = tree.nodes.new("ShaderNodeAttribute")
+                collar.attribute_name = "Neck normal coverage"
+                point_attribute(
+                    obj,
+                    collar.attribute_name,
+                    smooth((xyz[:, 2] - neck - 0.023) / 0.021),
+                )
+                tree.links.new(collar.outputs["Fac"], normal_map.inputs["Strength"])
             attr = tree.nodes.new("ShaderNodeAttribute")
             attr.attribute_name = "Capture height"
             gate = tree.nodes.new("ShaderNodeMath")
@@ -236,13 +286,24 @@ def build(root, *, apply_gain=True, appearance=None):
             mat = optics(role, tex, physical=True)
         else:
             iris = (
-                lookdev / (role + ".png")
-                if role in ("eyeLeft", "eyeRight")
-                else None
+                lookdev / (role + ".png") if role in ("eyeLeft", "eyeRight") else None
             )
             mat = optics(role, tex, iris, physical=True)
         obj.data.materials.append(mat)
+        if role == "head" and (lookdev / "ocular-lining.json").is_file():
+            shade_ocular_lining(
+                obj,
+                s,
+                neutral,
+                json.loads((lookdev / "ocular-lining.json").read_text()),
+            )
     seat_eye_film(meshes["eyeshell"], neutral, physical=True)
+    fibers = None
+    if cfg.get("facial_attachment"):
+        from .photo_fibers_native import FaceFibers
+
+        with np.load(root / "lookdev/surface.npz") as skin:
+            fibers = FaceFibers(root, skin["triangles"])
 
     def pose(label):
         with np.load(root / "poses" / (label + ".npz")) as data:
@@ -251,6 +312,8 @@ def build(root, *, apply_gain=True, appearance=None):
                 obj.data.update()
             for name, value in zip(names, data["weights"], strict=True):
                 weights[name].default_value = float(value)
+            if fibers is not None:
+                fibers.pose(data["head"])
         bpy.context.view_layer.update()
 
     return pose
@@ -300,7 +363,9 @@ def render(root, light, mode="full"):
         bpy.ops.render.render(write_still=True)
 
     apply("neutral")
-    for name, angle in VIEWS.items():
+    views = dict(VIEWS)
+    views.update(cfg.get("additional_portrait_yaws", {}))
+    for name, angle in views.items():
         if mode == "probe" and name != "front":
             continue
         save("neutral", name, center, width, angle, 640 if mode == "probe" else 1024)
@@ -317,6 +382,11 @@ def render(root, light, mode="full"):
         "forehead": ((eye + other) / 2 + [0, 0, 0.044], 0.078, 0),
         "cheek": ((tip + eye) / 2 + [0, 0.012, -0.006], 0.062, 25),
         "lips": (lips, 0.082, 0),
+        **(
+            {"jaw": (lips + [0, 0, -0.014], 0.10, 25)}
+            if cfg.get("facial_attachment")
+            else {}
+        ),
         "ear": (ear, 0.096, 90),
     }
     if mode == "probe":

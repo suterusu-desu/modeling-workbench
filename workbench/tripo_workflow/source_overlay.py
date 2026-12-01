@@ -275,10 +275,15 @@ def publish(root, spec, records, symmetry=None):
     head = """<!doctype html><meta charset="utf-8"><title>Bare-head source review</title>
 <style>body{background:#191a1c;color:#eee;font:16px system-ui;margin:2em}div{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:5px}img{width:100%;display:block}a{color:#9cf}</style>"""
     note = html.escape(spec.get("inspection", "Visual inspection pending."))
+    reviews = [
+        f'<a href="{quote(path)}">{html.escape(title)}</a>'
+        for title, path in spec.get("related_reviews", {}).items()
+        if (root / path).is_file()
+    ]
     content = (
         "<h1>Bare-head source review</h1><p>"
         + note
-        + "</p><p>Source and candidate · 50% overlay · Source contours in red, candidate in cyan · 4× RGB difference. Open any image at native resolution.</p>"
+        + "</p><p>" + " · ".join(reviews) + "</p><p>Source and candidate · 50% overlay · Source contours in red, candidate in cyan · 4× RGB difference. Open any image at native resolution.</p>"
         '<p><a href="overlay-audit.json">Native station measurements and skin patches</a> · '
         '<a href="gate.json">Pre-Tripo measurement gate</a></p>' + "".join(rows)
     )

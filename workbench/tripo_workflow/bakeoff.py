@@ -60,7 +60,7 @@ def photos(root, slot, references):
     return paths
 
 
-def raw_photo(root, record, settings, resolution, samples, cache):
+def raw_photo(root, record, settings, resolution, samples, cache, *, camera_angles=None):
     raw = workspace.local(root, record["source"])
     if packs.sha(raw) != record["sha256"]:
         raise ValueError("Stored raw candidate changed")
@@ -72,9 +72,19 @@ def raw_photo(root, record, settings, resolution, samples, cache):
         "renderer": packs.sha(Path(__file__).with_name("native_raw.py")),
         "blender": blender.executable(),
     }
+    views = VIEWS
+    if camera_angles is not None:
+        allowed = {"front", "front-left", "front-right", "left", "right", "back"}
+        if not camera_angles or set(camera_angles) - allowed:
+            raise ValueError("Unknown photo camera names")
+        for angles in camera_angles.values():
+            if len(angles) != 2 or not np.isfinite(angles).all() or abs(angles[1]) >= 90:
+                raise ValueError("Expected finite yaw and nonpolar pitch")
+        spec["camera_angles"] = {k: list(v) for k, v in camera_angles.items()}
+        views = tuple(camera_angles)
     stamp = key(spec)
     dst = cache / stamp
-    names = {f"{v}-{m}.png" for v in VIEWS for m in ("overcast", "clay")}
+    names = {f"{v}-{m}.png" for v in views for m in ("overcast", "clay")}
     if (dst / "photography.json").is_file():
         doc = packs.read(dst / "photography.json")
         if (
@@ -99,6 +109,7 @@ def raw_photo(root, record, settings, resolution, samples, cache):
                 "calibration": settings,
                 "resolution": resolution,
                 "samples": samples,
+                **({"camera_angles": spec["camera_angles"]} if camera_angles is not None else {}),
             },
         )
         run_native(
@@ -112,7 +123,7 @@ def raw_photo(root, record, settings, resolution, samples, cache):
         receipt = packs.read(Path(tmp) / "result.json")
         images = {
             v + "-" + m + ".png": packs.sha(stage / (v + "-" + m + ".png"))
-            for v in VIEWS
+            for v in views
             for m in ("overcast", "clay")
         }
         if packs.sha(raw) != record["sha256"]:
@@ -701,16 +712,21 @@ def cardinal_scores(refs, rendered):
     ]
 
 
-def measure_head_frame(root, slot, rec, raw_cache):
+def measure_head_frame(root, slot, rec, raw_cache, *, references=None):
     """Measure cardinal orientation from all four pack views and rim-to-chin height in projection."""
     from .landmarks import detect, matte
 
-    folder = packs.pack(root, slot)
-    norm = packs.read(folder / "normalization.json")
+    if references is None:
+        folder = packs.pack(root, slot)
+        norm = packs.read(folder / "normalization.json")
+        references = {
+            view: (folder / "normalized" / (view + ".png"), item["normalized_sha256"])
+            for view, item in norm["views"].items()
+        }
     ref = []
     for view in ("front", "left", "back", "right"):
-        img = folder / "normalized" / (view + ".png")
-        if packs.sha(img) != norm["views"][view]["normalized_sha256"]:
+        img, digest = references[view]
+        if packs.sha(img) != digest:
             raise ValueError("Changed normalized registration reference")
         with Image.open(img) as src:
             rgb = np.asarray(
