@@ -87,7 +87,7 @@ def inspect(root):
     return report
 
 
-def reopened_sweep(root, *, performance_frames=False):
+def reopened_sweep(root, *, performance_frames=False, destination=None):
     from mathutils.bvhtree import BVHTree
     from .calibration import NativePerformer
     from .scan_clearance import socket_chart
@@ -135,7 +135,7 @@ def reopened_sweep(root, *, performance_frames=False):
     receipt = (
         "performance-clearance.json" if performance_frames else "exterior-replay.json"
     )
-    (root / receipt).write_text(json.dumps(observations, indent=2))
+    (Path(destination or root) / receipt).write_text(json.dumps(observations, indent=2))
     if any(any(row["exterior_contacts_lr"]) for row in observations.values()):
         raise ValueError("Reopened DNA exterior lid contacts in the native sweep")
 

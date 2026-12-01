@@ -190,9 +190,12 @@ class LineAsset:
             }
             group = {"attributes": attrs, "mode": 1, "material": material}
             if not portable:
+                host = data[name + "_host"][ids]
+                if host.dtype.kind not in "iu" or host.min() < 0 or host.max() > 0xFFFFFFFF:
+                    raise ValueError("Host triangle indices must fit unsigned 32-bit integers")
                 per_strand = {
                     "_STRAND": ids + first_strand,
-                    "_HOST": data[name + "_host"][ids],
+                    "_HOST": host.astype("u4", copy=False),
                     "_BIND": data[name + "_bind"][ids],
                 }
                 if name != "Guides":
