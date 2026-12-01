@@ -267,10 +267,17 @@ def publish(root, sculpt, portrait):
 
     case = packs.read(root / "sculpt-photography.json")
     rows = []
+    ray_fit = (root / "ray-fit.json").is_file()
     for view, spec in case["views"].items():
         views = [
-            (Path(spec["photo"]), "Approved bare photograph"),
-            (initial / (view + ".png"), "Stock conformance"),
+            (
+                Path(spec["photo"]),
+                "Original haired photograph" if ray_fit else "Approved bare photograph",
+            ),
+            (
+                initial / (view + ".png"),
+                "Previous editable Character" if ray_fit else "Stock conformance",
+            ),
             (final / (view + ".png"), "Final editable Character"),
             (final / (view + "-split.png"), "Photograph and sculpt split"),
         ]
@@ -285,11 +292,25 @@ def publish(root, sculpt, portrait):
         )
     records = [
         (dna, "Standalone head DNA"),
+        *[
+            (root / name, label)
+            for name, label in (
+                ("measurements.json", "Native head measurements"),
+                ("inspection.json", "Visual inspection"),
+                ("registration-audit.json", "Fixed photo cameras"),
+            )
+            if (root / name).is_file()
+        ],
         (Path(packs.read(root / "export-ue.json")["packages"][0]), "DCC head DNA"),
         (root / "export-ue.json", "UE Character export"),
         (initial / "residuals.json", "Stock measurements"),
         (final / "residuals.json", "Sculpted measurements"),
         (sculpt / "reopened-fit-audit.json", "Reopened pre-rig fit"),
+        *(
+            [(root / "ray-fit.json", "Five-view native landmark rays")]
+            if (root / "ray-fit.json").is_file()
+            else []
+        ),
         (root / "native-replay.json", "Standalone replay"),
         (root / "performance.json", "Blender replay"),
         (root / "performance-clearance.json", "Every performance frame"),

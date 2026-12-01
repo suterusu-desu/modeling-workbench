@@ -27,7 +27,19 @@ def photo_interior(xyz, normals, cameras, source):
     return covered / np.maximum(1e-7, weight)
 
 
-def undercoat(mesh, faces, ids, center, guide, cameras, source, rng, count):
+def undercoat(
+    mesh,
+    faces,
+    ids,
+    center,
+    guide,
+    cameras,
+    source,
+    rng,
+    count,
+    *,
+    feather_hairline=False,
+):
     """Seat short hair on the scalp below the longer photographed locks."""
     face = faces[ids]
     cross = np.cross(face[:, 1] - face[:, 0], face[:, 2] - face[:, 0])
@@ -47,6 +59,25 @@ def undercoat(mesh, faces, ids, center, guide, cameras, source, rng, count):
     guess = (
         roots[:, None] + u * rng.uniform(0.021, 0.048, (count, 1, 1)) * tangent[:, None]
     )
+    if feather_hairline:
+        # A curved root bed rises into the part. Keep peripheral wisps tangent
+        # to the head and stagger the sweep instead of extruding a straight fringe.
+        frontal = (
+            (roots[:, 0] > 0.031)
+            & (np.abs(roots[:, 1]) < 0.070)
+            & (roots[:, 2] < 0.218)
+        )
+        up = np.array([-0.40, 0, 1.0])
+        lift = unit(up - (normals @ up)[:, None] * normals)
+        bend = unit(
+            tangent + np.sign(roots[:, 1] - 0.014)[:, None] * np.array([0.0, 0.5, 0.0])
+        )
+        station = u[0, :, 0]
+        arc = (
+            lift[:, None] * (1 - np.exp(-3.5 * station))[None, :, None] * 0.018
+            + bend[:, None] * station[None, :, None] ** 1.7 * 0.027
+        )
+        guess[frontal] = roots[frontal, None] + arc[frontal]
     rad = unit(guess - center)
     origins = center + rad * 0.44
     _, _, dist = cast(mesh.scene, origins.reshape(-1, 3), -rad.reshape(-1, 3))

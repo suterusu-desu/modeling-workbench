@@ -250,6 +250,10 @@ def publish(root):
                 )
             regions[name] = row
         result["registered_regions"] = regions
+        if cfg.get("groom_profile") == "damp-ribbons":
+            from .ribbon_audit import silhouette_levels
+
+            result["silhouette_levels"] = silhouette_levels(root)
         for mode in ("control", "substrate"):
             probe = root / ("eye-" + mode) / "studio/front.png"
             if probe.is_file():
@@ -340,14 +344,69 @@ def publish(root):
         },
     )
     receipts.append(("locked-head.json", "Locked head and native clearance"))
-    if cfg.get("rebind_previous"):
+    if cfg.get("groom_profile") == "damp-ribbons":
+        receipts.extend(
+            [
+                ("ridge/hierarchy-audit.json", "Retained hero fibres and nape bundles"),
+                ("inspection.json", "Native visual inspection"),
+                ("verification.json", "Final portrait and motion asset hashes"),
+                (
+                    os.path.relpath(src / "review.html", root),
+                    "Clay sculpt and five-view shell comparison",
+                ),
+                ("denoising.json", "Fixed-seed hair denoising comparison"),
+                ("lookdev/bridge-repair.json", "Nasal bridge pigment repair"),
+                ("ridge/clearance.json", "Five-pose scalp clearance"),
+            ]
+        )
+        if (root / "denoise-optix/studio/back.png").is_file():
+            macros.append(
+                section(
+                    "Rear lock detail at native scale",
+                    [
+                        (
+                            root / "denoise-optix/studio/back.png",
+                            "OptiX RGB, albedo and normal",
+                        ),
+                        (
+                            root / "denoise-raw/studio/back.png",
+                            "Raw Cycles at the same samples and seed",
+                        ),
+                        (
+                            root / "denoise-reference/studio/back.png",
+                            "Independent higher-sample raw reference",
+                        ),
+                    ],
+                )
+            )
+        if (root / "bridge-verified/studio/front.png").is_file():
+            macros.append(
+                section(
+                    "Paired marks at the nasal bridge",
+                    [
+                        (
+                            root / "bridge-probe/studio/Appearance.png",
+                            "Original appearance",
+                        ),
+                        (
+                            root / "bridge-probe/studio/Base-Color.png",
+                            "Pigment isolation",
+                        ),
+                        (
+                            root / "bridge-verified/studio/front.png",
+                            "Repaired appearance",
+                        ),
+                    ],
+                )
+            )
+    if cfg.get("rebind_previous") or cfg.get("groom_profile") == "damp-ribbons":
         receipts.extend(
             [
                 (
                     os.path.relpath(floor / "review.html", root),
                     "Native sculpt and replay",
                 ),
-                ("prior-cameras.json", "Matched V5 cameras"),
+                ("prior-cameras.json", "Previous portrait cameras"),
                 ("blink/quarter-speed.mp4", "Quarter-speed native blink"),
                 ("blink/blink-frames.jpg", "Native blink sequence"),
             ]

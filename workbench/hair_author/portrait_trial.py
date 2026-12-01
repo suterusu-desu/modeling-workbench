@@ -20,6 +20,7 @@ def main():
             "qualify",
             "render",
             "prior-render",
+            "denoising",
             "blink",
             "alignment",
             "review",
@@ -45,12 +46,16 @@ def main():
         import json
 
         config = json.loads((root / "case.json").read_text())
-        if config.get("rebind_previous"):
+        if config.get("rebind_previous") or config.get("transfer_skin"):
             from .portrait_rebind import prepare
             from ..metahuman.portrait_polish import follicle_maps
             from ..tripo_workflow import packs
 
             prepare(root)
+            if (root / "pigment-traces.json").is_file():
+                from ..metahuman.portrait_repair import repair
+
+                repair(root)
             path = root / "lookdev/polish.json"
             packs.write(path, {**packs.read(path), **follicle_maps(root)})
         elif config.get("polish_profile") == "damp-sweep":
@@ -115,6 +120,27 @@ def main():
                 "from workbench.metahuman.eye_clearance_audit import reopened_sweep; reopened_sweep(sys.argv[-2], destination=sys.argv[-1], archived_poses=('neutral','blink','speech','jaw-open','head-turn-35'))",
                 [cfg["floor"], root],
             )
+        if cfg.get("groom_profile") == "damp-ribbons":
+            from .ribbon_audit import hierarchy
+            from ..metahuman.portrait_polish import follicle_maps
+
+            hierarchy(root)
+            path = root / "lookdev/polish.json"
+            packs.write(path, {**packs.read(path), **follicle_maps(root)})
+    elif args.stage == "denoising":
+        from ..trials import run_native
+        from .ribbon_audit import denoising
+
+        run_native(
+            None,
+            "from workbench.hair_author.finalist_studio import render_samples; render_samples(sys.argv[-1])",
+            [root],
+            threads=8,
+            timeout=360,
+            progress_dir=root,
+            stall_timeout=120,
+        )
+        denoising(root)
     elif args.stage == "alignment":
         from ..trials import run_native
         from .split_registration import audit, review
@@ -177,7 +203,12 @@ def main():
         )
     else:
         from .portrait_review import publish
+        from ..tripo_workflow import packs
 
+        if packs.read(root / "case.json").get("groom_profile") == "damp-ribbons":
+            from .ribbon_audit import verify_release
+
+            verify_release(root)
         publish(root)
 
 

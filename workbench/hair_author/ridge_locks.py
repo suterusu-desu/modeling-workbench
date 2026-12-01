@@ -88,6 +88,12 @@ def scalp(root, count=186, strands=58100, *, coverage=None):
 
     root = Path(root)
     cfg = packs.read(root / "case.json")
+    if cfg.get("groom_profile") == "damp-ribbons":
+        from .damp_ribbons import author
+
+        if coverage is not None:
+            raise ValueError("Build the ribbon undercoat with its measured cage guides")
+        return author(root)
     dst = root / "ridge"
     dst.mkdir(exist_ok=True)
     floor = Path(cfg["floor"])

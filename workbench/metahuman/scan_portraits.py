@@ -177,7 +177,7 @@ def build(root, *, apply_gain=True, appearance=None, native_fibers=True):
             mat, shader = make_material("Registered physical skin")
             weights = skin_graph(
                 mat,
-                Path(cfg["floor"]) / "lookdev/ue-graphs",
+                Path(cfg.get("wrinkle_graph_dir", Path(cfg["floor"]) / "lookdev/ue-graphs")),
                 tex,
                 names,
                 reprojected=lookdev,

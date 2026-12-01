@@ -50,7 +50,10 @@ def prepare(root):
     into_fbx = np.array(registration["rotation"]).T @ np.array(
         [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
     )
-    cameras = packs.read(prior / "face-cameras.json")
+    camera_source = prior / "face-cameras.json"
+    if not camera_source.is_file():
+        camera_source = prior / "studio-cameras.json"
+    cameras = packs.read(camera_source)
     audit = {}
     for view, cam in cameras.items():
         if view == "back":
@@ -267,6 +270,24 @@ def facial_groups(root):
             line += (feet - line[:, 0])[:, None]
             radius = file[name + "_radius"].copy()
             x, y, z = feet.T
+            if name == "Brows" and packs.read(root / "case.json").get(
+                "transfer_facial_groups"
+            ):
+                inner = np.flatnonzero(abs(y) < np.quantile(abs(y), 0.49))
+                chosen = rng.choice(inner, len(inner) // 3, replace=False)
+                delta = np.zeros((len(chosen), 3))
+                delta[:, 2] = -rng.uniform(0.0003, 0.0011, len(chosen))
+                hh, base, bb = binds(mesh, feet[chosen] + delta)
+                extension = base[:, None] + 0.91 * (line[chosen] - feet[chosen, None])
+                line, radius, h, b = (
+                    np.concatenate((a, extra))
+                    for a, extra in (
+                        (line, extension),
+                        (radius, 0.92 * radius[chosen]),
+                        (h, hh),
+                        (b, bb),
+                    )
+                )
             if name in ("Moustache", "JawStubble"):
                 wing = (
                     np.clip((abs(y) - 0.011) / 0.012, 0, 1)

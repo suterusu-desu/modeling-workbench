@@ -80,7 +80,7 @@ def shade_head(head, dst):
     return tree, s
 
 
-def black_hair(scalp, damp=False):
+def black_hair(scalp, damp=False, *, ribbons=False):
     from ..strand_studio import hair_material
 
     mat = hair_material()
@@ -106,7 +106,7 @@ def black_hair(scalp, damp=False):
         strand = tree.nodes.new("ShaderNodeHairInfo").outputs["Random"]
         lock = tree.nodes.new("ShaderNodeAttribute")
         lock.attribute_name = "Lock variation"
-        for key, base, spread, signal in (
+        ranges = (
             ("Offset", 0.031, 0.029, lock.outputs["Fac"]),
             ("Melanin", 0.985 if damp else 0.951, 0.015 if damp else 0.044, strand),
             (
@@ -123,7 +123,17 @@ def black_hair(scalp, damp=False):
                 if damp
                 else []
             ),
-        ):
+        )
+        if ribbons:
+            signal = lock.outputs["Fac"]
+            shader.inputs["Melanin"].default_value = 0.99
+            ranges = (
+                ("Offset", 0.031, 0.029, signal),
+                ("Roughness", 0.09, 0.05, signal),
+                ("Radial Roughness", 0.14, 0.06, signal),
+                ("Coat", 0.55, 0.25, signal),
+            )
+        for key, base, spread, signal in ranges:
             node = tree.nodes.new("ShaderNodeMath")
             node.operation = "MULTIPLY_ADD"
             tree.links.new(signal, node.inputs[0])
@@ -171,6 +181,9 @@ def render(
     neck_probe=None,
     camera_set=None,
     crop=None,
+    denoiser=None,
+    sample_count=384,
+    seed=None,
 ):
     import bpy
 
@@ -401,7 +414,9 @@ def render(
             "witness": root / "artist/evaluated.npz",
             "control": src / "artist/seated.npz",
         }[stage]
-        scalp = black_hair(True, damp)
+        scalp = black_hair(
+            True, damp, ribbons=cfg.get("groom_profile") == "damp-ribbons"
+        )
         with np.load(chosen) as f:
             hair = draw_curves(f, GROUPS[:-1], posed, rest, tri, scalp)
         # Flag the hair softbox off the cheek and cut neck. The key and fill remain common.
@@ -542,6 +557,20 @@ def render(
             scene.render.use_border = True
             scene.render.border_min_x, scene.render.border_max_x = 0.31, 0.76
             scene.render.border_min_y, scene.render.border_max_y = 0.42, 0.55
+        if cfg.get("groom_profile") == "damp-ribbons":
+            mode = denoiser or cfg.get("denoiser", "raw")
+            if mode not in ("raw", "optix"):
+                raise ValueError("Choose raw or optix hair sampling")
+            scene.cycles.use_denoising = mode == "optix"
+            scene.cycles.denoiser = "OPTIX"
+            scene.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
+            scene.cycles.filter_width = 0.75
+            if sample_count < 1:
+                raise ValueError("Positive sample count required")
+            if seed is not None:
+                scene.cycles.seed = seed
+            scene.cycles.samples = sample_count
+            scene.cycles.adaptive_threshold = 0.003
         if preview:
             scene.render.resolution_percentage = 45
             scene.cycles.samples = 12
@@ -555,6 +584,9 @@ def render(
                     **recipe,
                     "camera": cams[view],
                     "crop": crop,
+                    "denoised": bool(scene.cycles.use_denoising),
+                    "seed": scene.cycles.seed,
+                    "filter_width": scene.cycles.filter_width,
                     "samples": scene.cycles.samples,
                 },
                 indent=2,
@@ -577,3 +609,25 @@ def render(
         tree.links.new(skin.inputs["Base Color"].links[0].from_socket, emit.inputs[0])
         tree.links.new(emit.outputs[0], out.inputs["Surface"])
         shot("pigment")
+
+
+def render_samples(root):
+    """Render a repeat, a denoised pair and a converged independent reference in Blender."""
+    root = Path(root)
+    box = json.loads((root / "case.json").read_text(encoding="utf8"))["denoise_crop"]
+    for name, mode, sample_count, seed in (
+        ("raw", "raw", 384, 0),
+        ("optix", "optix", 384, 0),
+        ("reference", "raw", 1152, 3),
+        ("repeat", "raw", 384, 0),
+    ):
+        render(
+            root,
+            ["back"],
+            stage="ridge",
+            destination="denoise-" + name,
+            denoiser=mode,
+            crop=tuple(box),
+            sample_count=sample_count,
+            seed=seed,
+        )

@@ -155,6 +155,8 @@ def export(root, *, folder="artist"):
         material.update(
             melanin=0.993, longitudinalRoughness=0.165, azimuthalRoughness=0.21
         )
+    if cfg.get("groom_profile") == "damp-ribbons":
+        material.update(melanin=0.99, longitudinalRoughness=0.115, azimuthalRoughness=0.17)
     palette = [("Cool black", material)]
     mids = {}
     bounds = {}
