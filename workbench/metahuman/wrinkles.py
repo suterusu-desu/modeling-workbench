@@ -93,7 +93,7 @@ def skin_graph(
     if physical_detail is not None:
         shader.subsurface_method = "RANDOM_WALK_SKIN"
         for name, value in {
-            "Subsurface Weight": 0.42, "Subsurface Scale": 0.004,
+            "Subsurface Weight": 0.29, "Subsurface Scale": 0.0015,
             "Subsurface Radius": (1.0, 0.35, 0.20), "Subsurface Anisotropy": 0.4,
             "Subsurface IOR": 1.40, "IOR": 1.40,
         }.items():
@@ -112,9 +112,22 @@ def skin_graph(
             mix = tree.nodes.new("ShaderNodeMixRGB")
             links.new(coverage, mix.inputs[0])
             if donor is None:
-                mix.inputs[1].default_value = (0.4, 0.4, 0.4, 1)
+                mix.inputs[1].default_value = (0.16, 0.16, 0.16, 1)
             else:
-                links.new(donor, mix.inputs[1])
+                # The scan's lower neck UV border returns zero roughness. Keep
+                # the native facial micro-specular channel intact above the fade.
+                neck_roughness = tree.nodes.new("ShaderNodeMath")
+                neck_roughness.operation = "MAXIMUM"
+                links.new(donor, neck_roughness.inputs[0])
+                neck_roughness.inputs[1].default_value = 0.60
+                links.new(neck_roughness.outputs[0], mix.inputs[1])
+            photo_roughness = Path(physical_detail) / "photo-roughness.png"
+            if socket == "Roughness" and photo_roughness.is_file():
+                measured = tree.nodes.new("ShaderNodeMixRGB")
+                measured.inputs[0].default_value = 0.32
+                links.new(native, measured.inputs[1])
+                links.new(image(photo_roughness, True).outputs[0], measured.inputs[2])
+                native = measured.outputs[0]
             links.new(native, mix.inputs[2])
             links.new(mix.outputs[0], shader.inputs[socket])
         links.new(split.outputs["Blue"], shader.inputs["Metallic"])

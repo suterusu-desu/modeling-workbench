@@ -322,6 +322,12 @@ def photo_groups(config, root, mesh, rng):
             ids[c],
             bary[c, 1:],
         )
+    groups.update(lid_fibers(root, mesh, cam, contours, rng))
+    return groups
+
+
+def lid_fibers(root, mesh, cam, contours, rng):
+    groups = {}
     # Native upper/lower margins supply the host triangles in the exposed
     # neutral, with tapered lash length at the canthi.
     for upper in (True, False):

@@ -13,16 +13,20 @@ from ..strand_validate import validate
 from ..tripo_workflow import packs
 
 
-def repair(root, *, covered=False):
+def repair(root, *, covered=False, folder="artist"):
     root = Path(root)
-    dest = root / "artist"
+    dest = root / folder
     cfg = packs.read(root / "case.json")
     floor = Path(cfg["floor"])
     with np.load(floor / "lookdev/surface.npz") as s:
         v, t = s["xyz"], s["triangles"]
     poses = {
         pose: np.load(floor / "poses" / (pose + ".npz"))["head"]
-        for pose in ("neutral", "blink", "speech", "head-turn-35")
+        for pose in (
+            ("neutral", "blink", "speech", "jaw-open", "head-turn-35")
+            if folder == "ridge"
+            else ("neutral", "blink", "speech", "head-turn-35")
+        )
     }
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
     out = {}
@@ -91,6 +95,8 @@ def repair(root, *, covered=False):
                     for n in poses
                 },
             }
+            if k + "_lock" in source:
+                out[k + "_lock"] = source[k + "_lock"][keep]
     np.savez(dest / "qualified.npz", **out)
     packs.write(
         dest / "clearance.json",
@@ -103,9 +109,9 @@ def repair(root, *, covered=False):
     )
 
 
-def export(root):
+def export(root, *, folder="artist"):
     root = Path(root)
-    dst = root / "artist"
+    dst = root / folder
     cfg = packs.read(root / "case.json")
     floor = Path(cfg["floor"])
     with np.load(floor / "lookdev/surface.npz") as s:

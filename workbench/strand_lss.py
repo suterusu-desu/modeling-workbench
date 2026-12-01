@@ -153,7 +153,7 @@ class LineAsset:
         self.bin.extend(memoryview(arr).cast("B"))
         return len(self.doc["accessors"]) - 1
 
-    def group(self, name, data, bindings, *, portable, first_strand, material_ids=None):
+    def group(self, name, data, bindings, *, portable, first_strand, material_ids=None, rigid_to_host=False):
         p = data[name]
         n, k = p.shape[:2]
         pr = []
@@ -198,7 +198,7 @@ class LineAsset:
                     "_HOST": host.astype("u4", copy=False),
                     "_BIND": data[name + "_bind"][ids],
                 }
-                if name != "Guides":
+                if name != "Guides" and not rigid_to_host:
                     per_strand["_GUIDES"] = bindings[0][ids]
                     per_strand["_GUIDE_WEIGHTS"] = bindings[1][ids]
                 for key, suffix in (

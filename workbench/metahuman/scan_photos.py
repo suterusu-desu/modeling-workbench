@@ -242,11 +242,14 @@ def rendered_stroma(root, front_path):
     return colors
 
 
-def iris(root, project, dcc, *, observed=None):
+def iris(
+    root, project, dcc, *, observed=None, appearance=None, prior=None, target=None
+):
     from .groom import smooth
     from .identity_review import stroma
 
     root, project, dcc = Path(root), Path(project), Path(dcc)
+    output = Path(appearance) if appearance is not None else root / "lookdev"
     cfg = json.loads((root / "pass.json").read_text())
     if "reference_pack" in cfg:
         from ..workspace import local
@@ -276,19 +279,15 @@ def iris(root, project, dcc, *, observed=None):
     for name, mark in (("eyeLeft", "pupil_right"), ("eyeRight", "pupil_left")):
         xy = params[mark]
         color = np.array(stroma(photo, (*xy, interpupillary * 0.09)))
+        if target is not None:
+            color = np.asarray(target[name])
         gain = color / np.maximum(1, np.median(original[band], axis=0))
-        if "reference_pack" in cfg:
-            gain[2] = min(gain[2], 1.0)
-            if observed is not None:
-                # Match photographed stroma ratios at the blue brightness the
-                # unboosted eye actually supports under the production light.
-                measured = np.asarray(observed[name])
-                target = color * min(1, measured[2] / max(1, color[2]))
-                gain *= target / np.maximum(1, measured)
-                gain[2] = min(gain[2], 1.0)
+        if observed is not None:
+            reference_gain = prior[name]["native_gain"] if prior is not None else gain
+            gain = np.asarray(reference_gain) * color / np.maximum(1, observed[name])
         rgb = original * (1 + mask[..., None] * (gain - 1))
         Image.fromarray(np.rint(np.clip(rgb, 0, 255)).astype("u1")).save(
-            root / "lookdev" / (name + ".png")
+            output / (name + ".png")
         )
         results[name] = {
             "target_photo_stroma": color.tolist(),
@@ -306,7 +305,7 @@ def iris(root, project, dcc, *, observed=None):
             for key, fraction in (("canthus", 0.15), ("sclera", 0.45)):
                 x, y = np.rint(corner + fraction * (pupil - corner)).astype(int)
                 samples[key].extend(photo[y - 2 : y + 3, x - 2 : x + 3].reshape(-1, 3))
-        (root / "lookdev/ocular-lining.json").write_text(
+        (output / "ocular-lining.json").write_text(
             json.dumps(
                 {
                     key: np.median(values, axis=0).tolist()
@@ -315,4 +314,4 @@ def iris(root, project, dcc, *, observed=None):
                 indent=2,
             )
         )
-    (root / "lookdev/iris.json").write_text(json.dumps(results, indent=2))
+    (output / "iris.json").write_text(json.dumps(results, indent=2))

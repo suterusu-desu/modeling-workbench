@@ -1,0 +1,100 @@
+"""Execute a private portrait trial in independently repeatable host, CUDA or Blender stages."""
+
+import argparse
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    parser.add_argument(
+        "stage",
+        choices=(
+            "fields",
+            "intrinsics",
+            "raycast",
+            "skin",
+            "face",
+            "locks",
+            "coverage",
+            "qualify",
+            "render",
+            "review",
+        ),
+    )
+    args = parser.parse_args()
+    root = args.root.resolve(strict=True)
+    if args.stage == "intrinsics":
+        from ..metahuman.portrait_materials import intrinsics
+
+        intrinsics(root)
+    elif args.stage == "raycast":
+        from .geom_raycast import render
+
+        render(root)
+    elif args.stage == "fields":
+        from ..metahuman.portrait_materials import fields
+
+        fields(root)
+    elif args.stage == "skin":
+        from ..metahuman.portrait_projection import project_skin
+
+        project_skin(root)
+    elif args.stage == "face":
+        from ..metahuman.finalist_bristles import build
+
+        build(root)
+    elif args.stage in ("locks", "coverage"):
+        from ..trials import run_native
+        from .ridge_locks import scalp
+
+        if args.stage == "coverage":
+            from shutil import copyfile
+
+            folder = root / "ridge"
+            control = folder / "coverage-control"
+            control.mkdir(exist_ok=True)
+            for file in [
+                folder / "input.npz",
+                folder / "guides.npz",
+                folder / "construction.json",
+                *(folder / "studio").glob("*-matte.png"),
+            ]:
+                if not (control / file.name).exists():
+                    copyfile(file, control / file.name)
+            if len(list(control.glob("*-matte.png"))) != 5:
+                raise ValueError("Render all five base coverage mattes first")
+            scalp(root, count=32, strands=5500, coverage=control)
+        else:
+            scalp(root)
+        run_native(
+            None,
+            "from workbench.hair_author.ridge_locks import evaluate; evaluate(sys.argv[-1])",
+            [root],
+            timeout=240,
+        )
+    elif args.stage == "qualify":
+        from .finalist_clearance import repair, export
+
+        repair(root, folder="ridge")
+        export(root, folder="ridge")
+    elif args.stage == "render":
+        from ..trials import run_native
+
+        run_native(
+            None,
+            "from workbench.hair_author.finalist_studio import render; render(sys.argv[-1],stage='ridge')",
+            [root],
+            threads=8,
+            timeout=420,
+            progress_dir=root / "ridge/studio",
+            stall_timeout=150,
+        )
+    else:
+        from .portrait_review import publish
+
+        publish(root)
+
+
+if __name__ == "__main__":
+    main()

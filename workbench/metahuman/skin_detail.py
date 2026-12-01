@@ -30,7 +30,7 @@ def pore_maps(normals, radius_px):
     )
 
 
-def prepare(normal_path, output):
+def prepare(normal_path, output, *, full_native=False):
     from PIL import Image
 
     output = Path(output)
@@ -39,7 +39,7 @@ def prepare(normal_path, output):
         rgb = np.asarray(im.convert("RGB"))
     # Use a fixed fraction of the native face UV extent across DCC export resolutions.
     micro, cavity = pore_maps(rgb, max(0.75, rgb.shape[1] / 1024))
-    Image.fromarray(micro).save(output / "native-pores.png")
+    Image.fromarray(rgb if full_native else micro).save(output / "native-pores.png")
     Image.fromarray(cavity).save(output / "pore-cavity.png")
 
 

@@ -23,14 +23,21 @@ def contour_height(curve, y):
     return np.interp(y, seq[:, 1], seq[:, 2])
 
 
-def bristles(roots, n, kind, rng):
+def bristles(roots, n, kind, rng, field=None):
     side = np.tanh(roots[:, 1] / 0.005)
     length = {
         "Moustache": (0.0015, 0.0038),
         "Goatee": (0.0015, 0.0039),
         "JawStubble": (0.00070, 0.0026),
         "Brows": (0.003, 0.0063),
+        "Sideburns": (0.004, 0.012),
     }[kind]
+    if field is not None:
+        length = {
+            "Moustache": (0.0035, 0.007),
+            "Goatee": (0.0035, 0.0075),
+            "JawStubble": (0.0015, 0.004),
+        }.get(kind, length)
     dirs = np.tile([-0.42, 0.0, -1.0], (len(n), 1))
     if kind == "Moustache":
         dirs = np.c_[np.zeros(len(n)), 0.75 * side, -np.ones(len(n))]
@@ -42,22 +49,39 @@ def bristles(roots, n, kind, rng):
         ]
     dirs += rng.normal(0, 0.085, dirs.shape)
     tangent = unit(dirs - (dirs * n).sum(1)[:, None] * n)
+    if field is not None and kind != "Brows":
+        from .portrait_follicles import clumped_direction
+
+        field = field * np.where((field * tangent).sum(1) >= 0, 1.0, -1.0)[:, None]
+        tangent = clumped_direction(roots, n, unit(tangent + 0.7 * field), rng)
     t = np.linspace(0, 1, 10)[None, :, None]
     lift = 0.26 if kind == "Brows" else 0.41
     curve = roots[:, None] + rng.uniform(*length, (len(n), 1, 1)) * (
         t * tangent[:, None] + lift * (t - 0.29 * t * t) * n[:, None]
     )
+    if field is not None:
+        extent = np.linalg.norm(np.diff(curve, axis=1), axis=2).sum(1)
+        curve = (
+            roots[:, None]
+            + (curve - roots[:, None])
+            * (np.clip(extent, *length) / extent)[:, None, None]
+        )
     radius = (
         rng.uniform(28e-6, 46e-6, len(n))
         if kind == "Brows"
         else rng.uniform(45e-6, 55e-6, len(n))
     )
     return curve.astype("f4"), (
-        radius[:, None] * (1 - 0.97 * t[0, :, 0]) ** 0.8
+        radius[:, None]
+        * (
+            (1 - 0.60 * t[0, :, 0])
+            if field is not None and kind != "Brows"
+            else (1 - 0.97 * t[0, :, 0]) ** 0.8
+        )
     ).astype("f4")
 
 
-def seed(floor, src):
+def seed(floor, src, portrait=None):
     g = np.load(floor / "lookdev/surface.npz")
     mesh, tri = g["xyz"], g["triangles"]
     lm = np.load(floor / "scan-landmarks.npz")
@@ -129,10 +153,10 @@ def seed(floor, src):
         )
     brow *= band((normals[host, 0] - 0.16) / 0.4)
     # Use the original portrait as a broad density guide only. Geometry supplies every direction.
-    cams = packs.read(src / "cage/carved/cameras.json")
+    cams = {} if portrait else packs.read(src / "cage/carved/cameras.json")
     density = np.zeros(len(p))
     votes = density.copy()
-    for v in ("front", "left", "right"):
+    for v in ("front", "left", "right") if cams else ():
         im = cv2.imread(
             str(src / "photo-pack/normalized" / (v + ".png")), cv2.IMREAD_GRAYSCALE
         )
@@ -146,13 +170,36 @@ def seed(floor, src):
         wt = np.maximum(0, normals[host] @ cams[v]["toward_camera"]) ** 4
         density += wt * np.clip((150 - avg[pixel[:, 1], pixel[:, 0]]) / 90, 0, 1)
         votes += wt
-    pigment = 0.37 + 0.63 * density / np.maximum(0.01, votes)
+    pigment = density / np.maximum(0.01, votes)
+    field = None
+    sideburn = np.zeros(len(p))
+    if portrait:
+        from .portrait_follicles import support
+        from ..hair_author.projection import Mesh
+
+        surface = Mesh(mesh, tri)
+        pigment, field = support(portrait, p, normals[host], surface)
+        jaw *= band((0.55 - zrel) / 0.4)
+        for side in "lr":
+            helix = lm["crv_ear_inner_helix_" + side]
+            bottom, top = np.min(helix[:, 2]) - 0.013, np.max(helix[:, 2]) + 0.019
+            ahead = helix[:, 0].max() + 0.006 + 0.004 * (z - top) / (top - bottom)
+            sideburn = np.maximum(
+                sideburn,
+                np.exp(-(((x - ahead) / 0.011) ** 2))
+                * band((z - bottom) / 0.014)
+                * band((top - z) / 0.011)
+                * (y * helix[:, 1].mean() > 0)
+                * band((abs(y) - 0.046) / 0.015),
+            )
+        brow *= 0.56 + 0.44 * band((abs(y) - 0.012) / 0.012)
     groups = {}
     for k, w, count in [
-        ("Moustache", moust, 2550),
-        ("Goatee", goatee, 4100),
+        ("Moustache", moust, 3550 if portrait else 2550),
+        ("Goatee", goatee, 4900 if portrait else 4100),
         ("JawStubble", jaw, 6800),
         ("Brows", brow, 1530),
+        *([("Sideburns", sideburn, 2700)] if portrait else []),
     ]:
         strength = w * (pigment if k != "Brows" else 0.65 + 0.35 * pigment)
         ids = np.flatnonzero(strength > 0.001)
@@ -160,7 +207,13 @@ def seed(floor, src):
         order = ids[
             np.argsort(rng.exponential(size=len(ids)) / strength[ids])[: count * 3]
         ]
-        line, r = bristles(p[order], normals[host[order]], k, rng)
+        line, r = bristles(
+            p[order],
+            normals[host[order]],
+            k,
+            rng,
+            None if field is None else field[order],
+        )
         keep = spaced_stubble(
             line[:, 0],
             line[:, -1],
@@ -177,6 +230,18 @@ def seed(floor, src):
             host[ids],
             np.c_[bc[ids, 1:], np.zeros(len(ids))],
         )
+    if portrait:
+        from .photo_fibers import lid_fibers
+
+        lash = lid_fibers(
+            floor,
+            surface,
+            packs.read(portrait / "studio-cameras.json")["front"],
+            lm,
+            rng,
+        )
+        p, r, h, b = (np.concatenate(col) for col in zip(*lash.values(), strict=True))
+        groups["Eyelashes"] = (p, r, h, np.c_[b, np.zeros(len(b))])
     return groups, lips
 
 
@@ -186,7 +251,12 @@ def build(root):
     floor = Path(cfg["floor"])
     dst = root / "facial-hair"
     dst.mkdir(exist_ok=True)
-    groups, lips = seed(floor, Path(cfg["bakeoff"]))
+    portrait = root if (root / "fields/registration.json").is_file() else None
+    groups, lips = seed(floor, Path(cfg["bakeoff"]), portrait)
+    if portrait:
+        from .optical_fibers import budget
+
+        budget(root, groups, np.random.default_rng(767))
     with np.load(floor / "lookdev/surface.npz") as mesh:
         v, t = mesh["xyz"], mesh["triangles"]
     probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
@@ -207,6 +277,19 @@ def build(root):
         for pose, posed in poses.items():
             moved = transport(p, h, b, v, posed, t)
             bad, _ = check(probe, moved, r, h, posed, t)
+            globe = np.zeros_like(bad)
+            if name == "Eyelashes":
+                from .photo_fibers import globe_hits
+
+                with (
+                    np.load(floor / "pose-topology.npz") as topology,
+                    np.load(floor / "poses" / (pose + ".npz")) as archive,
+                ):
+                    for role in ("eyeLeft", "eyeRight"):
+                        globe |= globe_hits(
+                            probe, archive[role], topology[role], moved, r
+                        )
+                bad |= globe
             on_lip = np.zeros(len(p), bool)
             if name != "Brows":
                 # Undo rigid head orientation for the projected vermilion test.
@@ -221,6 +304,14 @@ def build(root):
                     for ii, bar in contours
                 ]
                 pts = moved @ rot
+                if portrait:
+                    quarter = np.arange(4)[None, None, :, None] / 4
+                    along = (
+                        pts[:, :-1, None] + quarter * np.diff(pts, axis=1)[:, :, None]
+                    )
+                    pts = np.concatenate(
+                        (along.reshape(len(pts), -1, 3), pts[:, -1:]), axis=1
+                    )
                 y, z = pts[:, :, 1], pts[:, :, 2]
                 middle = (y >= min(a[:, 1].min(), low[:, 1].min()) - 0.0007) & (
                     y <= max(a[:, 1].max(), low[:, 1].max()) + 0.0007
@@ -235,6 +326,7 @@ def build(root):
                 bad.any(1),
                 on_lip,
                 np.linalg.norm(moved[:, 0] - rooted(posed, t, h, b), axis=1),
+                globe.any(1),
             )
         for key, value in zip(
             ("", "_radius", "_host", "_bind"), (p, r, h, b), strict=True
@@ -248,8 +340,13 @@ def build(root):
                     "contacts": int(a[keep].sum()),
                     "vermilion_hits": int(l[keep].sum()),
                     "detached": int((d[keep] > 1e-6).sum()),
+                    **(
+                        {"globe_contacts": int(eye[keep].sum())}
+                        if name == "Eyelashes"
+                        else {}
+                    ),
                 }
-                for pose, (a, l, d) in measure.items()
+                for pose, (a, l, d, eye) in measure.items()
             },
         }
     np.savez_compressed(dst / "attachment.npz", **packed)
@@ -264,6 +361,7 @@ def build(root):
     }
     out = LineAsset([("Cool charcoal bristles", material)])
     uv = np.load(floor / "lookdev/surface.npz")["uv"]
+    offset = 0
     for k in groups:
         b = packed[k + "_bind"]
         h = packed[k + "_host"]
@@ -274,11 +372,17 @@ def build(root):
             k,
             packed,
             None,
-            portable=True,
-            first_strand=0,
+            portable=not bool(portrait),
+            first_strand=offset,
+            rigid_to_host=bool(portrait),
             material_ids=np.zeros(len(b), "i4"),
         )
+        offset += len(h)
     out.save(dst / "facial-hair.glb")
+    if portrait:
+        from .facial_interchange import verify
+
+        verify(root)
     from .finalist_pigment import shadow
 
     shadow(root)

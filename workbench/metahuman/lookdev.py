@@ -56,7 +56,7 @@ def optics(role, texture, iris=None, *, physical=False):
             tree.links.new(tex.outputs[0], occlusion.inputs[1])
             tree.links.new(ao.outputs["Color"], occlusion.inputs[2])
             tree.links.new(occlusion.outputs[0], shader.inputs["Base Color"])
-            shader.inputs["Roughness"].default_value = 0.17
+            shader.inputs["Roughness"].default_value = 0.03
             shader.inputs["Coat Weight"].default_value = 0.12 if physical else 0.5
             shader.inputs["Coat Roughness"].default_value = 0.035
         elif prefix == "eyelashes":
