@@ -143,6 +143,34 @@ def maps(root):
         Image.fromarray(np.rint(255 * rgb).clip(0, 255).astype("u1")).save(
             dst / (role + ".png")
         )
+    coverage = follicle_maps(root)
+    packs.write(
+        dst / "polish.json",
+        dict(
+            meso_gain=1.42,
+            localized_texels=changed,
+            changed_normal_texels=int(np.any(out != normal, axis=2).sum()),
+            unchanged_facial_albedo=packs.sha(base / "skin-albedo.png")
+            == packs.sha(dst / "skin-albedo.png"),
+            **coverage,
+        ),
+    )
+
+
+def follicle_maps(root):
+    """Measure scalp root coverage and continue native neck colours across the scan edge."""
+    from PIL import Image
+    from scipy.spatial import cKDTree
+    from ..tripo_workflow import packs
+
+    root = Path(root)
+    cfg = packs.read(root / "case.json")
+    floor = Path(cfg["floor"])
+    dst = root / "lookdev"
+    base = Path(cfg["previous"]) / "lookdev"
+    s = np.load(floor / "lookdev/surface.npz")
+    lm = np.load(floor / "scan-landmarks.npz")
+    xyz, tri, uv = (s[k] for k in ("xyz", "triangles", "uv"))
     with np.load(root / "ridge/qualified.npz") as strands:
         follicles = np.concatenate(
             [strands[k][:, 0] for k in ("HairMain", "BabyHairFront", "BabyHairBack")]
@@ -187,18 +215,7 @@ def maps(root):
             swatch <= 0.04045, swatch / 12.92, ((swatch + 0.055) / 1.055) ** 2.4
         ).astype("f4"),
     )
-    packs.write(
-        dst / "polish.json",
-        dict(
-            meso_gain=1.42,
-            localized_texels=changed,
-            changed_normal_texels=int(np.any(out != normal, axis=2).sum()),
-            unchanged_facial_albedo=packs.sha(base / "skin-albedo.png")
-            == packs.sha(dst / "skin-albedo.png"),
-            scalp_vertices=int((shadow > 0).sum()),
-            collar_samples=int(use.sum()),
-        ),
-    )
+    return dict(scalp_vertices=int((shadow > 0).sum()), collar_samples=int(use.sum()))
 
 
 def posed_lid_shadow(eye, rest, posed, curves):

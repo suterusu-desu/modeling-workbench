@@ -19,6 +19,8 @@ def main():
             "coverage",
             "qualify",
             "render",
+            "prior-render",
+            "blink",
             "alignment",
             "review",
         ),
@@ -42,10 +44,16 @@ def main():
 
         import json
 
-        if (
-            json.loads((root / "case.json").read_text()).get("polish_profile")
-            == "damp-sweep"
-        ):
+        config = json.loads((root / "case.json").read_text())
+        if config.get("rebind_previous"):
+            from .portrait_rebind import prepare
+            from ..metahuman.portrait_polish import follicle_maps
+            from ..tripo_workflow import packs
+
+            prepare(root)
+            path = root / "lookdev/polish.json"
+            packs.write(path, {**packs.read(path), **follicle_maps(root)})
+        elif config.get("polish_profile") == "damp-sweep":
             from ..metahuman.portrait_polish import maps
 
             maps(root)
@@ -77,7 +85,14 @@ def main():
                 raise ValueError("Render all five base coverage mattes first")
             scalp(root, count=32, strands=5500, coverage=control)
         else:
-            scalp(root)
+            from ..tripo_workflow import packs
+
+            if packs.read(root / "case.json").get("rebind_previous"):
+                from .portrait_rebind import scalp as rebind_scalp
+
+                rebind_scalp(root)
+            else:
+                scalp(root)
         run_native(
             None,
             "from workbench.hair_author.ridge_locks import evaluate; evaluate(sys.argv[-1])",
@@ -117,6 +132,37 @@ def main():
                 stall_timeout=150,
             )
         review(root)
+    elif args.stage == "prior-render":
+        from ..trials import run_native
+        from ..tripo_workflow import packs
+
+        run_native(
+            None,
+            "from workbench.hair_author.finalist_studio import render; render(sys.argv[-3], stage='ridge', camera_set=sys.argv[-2], destination=sys.argv[-1])",
+            [
+                packs.read(root / "case.json")["previous"],
+                root / "prior-cameras.json",
+                root / "prior-matched",
+            ],
+            threads=8,
+            timeout=420,
+            progress_dir=root / "prior-matched/studio",
+            stall_timeout=150,
+        )
+    elif args.stage == "blink":
+        from ..trials import run_native
+        from ..metahuman.blink_review import publish
+
+        run_native(
+            None,
+            "from workbench.metahuman.blink_review import render; render(sys.argv[-1],44,63)",
+            [root],
+            threads=8,
+            timeout=630,
+            progress_dir=root / "blink",
+            stall_timeout=120,
+        )
+        publish(root, 44, 63)
     elif args.stage == "render":
         from ..trials import run_native
 

@@ -4,8 +4,6 @@ from pathlib import Path
 
 import numpy as np
 
-from ..tripo_workflow import packs
-
 
 def uniform_camera(rendered, photographed):
     a, b = np.asarray(rendered, float), np.asarray(photographed, float)
@@ -17,7 +15,27 @@ def uniform_camera(rendered, photographed):
     return float(scale), b.mean(0) - scale * a.mean(0)
 
 
+def through_rigid_registration(camera, rotation, offset):
+    """Express a target camera in source space for row vectors mapped by x @ R + offset."""
+    rotation, offset = np.asarray(rotation), np.asarray(offset)
+    if (
+        not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-5)
+        or np.linalg.det(rotation) < 0
+    ):
+        raise ValueError("Expected a rigid camera registration")
+    projection = np.asarray(camera["projection"])
+    basis = projection[:, :3] @ rotation.T
+    translation = projection[:, 3] + projection[:, :3] @ offset
+    return dict(
+        camera,
+        projection=np.column_stack((basis, translation)).tolist(),
+        toward_camera=(rotation @ camera["toward_camera"]).tolist(),
+    )
+
+
 def audit(root):
+    from ..tripo_workflow import packs
+
     root = Path(root)
     specs = packs.read(root / "registration-marks.json")
     cameras = packs.read(root / "studio-cameras.json")
@@ -114,6 +132,8 @@ def render_check(original, corrected, row):
 
 
 def review(root):
+    from ..tripo_workflow import packs
+
     """Keep raw pixels and the registered camera renders available under a movable wipe."""
     import html
     import os

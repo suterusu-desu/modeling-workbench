@@ -45,9 +45,11 @@ def publish(root):
     d.mkdir(exist_ok=True)
     new = root / "ridge/studio"
     polish = cfg.get("polish_profile") == "damp-sweep"
-    prior = "v4" if polish else "v3"
-    version = "V5" if polish else "V4"
+    prior = cfg.get("prior_label", "v4" if polish else "v3")
+    version = cfg.get("review_label", "V5" if polish else "V4")
     old = Path(cfg["previous"]) / ("ridge/studio" if polish else "artist/studio")
+    if cfg.get("rebind_previous"):
+        old = root / "prior-matched/studio"
     cams = packs.read(root / "studio-cameras.json")
     marks = packs.read(pack / "normalization.json")["views"]
     lm = np.load(floor / "scan-landmarks.npz")
@@ -86,9 +88,10 @@ def publish(root):
     ):
         draw.text((j * 300 + 10, 12), label, fill="white")
     for i, v in enumerate(VIEWS):
+        reference_folder = old
         paths = [
             pack / "normalized" / (v + ".png"),
-            old / (v + ".png"),
+            reference_folder / (v + ".png"),
             new / (v + ".png"),
         ]
         photo, v3, b = [bakeoff.plate(p)[0] for p in paths]
@@ -126,7 +129,7 @@ def publish(root):
                 np.array(Image.open(folder / (v + "-matte.png")).getchannel("A")) >= 128
             )
 
-        current, previous_matte = matte(new), matte(old)
+        current, previous_matte = matte(new), matte(reference_folder)
         prior_key = prior
         met = {}
         interior = cv2.erode(mask.astype("u1"), np.ones((15, 15), "u1")).astype(bool)
@@ -210,6 +213,10 @@ def publish(root):
             ("ridge", new / "front.png"),
         ]
     }
+    if cfg.get("rebind_previous"):
+        previous_floor = Path(packs.read(Path(cfg["previous"]) / "case.json")["floor"])
+        prior_camera = packs.read(root / "prior-cameras.json")["front"]
+        irises[prior] = stromas(previous_floor, prior_camera, old / "front.png")
     packs.write(
         file,
         dict(
@@ -332,7 +339,19 @@ def publish(root):
             ),
         },
     )
-    receipts.append(("locked-head.json", "Locked head and existing native replay"))
+    receipts.append(("locked-head.json", "Locked head and native clearance"))
+    if cfg.get("rebind_previous"):
+        receipts.extend(
+            [
+                (
+                    os.path.relpath(floor / "review.html", root),
+                    "Native sculpt and replay",
+                ),
+                ("prior-cameras.json", "Matched V5 cameras"),
+                ("blink/quarter-speed.mp4", "Quarter-speed native blink"),
+                ("blink/blink-frames.jpg", "Native blink sequence"),
+            ]
+        )
     assessment = ""
     if (root / "inspection.json").is_file():
         assessment = "<h2>Visual inspection</h2>" + "".join(
@@ -372,7 +391,7 @@ def publish(root):
             else ""
         )
         + '<h2>Measurements and exports</h2><p class="receipts">'
-        + " · ".join(link(root / p, k) for p, k in receipts)
+        + " · ".join(link(root / p, k) for p, k in receipts if (root / p).is_file())
         + "</p></html>"
     )
     (root / "review.html").write_text(page, encoding="utf8")

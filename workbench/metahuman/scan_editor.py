@@ -109,7 +109,7 @@ def execute(root, stage):
             raise RuntimeError("New mesh identity solve failed")
         unreal.EditorAssetLibrary.save_loaded_asset(identity, False)
         ue_bridge.export_solved_template(name, root / "solved-template.fbx")
-        character = ue_bridge.conform(name, "MHC_" + subject)
+        character = ue_bridge.conform(name, config.get("conform_name", "MHC_" + subject))
         return {
             "identity": name,
             "character": character.get_path_name(),

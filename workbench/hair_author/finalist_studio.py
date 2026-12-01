@@ -11,13 +11,16 @@ VIEWS = ("front", "left", "right", "front-left", "back")
 
 
 def camera(scene, cam):
-    from mathutils import Vector
+    from mathutils import Matrix, Vector
 
     m = np.asarray(cam["projection"])
     target = Vector(np.linalg.pinv(m[:, :3]) @ (np.array(cam["size"]) * 0.5 - m[:, 3]))
     axis = Vector(cam["toward_camera"])
     scene.camera.location = target + axis * 0.95
-    scene.camera.rotation_euler = (-axis).to_track_quat("-Z", "Y").to_euler()
+    right, down = (Vector(row).normalized() for row in m[:, :3])
+    scene.camera.rotation_euler = (
+        Matrix([right, -down, axis.normalized()]).transposed().to_euler()
+    )
     scene.camera.data.ortho_scale = cam["size"][0] / cam["pixel_scale_per_m"]
     scene.render.resolution_x, scene.render.resolution_y = cam["size"]
 
@@ -167,6 +170,7 @@ def render(
     eye_probe=None,
     neck_probe=None,
     camera_set=None,
+    crop=None,
 ):
     import bpy
 
@@ -195,7 +199,10 @@ def render(
                 obj.hide_render = True
             if role in ("eyeLeft", "eyeRight") and eye_probe != "control":
                 shader = obj.data.materials[0].node_tree.nodes.get("Principled BSDF")
-                shader.inputs["Coat Weight"].default_value = 0
+                shader.inputs["Coat Weight"].default_value = cfg.get("corneal_coat", 0)
+                if cfg.get("corneal_coat"):
+                    shader.inputs["Coat IOR"].default_value = 1.336
+                    shader.inputs["Coat Roughness"].default_value = 0.055
                 shader.inputs["Specular IOR Level"].default_value = 0
                 shader.inputs["Roughness"].default_value = 0.40
     head = next(
@@ -251,7 +258,18 @@ def render(
             head,
             skin,
             "Lower scan transition",
-            smooth((neck + 0.029 + 0.036 * rear - rest[:, 2]) / (0.020 + 0.002 * rear)),
+            smooth(
+                (neck + 0.029 + 0.036 * rear - rest[:, 2])
+                / (
+                    0.020
+                    + 0.002 * rear
+                    + (
+                        0.010 * 4 * rear * (1 - rear)
+                        if cfg.get("rebind_previous")
+                        else 0
+                    )
+                )
+            ),
             dye.outputs["Color"],
             multiply=False,
         )
@@ -416,6 +434,38 @@ def render(
                 obj.location = Vector(center) + direction
                 obj.rotation_euler = (-direction).to_track_quat("-Z", "Y").to_euler()
                 obj.light_linking.receiver_collection = receivers
+    if cfg.get("corneal_fill_watts"):
+        from mathutils import Vector
+
+        eyes = [
+            o
+            for o in scene.objects
+            if o.get("riglogic_role") in ("eyeLeft", "eyeRight", "eyeshell", "eyeEdge")
+        ]
+        target = Vector(
+            np.mean(
+                [
+                    np.load(floor / "poses/neutral.npz")[role].mean(0)
+                    for role in ("eyeLeft", "eyeRight")
+                ],
+                axis=0,
+            )
+        )
+        light = bpy.data.lights.new("Corneal window reflection", "AREA")
+        light.shape = "RECTANGLE"
+        light.size, light.size_y = 0.128, 0.080
+        light.energy = cfg["corneal_fill_watts"]
+        light.diffuse_factor = 0
+        lamp = bpy.data.objects.new(light.name, light)
+        scene.collection.objects.link(lamp)
+        lamp.location = target + Vector((0.44, -0.11, 0.095))
+        lamp.rotation_euler = (
+            (target - lamp.location).to_track_quat("-Z", "Y").to_euler()
+        )
+        receivers = bpy.data.collections.new("Corneal reflection receivers")
+        for obj in eyes:
+            receivers.objects.link(obj)
+        lamp.light_linking.receiver_collection = receivers
     registration = root / (camera_set or "studio-cameras.json")
     cams = json.loads(
         (
@@ -467,6 +517,21 @@ def render(
         }
     for view in views:
         camera(scene, cams[view])
+        if crop is not None:
+            x0, y0, x1, y1 = crop
+            width, height = cams[view]["size"]
+            if not (0 <= x0 < x1 <= width and 0 <= y0 < y1 <= height):
+                raise ValueError("Crop lies outside the native frame")
+            scene.render.use_border = scene.render.use_crop_to_border = True
+            scene.render.border_min_x, scene.render.border_max_x = (
+                x0 / width,
+                x1 / width,
+            )
+            scene.render.border_min_y, scene.render.border_max_y = (
+                1 - y1 / height,
+                1 - y0 / height,
+            )
+            scene.cycles.samples = 64
         if neck_probe is not None:
             scene.render.use_border = True
             scene.render.border_min_x, scene.render.border_max_x = 0.34, 0.72
@@ -485,7 +550,16 @@ def render(
         if hair and pose == "neutral" and neck_probe is None:
             hair_matte(scene, dest / (view + "-matte.png"), hair_objects=hair)
         (dest / (view + ".json")).write_text(
-            json.dumps({**recipe, "camera": cams[view]}, indent=2), encoding="utf8"
+            json.dumps(
+                {
+                    **recipe,
+                    "camera": cams[view],
+                    "crop": crop,
+                    "samples": scene.cycles.samples,
+                },
+                indent=2,
+            ),
+            encoding="utf8",
         )
     if diagnose:
         camera(scene, cams["front"])

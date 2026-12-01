@@ -1,5 +1,6 @@
 """Bounded editor operations for a duplicate MetaHuman Character and local speech solve."""
 
+import hashlib
 import json
 import os
 import traceback
@@ -31,6 +32,55 @@ def editing():
     return sub, character
 
 
+def capture_sculpt_surface(character, stage):
+    """Export the editor's current LOD0 preview for measurement before cloud rigging."""
+    folder = TARGET.rsplit("/", 1)[0] + "/Measurements/" + stage
+    params = unreal.MetaHumanGeometryExportParams()
+    params.project_path = folder
+    params.head_skeletal_mesh = True
+    params.body_skeletal_mesh = False
+    params.full_body_skeletal_mesh = False
+    params.overwrite_existing_assets = True
+    unreal.MetaHumanCharacterExportBlueprintLibrary.export_geometry(character, params)
+    mesh = unreal.load_asset(folder + "/" + character.get_name() + "_Head")
+    if not mesh:
+        raise RuntimeError("UE did not export the working head preview")
+    task = unreal.AssetExportTask()
+    task.object = mesh
+    task.filename = str(ROOT / (stage + "-head.fbx"))
+    task.automated = True
+    task.prompt = False
+    task.replace_identical = True
+    task.options = unreal.FbxExportOption()
+    task.options.level_of_detail = False
+    task.options.export_morph_targets = False
+    if (
+        not unreal.Exporter.run_asset_export_task(task)
+        or not Path(task.filename).is_file()
+    ):
+        raise RuntimeError("Missing neutral LOD0 preview: " + str(task.errors))
+    return task.filename
+
+
+def apply_targets(sub, character, plan):
+    """Resolve absolute native landmark targets, including after a partial editor run."""
+    indices = [row["index"] for row in plan]
+    goals = [unreal.Vector(*row["target_cm"]) for row in plan]
+    prior = float("inf")
+    history = []
+    for _ in range(9):
+        current = sub.get_face_landmarks(character)
+        delta = [goal - current[i] for i, goal in zip(indices, goals, strict=True)]
+        rms = (sum(v.length() ** 2 for v in delta) / len(delta)) ** 0.5
+        history.append(10 * rms)
+        if rms < 0.02 or prior - rms < 0.002 or len(history) == 9:
+            break
+        sub.translate_face_landmarks(character, indices, delta)
+        sub.commit_face_state(character)
+        prior = rms
+    return history
+
+
 def execute(action):
     if action == "conform":
         from workbench.metahuman.ue_bridge import conform
@@ -41,8 +91,15 @@ def execute(action):
     sub, c = editing()
     receipt = ROOT / (action + "-ue.json")
     prior = json.loads(receipt.read_text()) if receipt.is_file() else {}
+    target_file = ROOT / "sculpt-targets.json"
+    target_digest = (
+        hashlib.sha256(target_file.read_bytes()).hexdigest()
+        if action == "sculpt" and target_file.is_file()
+        else None
+    )
     if (
-        action in ("inspect", "sculpt")
+        prior.get("target_sha256") == target_digest
+        and action in ("inspect", "sculpt")
         and prior.get("asset") == c.get_path_name()
         and prior.get("landmarks")
     ):
@@ -52,28 +109,73 @@ def execute(action):
             for row, old in zip(current, prior["landmarks"], strict=True)
             for a, b in zip(row, old, strict=True)
         ):
+            if (
+                os.environ.get("WORKBENCH_SCULPT_PREVIEW") == "1"
+                and not Path(prior.get("preview", "")).is_file()
+            ):
+                prior["preview"] = capture_sculpt_surface(c, action)
             return prior
         raise RuntimeError("The duplicate Character changed after the saved sculpt")
     if action == "rig" and prior.get("dna") and Path(prior["dna"]).is_file():
         return prior
-    if action == "inspect":
+    if action in ("inspect", "reopen"):
         landmarks = sub.get_face_landmarks(c)
         return {
             "asset": c.get_path_name(),
             "landmarks": [[v.x, v.y, v.z] for v in landmarks],
+            **(
+                {"preview": capture_sculpt_surface(c, action)}
+                if os.environ.get("WORKBENCH_SCULPT_PREVIEW") == "1"
+                else {}
+            ),
         }
     if action == "sculpt":
-        edits = json.loads((ROOT / "lid-sculpt.json").read_text())
         sub.remove_face_rig(c)
-        sub.translate_face_landmarks(
-            c, [e["index"] for e in edits], [unreal.Vector(*e["delta"]) for e in edits]
-        )
-        sub.commit_face_state(c)
+        progress = {}
+        if target_digest:
+            spec = json.loads(target_file.read_text())
+            if spec["asset"] != c.get_path_name():
+                raise ValueError(
+                    "Absolute sculpt targets belong to a different Character"
+                )
+            progress["residual_rms_mm"] = apply_targets(sub, c, spec["targets"])
+            progress["target_sha256"] = target_digest
+        else:
+            edits = json.loads((ROOT / "lid-sculpt.json").read_text())
+            sub.translate_face_landmarks(
+                c,
+                [e["index"] for e in edits],
+                [unreal.Vector(*e["delta"]) for e in edits],
+            )
+            sub.commit_face_state(c)
         unreal.EditorAssetLibrary.save_loaded_asset(c, False)
         return {
             "asset": c.get_path_name(),
             "landmarks": [[v.x, v.y, v.z] for v in sub.get_face_landmarks(c)],
+            **progress,
+            **(
+                {"preview": capture_sculpt_surface(c, action)}
+                if os.environ.get("WORKBENCH_SCULPT_PREVIEW") == "1"
+                else {}
+            ),
         }
+    if action == "orbital-fit":
+        parts = json.loads((ROOT / "orbital-fit.json").read_text())
+        sub.remove_face_rig(c)
+        params = unreal.MetaHumanCharacterFitToVerticesParams()
+        params.head_vertices = [unreal.Vector(*p) for p in parts["head"]]
+        params.left_eye_vertices = [unreal.Vector(*p) for p in parts["eyeLeft"]]
+        params.right_eye_vertices = [unreal.Vector(*p) for p in parts["eyeRight"]]
+        options = params.options
+        options.alignment_options = unreal.MetaHumanAlignmentOptions.NONE
+        options.disable_high_frequency_delta = False
+        options.adapt_neck = False
+        params.options = options
+        if not sub.fit_state_to_target_vertices(c, params):
+            raise RuntimeError("UE declined the pre-rig orbital fit")
+        sub.commit_face_state(c)
+        unreal.EditorAssetLibrary.save_loaded_asset(c, False)
+        return {"asset": c.get_path_name(), "source": SOURCE}
     if action == "rig":
         request = unreal.MetaHumanCharacterAutoRiggingRequestParams()
         request.rig_type = unreal.MetaHumanRigType.JOINTS_AND_BLEND_SHAPES
@@ -101,7 +203,15 @@ def execute(action):
         for filename in ("Head_SRMF.png","Head_Normal.png","Head_Basecolor_Animated_CM3.png"):
             if not (packages[0].parent / "Maps" / filename).is_file():
                 raise RuntimeError(f"Incomplete DCC maps: {filename}")
-        return {"packages": [str(p) for p in packages]}
+        result = {"packages": [str(p) for p in packages], "asset": c.get_path_name()}
+        if os.environ.get("WORKBENCH_VERIFY_DNA"):
+            from workbench.metahuman.ue_bridge import export_head
+            saved = export_head(c, ROOT / "ue-dcc-export")
+            expected = Path(os.environ["WORKBENCH_VERIFY_DNA"])
+            if hashlib.sha256(expected.read_bytes()).digest() != hashlib.sha256(saved.read_bytes()).digest():
+                raise RuntimeError("Published Character differs from the verified standalone DNA")
+            result["dna"] = str(saved)
+        return result
     if action == "speech":
         from workbench.metahuman.ue_speech import solve
 
@@ -110,7 +220,7 @@ def execute(action):
 
 
 def dispatch(action):
-    if action not in ("conform", "inspect", "sculpt", "rig", "export", "speech"):
+    if action not in ("conform", "inspect", "reopen", "sculpt", "orbital-fit", "rig", "export", "speech"):
         raise ValueError("Unknown MetaHuman showcase operation")
     try:
         result = execute(action)

@@ -293,13 +293,12 @@ def build(root):
     dst = root / "facial-hair"
     dst.mkdir(exist_ok=True)
     portrait = root if (root / "fields/registration.json").is_file() else None
-    groups, lips = seed(
-        floor,
-        Path(cfg["bakeoff"]),
-        portrait,
-        polish=cfg.get("polish_profile") == "damp-sweep",
-    )
-    if portrait:
+    if cfg.get("rebind_previous"):
+        from ..hair_author.portrait_rebind import facial_groups
+        groups, lips = facial_groups(root)
+    else:
+        groups, lips = seed(floor,Path(cfg["bakeoff"]),portrait,polish=cfg.get("polish_profile")=="damp-sweep")
+    if portrait and not cfg.get("rebind_previous"):
         from .optical_fibers import budget
 
         budget(root, groups, np.random.default_rng(767))
