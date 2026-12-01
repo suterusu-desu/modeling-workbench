@@ -151,7 +151,7 @@ def orient_lights(lights, transforms, angle):
         light.matrix_world = turn @ transforms[light]
 
 
-def hair_matte(scene, path):
+def hair_matte(scene, path, *, hair_objects=studio.GROUPS):
     """Render a coverage matte with the original head, including ears, as occluder."""
     import bpy
 
@@ -159,7 +159,7 @@ def hair_matte(scene, path):
         o
         for o in scene.objects
         if o.type in ("MESH", "CURVE", "CURVES")
-        and o.name not in studio.GROUPS
+        and o.name not in hair_objects
         and not o.hide_render
     ]
     flags = [o.is_holdout for o in opaque]
