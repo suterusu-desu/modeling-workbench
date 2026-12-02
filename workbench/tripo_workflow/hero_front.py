@@ -178,6 +178,41 @@ def publish(source, raw, front, review, *, touchup=None, exposed_skin=None):
             marks, _ = observe(plate)
     finally:
         detector.close()
+    return save_front_review(
+        source,
+        plate,
+        mask,
+        marks,
+        pupils,
+        registered,
+        alignment,
+        source_marks,
+        front,
+        review,
+        {
+            "localized_skin_touchup": touchup_evidence,
+            "retained_original_skin": exposed_skin,
+            "raw_sha256": sha(raw),
+            "raw_to_front_rigid": frame.tolist(),
+        },
+    )
+
+
+def save_front_review(
+    source,
+    plate,
+    mask,
+    marks,
+    pupils,
+    registered,
+    alignment,
+    source_marks,
+    front,
+    review,
+    provenance,
+):
+    """Publish evidence in the finished plate's coordinates."""
+    h, w = mask.shape
     audit = frontal_stations(mask, marks, pupils)
     review.mkdir(parents=True, exist_ok=True)
     front.parent.mkdir(parents=True, exist_ok=True)
@@ -214,15 +249,12 @@ def publish(source, raw, front, review, *, touchup=None, exposed_skin=None):
     }
     audit.update(
         {
-            "localized_skin_touchup": touchup_evidence,
-            "retained_original_skin": exposed_skin,
+            **provenance,
             "status": "pending owner visual approval",
             "canvas_px": [w, h],
             "source": str(source),
             "source_sha256": sha(source),
-            "raw_sha256": sha(raw),
             "front_sha256": sha(front),
-            "raw_to_front_rigid": frame.tolist(),
             "source_to_front_pupil_similarity": alignment.tolist(),
             "registration": "Dark pupil centroids in both plates. Original receives a single 2D similarity for comparison.",
             "chin_definition": "Face Landmarker 152 at the inferior chin, checked against the chin-neck transition.",
