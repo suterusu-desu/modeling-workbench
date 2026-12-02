@@ -6,10 +6,10 @@ import numpy as np
 from ..trials import fingerprint
 
 
-def render(root, probe=False, passes=("renders", "coverage", "skin-only")):
+def build_scene(root):
     import bpy
     from mathutils import Vector
-    from ..hair_author.finalist_studio import black_hair, daylight, camera, shade_head
+    from ..hair_author.finalist_studio import black_hair, daylight, shade_head
     from ..strand_blender_nodes import curve_object
     from ..strand_studio import local_cycles_device
     from .bare_gate_render import daylight_skin
@@ -92,7 +92,7 @@ def render(root, probe=False, passes=("renders", "coverage", "skin-only")):
             obj.data.set_types(type="POLY")
             groom.append(obj)
     local_cycles_device(scene)
-    scene.cycles.samples = 48 if probe else 384
+    scene.cycles.samples = 384
     scene.cycles.filter_width = 0.75
     scene.cycles.use_adaptive_sampling = False
     scene.cycles.use_denoising = False
@@ -101,7 +101,17 @@ def render(root, probe=False, passes=("renders", "coverage", "skin-only")):
     scene.render.film_transparent = True
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
-    cams = read(root / "studio-cameras.json")
+    return scene, groom
+
+
+def render(root, probe=False, passes=("renders", "coverage", "skin-only")):
+    import bpy
+    from ..hair_author.finalist_studio import camera
+
+    root = Path(root)
+    scene, groom = build_scene(root)
+    scene.cycles.samples = 48 if probe else 384
+    cams = json.loads((root / "studio-cameras.json").read_text())
     for stage in ("skin-only", "renders", "coverage"):
         if (probe and stage != "renders") or (not probe and stage not in passes):
             continue
@@ -142,7 +152,7 @@ def render(root, probe=False, passes=("renders", "coverage", "skin-only")):
                     adaptive=scene.cycles.use_adaptive_sampling,
                     render_size=[scene.render.resolution_x, scene.render.resolution_y],
                     projection="locked upper-face camera, two pixels per reference pixel",
-                    source_dna=cfg["dna_sha256"],
+                    source_dna=json.loads((root/"case.json").read_text())["dna_sha256"],
                     device=scene.cycles.device,
                     version=bpy.app.version_string,
                 ),

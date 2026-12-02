@@ -139,9 +139,10 @@ def export(root, *, folder="artist"):
         raise ValueError("Locked head or qualified fibres changed")
     with np.load(dst / "qualified.npz") as f:
         data = dict(f)
-    ids = np.random.default_rng(220).choice(len(data["HairMain"]), 1850, replace=False)
-    for suffix in ("", "_radius", "_host", "_bind"):
-        data["Guides" + suffix] = data["HairMain" + suffix][ids]
+    from ..hair_engine.guides import allocate, copy_selected
+
+    picks, bindings = allocate(data, GROUPS[:-1], 1850)
+    copy_selected(data, picks, data["HairMain"].shape[1])
     material = {
         **MATERIAL,
         "melanin": 0.98,
@@ -156,7 +157,9 @@ def export(root, *, folder="artist"):
             melanin=0.993, longitudinalRoughness=0.165, azimuthalRoughness=0.21
         )
     if cfg.get("groom_profile") == "damp-ribbons":
-        material.update(melanin=0.99, longitudinalRoughness=0.115, azimuthalRoughness=0.17)
+        material.update(
+            melanin=0.99, longitudinalRoughness=0.115, azimuthalRoughness=0.17
+        )
     palette = [("Cool black", material)]
     mids = {}
     bounds = {}
@@ -173,5 +176,17 @@ def export(root, *, folder="artist"):
     control = packs.read(cfg["contract"])
     contract = {s: control[s] for s in ("lod", "simulation", "collisionCapsules")}
     contract["dnaSHA256"] = cfg["dna_sha256"]
-    export_lss(dst, rest, contract, materials=palette, material_ids=mids)
-    validate(dst, rest, radius_bounds_um=bounds, materials=palette, material_ids=mids)
+    contract["guideInterpolation"] = (
+        "Inverse squared follicle distance within the same layer and lock"
+    )
+    export_lss(
+        dst, rest, contract, bindings=bindings, materials=palette, material_ids=mids
+    )
+    validate(
+        dst,
+        rest,
+        radius_bounds_um=bounds,
+        materials=palette,
+        material_ids=mids,
+        expected_guides=bindings,
+    )

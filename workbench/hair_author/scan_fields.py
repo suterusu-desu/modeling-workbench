@@ -81,8 +81,7 @@ def prepare(folder, pack):
 
 def contract(folder, template):
     """Retain the authored simulation / LOD settings; fit a capsule inside this head."""
-    from ..strand_binding import Surface
-    from ..strand_lss import yup
+    from ..strand_lss import head_capsule
 
     folder = Path(folder)
     cfg = json.loads((folder / "case.json").read_text())
@@ -92,34 +91,12 @@ def contract(folder, template):
         eyes = np.stack(
             [lm[k].reshape(-1, 3).mean(0) for k in ("crv_iris_r", "crv_iris_l")]
         )
-        span = np.linalg.norm(eyes[0] - eyes[1])
-        z = eyes[:, 2].mean() + span * 0.49
-        v = g["xyz"]
-        section = v[abs(v[:, 2] - z) < span * 0.1]
-        low, high = np.quantile(section[:, 0], [0.025, 0.975])
-        endpoints = np.array(
-            [[x, eyes[:, 1].mean(), z] for x in np.linspace(low, high, 6)[2:4]]
-        )
-        samples = np.linspace(*endpoints, 65)
-        surface = Surface(v, g["triangles"])
-        ids, feet, _ = surface.nearest(samples)
-        delta = samples - feet
-        if np.any((delta * surface.normals[ids]).sum(1) >= 0):
-            raise ValueError("Simulation capsule axis lies outside the native cranium")
-        radius = float(np.linalg.norm(delta, axis=1).min() * 0.92)
+        capsule = head_capsule(g["xyz"], g["triangles"], eyes)
     spec = {
         "dnaSHA256": digest(cfg["dna"]),
         "lod": settings["lod"],
         "simulation": settings["simulation"],
-        "collisionCapsules": [
-            dict(
-                joint="head",
-                space="neutral mesh Y-up metres; apply joint skinning matrix",
-                a=yup(endpoints[0]).tolist(),
-                b=yup(endpoints[1]).tolist(),
-                radius_m=radius,
-            )
-        ],
+        "collisionCapsules": [capsule],
     }
     path = folder / "groom-contract.json"
     save_json(path, spec)

@@ -53,6 +53,7 @@ def validate(
     expected_guides=None,
     materials=None,
     material_ids=None,
+    patch_layers=None,
 ):
     arm = Path(arm)
     manifest = json.loads((arm / "groom.json").read_text(encoding="utf8"))
@@ -69,8 +70,9 @@ def validate(
         and manifest["collisionCapsules"],
         "Missing simulation contract",
     )
+    groups = (*patch_layers, "Guides") if patch_layers is not None else GROUPS
     require(
-        [m["name"] for m in doc["meshes"]] == list(GROUPS), "Unexpected group layout"
+        [m["name"] for m in doc["meshes"]] == list(groups), "Unexpected group layout"
     )
     require(
         "NV_materials_hair" in doc["extensionsUsed"],
@@ -100,7 +102,10 @@ def validate(
             n, k = info["strands"], info["pointsPerStrand"]
             require(data[name].shape == (n, k, 3), "Curve count or shape changed")
             require(
-                16 <= k <= 32 if name == "Guides" else k >= 2, "Unexpected point count"
+                16 <= k <= (64 if patch_layers is not None else 32)
+                if name == "Guides"
+                else k >= 2,
+                "Unexpected point count",
             )
             low, high = (radius_bounds_um or {}).get(name, (30.0, 55.0))
             seen = np.zeros(n, bool)
@@ -157,6 +162,7 @@ def validate(
                     ("_LAYER", "_layer"),
                     ("_ROUGHNESS", "_roughness"),
                     ("_PIGMENT", "_pigment"),
+                    ("_FAMILY","_export_family"),
                 ):
                     if name + suffix in data:
                         require(
@@ -282,15 +288,26 @@ def validate(
                 "renderAndDiskCentresAgree": True,
                 "rtxcrReadback": portable,
             }
-    render = sum(reports[g]["strands"] for g in GROUPS[:-1])
+    render = sum(reports[g]["strands"] for g in groups[:-1])
     segments = sum(d["segments"] for d in reports.values())
-    require(
-        50000 <= reports["HairMain"]["strands"] <= 100000
-        and 50000 <= render <= 120000
-        and segments <= 2_000_000,
-        "Curve or segment budget",
-    )
-    require(1500 <= reports["Guides"]["strands"] <= 3000, "Guide budget")
+    require(segments <= 2_000_000, "Segment budget")
+    if patch_layers is None:
+        require(
+            50000 <= reports["HairMain"]["strands"] <= 100000
+            and 50000 <= render <= 120000,
+            "Curve budget",
+        )
+        require(1500 <= reports["Guides"]["strands"] <= 3000, "Guide budget")
+    else:
+        require(
+            manifest["physicalLayers"]
+            == [
+                dict(id=i, name=k, curves=reports[k]["strands"], mesh=k)
+                for i, k in enumerate(patch_layers)
+            ],
+            "Patch layer layout",
+        )
+        require(0 < reports["Guides"]["strands"] <= render, "Patch guide budget")
     require(
         manifest["renderStrands"] == render
         and manifest["renderSegments"] == segments - reports["Guides"]["segments"],

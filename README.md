@@ -50,6 +50,7 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 | --- | --- |
 | `metahuman` | MetaHuman DNA evaluation, wrinkle/skin transfer, and motion reels |
 | `hair-author` | Macro hair decomposition, strand fitting, and LSS export |
+| `hair-engine` | Two-patch scalp proof with native clay sections, geodesic hairline populations, Warp rods and three editable Blender curve layers |
 | `tripo-workflow` | Multi-view reference pack normalization, QA, and multi-candidate bake-offs |
 | `likeness` | Offline perceptual, landmark, and multi-view silhouette scoring |
 | `marigold-iid` | Optional local Marigold-IID-Appearance v1.1 albedo/roughness estimation |
@@ -58,6 +59,8 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 | `test` | `pytest` and test fixtures |
 
 ## Development
+
+Run `workbench hair-engine <private-case-directory> all` to build the two-patch proof from the local `case.json`. The case supplies the locked LOD0, the registered clay donor, the photographic camera packet, the hairline and section traces, and a measured optical swatch. The output includes `two-patch.blend`, a Bureau LSS asset, standalone RTXCR line lists and `review.html`. The `register`, `geometry`, `studio` and `review` stages are individually repeatable. Use `--device cpu` to reserve the GPU for another job.
 
 ```sh
 python -m pytest

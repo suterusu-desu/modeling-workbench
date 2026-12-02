@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from ..hair_engine.image_flow import orientation_field
 from .cameras import (
     AUX,
     FIT,
@@ -23,37 +24,6 @@ from .cameras import (
 
 def save_json(path, data):
     Path(path).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-
-def orientation_field(rgb, mask, head_width):
-    """Axial hair tangent (native x-right/y-down radians), multiscale structure tensor."""
-    grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32) / 255
-    sw = np.zeros(grey.shape, "f4")
-    cx = sw.copy()
-    sy = sw.copy()
-    for frac in (0.0018, 0.004, 0.009):
-        s = max(0.58, frac * head_width)
-        smooth = cv2.GaussianBlur(grey, (0, 0), s)
-        gx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3) * s
-        gy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3) * s
-        xx, yy, xy = [
-            cv2.GaussianBlur(t, (0, 0), 2 * s) for t in (gx * gx, gy * gy, gx * gy)
-        ]
-        xx_yy = xx - yy
-        xy2 = 2 * xy
-        anis = np.hypot(xx_yy, xy2)
-        strength = xx + yy
-        reliable = anis / (strength + 1e-9)
-        local = np.clip(strength / max(np.quantile(strength[mask], 0.58), 1e-8), 0, 1)
-        w = reliable * local
-        cx -= w * xx_yy / (anis + 1e-9)
-        sy -= w * xy2 / (anis + 1e-9)
-        sw += w
-    orient = (0.5 * np.arctan2(sy, cx)) % np.pi
-    confidence = np.hypot(sy, cx) / 3
-    return np.where(mask, orient, 0).astype("f4"), np.where(mask, confidence, 0).astype(
-        "f4"
-    )
 
 
 def gabor_field(rgb, mask, head_width):

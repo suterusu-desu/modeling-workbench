@@ -84,6 +84,32 @@ def yup(p):
     return np.stack((p[..., 0], p[..., 2], -p[..., 1]), axis=-1)
 
 
+def head_capsule(vertices, triangles, eyes):
+    """Fit the runtime head collider inside the cranial section above the iris line."""
+    from .strand_binding import Surface
+
+    span = np.linalg.norm(eyes[0] - eyes[1])
+    z = eyes[:, 2].mean() + span * 0.49
+    section = vertices[abs(vertices[:, 2] - z) < span * 0.1]
+    low, high = np.quantile(section[:, 0], [0.025, 0.975])
+    endpoints = np.array(
+        [[x, eyes[:, 1].mean(), z] for x in np.linspace(low, high, 6)[2:4]]
+    )
+    samples = np.linspace(*endpoints, 65)
+    surface = Surface(vertices, triangles)
+    ids, feet, _ = surface.nearest(samples)
+    delta = samples - feet
+    if np.any((delta * surface.normals[ids]).sum(1) >= 0):
+        raise ValueError("Simulation capsule axis lies outside the native cranium")
+    return dict(
+        joint="head",
+        space="neutral mesh Y-up metres; apply joint skinning matrix",
+        a=yup(endpoints[0]).tolist(),
+        b=yup(endpoints[1]).tolist(),
+        radius_m=float(np.linalg.norm(delta, axis=1).min() * 0.92),
+    )
+
+
 def json_file(path, data):
     path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf8")
 
@@ -205,6 +231,7 @@ class LineAsset:
                     ("_LAYER", "_layer"),
                     ("_ROUGHNESS", "_roughness"),
                     ("_PIGMENT", "_pigment"),
+                    ("_FAMILY", "_export_family"),
                 ):
                     if name + suffix in data:
                         per_strand[key] = data[name + suffix][ids]
@@ -262,6 +289,8 @@ def export(
     materials=None,
     material_ids=None,
     portable_guides=False,
+    groups=GROUPS,
+    material_extras=None,
 ):
     arm = Path(arm)
     with np.load(arm / "bound.npz") as loaded:
@@ -276,9 +305,18 @@ def export(
     folder = arm / "rtxcr"
     folder.mkdir(exist_ok=True)
     combined = LineAsset(materials)
+
+    def metadata(asset):
+        if material_extras is not None:
+            for item, extra in zip(
+                asset.doc["materials"], material_extras, strict=True
+            ):
+                item["extras"] = extra
+
+    metadata(combined)
     summary = {}
     offset = 0
-    for name in GROUPS:
+    for name in groups:
         shape = data[name].shape
         summary[name] = {
             "strands": shape[0],
@@ -296,6 +334,7 @@ def export(
         )
         if name != "Guides" or portable_guides:
             portable = LineAsset(materials)
+            metadata(portable)
             portable.group(
                 name,
                 data,

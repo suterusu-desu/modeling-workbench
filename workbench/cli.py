@@ -52,8 +52,22 @@ def parser():
     from .tripo_workflow.commands import add_cli as add_pack_cli
     add_pack_cli(commands)
     add_hair_cli(commands)
+    prototype = commands.add_parser(
+        "hair-engine", help="Build and verify a private two-patch ribbon groom"
+    )
+    prototype.add_argument("root", type=Path)
+    prototype.add_argument(
+        "stage", choices=("all", "register", "geometry", "studio", "review")
+    )
+    prototype.add_argument("--device", choices=("auto", "cpu"), default="auto")
     from .likeness_audit.__main__ import arguments as audit_arguments
-    audit_arguments(commands.add_parser("likeness-audit", help="Measure a candidate against its original photo packet"))
+
+    audit_arguments(
+        commands.add_parser(
+            "likeness-audit",
+            help="Measure a candidate against its original photo packet",
+        )
+    )
     skills.add_cli(commands)
     commands.add_parser("doctor", help="Locate and execute Blender")
 
@@ -186,6 +200,9 @@ def execute(args):
         case "likeness-audit":
             from .likeness_audit.__main__ import execute as likeness
             return likeness(args)
+        case "hair-engine":
+            from .hair_engine.pipeline import run as prototype
+            return prototype(args.root,args.stage,args.device)
         case "hair":
             if args.hair_stage == "photo":
                 from .hair_author.photo_pass import run as photo
@@ -306,7 +323,7 @@ def main():
         gated = args.cmd in ("tripo-qa", "likeness-audit") or (
             args.cmd == "hair" and args.hair_stage == "photo"
         )
-        if gated and not result["passed"]:
+        if (gated or (args.cmd=="hair-engine" and args.stage in ("review","all"))) and not result["passed"]:
             sys.exit(2)
     except httpx.HTTPError:
         sys.exit(

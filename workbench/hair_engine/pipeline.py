@@ -1,0 +1,142 @@
+"""Local prototype runner. The private case declares the sources and patch traces."""
+
+import ast
+import importlib.metadata
+from pathlib import Path
+import shutil
+import subprocess
+
+
+def available_device():
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return "cpu"
+
+    def query(args):
+        return subprocess.run(
+            [smi, args, "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=6,
+        ).stdout
+
+    try:
+        apps = query("--query-compute-apps=process_name").lower()
+        utilization = int(query("--query-gpu=utilization.gpu").splitlines()[0])
+    except (ValueError, IndexError, OSError, subprocess.SubprocessError):
+        return "cpu"
+    if utilization >= 30 or any(
+        x in apps for x in ("bureau", "sandbox.exe", "nsight", "nsys", "renderdoc")
+    ):
+        return "cpu"
+    return "gpu"
+
+
+def provenance(root):
+    from ..strand_lss import json_file
+    from ..trials import fingerprint
+
+    sources = sorted(Path(__file__).parent.glob("*.py"))
+    imports = set()
+    for f in sources:
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                imports.update(n.name.split(".")[0] for n in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                imports.add(node.module.split(".")[0])
+    excluded = {
+        "nvdiffrast",
+        "geomhair",
+        "neuralhaircut",
+        "haar",
+        "hairgs",
+        "hairstep",
+        "difflocks",
+        "gaussianhaircut",
+    }
+    if excluded.intersection(k.lower() for k in imports):
+        raise ValueError("Unapproved research dependency")
+    packages = {}
+    for package, license_id in (
+        ("numpy", "BSD-3-Clause"),
+        ("scipy", "BSD-3-Clause"),
+        ("opencv-python-headless", "Apache-2.0"),
+        ("warp-lang", "Apache-2.0"),
+    ):
+        dist = importlib.metadata.metadata(package)
+        packages[package] = {
+            "version": dist["Version"],
+            "upstream_project_license": license_id,
+            "installed_license_expression": dist.get("License-Expression"),
+            "redistributed": False,
+        }
+    json_file(
+        root / "provenance.json",
+        dict(
+            authored_engine_license="MIT",
+            source_sha256={f.name: fingerprint(f) for f in sources},
+            external_authoring_tools=packages,
+            private_inputs="Owner-supplied photographs, clay geometry, approved LOD0 and facial groom. No external scalp groom or model weights.",
+            packaging="Source only. Installed host wheels, Blender, native rig runtime, driver libraries and private geometry are separate from the engine distribution.",
+            local_import_roots=sorted(imports),
+            forbidden_imports=[],
+        ),
+    )
+
+
+def run(root, stage, device="auto"):
+    root = Path(root).resolve(strict=True)
+    from ..trials import run_native
+    from .registration import register, case
+    from .sections import measure
+    from .fibres import expand
+    from .rods import settle
+    from .exchange import encode
+    from .quality import geometry
+    from .review import publish
+
+    case(root)
+
+    def mode():
+        return "cpu" if device == "cpu" else available_device()
+
+    if stage in ("all", "register"):
+        register(root)
+    if stage in ("all", "geometry"):
+        measure(root)
+        expand(root)
+        settle(root, "cuda:0" if mode() == "gpu" else "cpu")
+        encode(root)
+        geometry(root)
+    if stage in ("all", "studio"):
+        run_native(
+            None,
+            "from workbench.hair_engine.studio import prepare;prepare(sys.argv[-1])",
+            [root],
+            timeout=260,
+        )
+        run_native(
+            root / "two-patch.blend",
+            "from workbench.hair_engine.studio import verify_native;verify_native(sys.argv[-1])",
+            [root],
+            timeout=120,
+        )
+        run_native(
+            root / "two-patch.blend",
+            "from workbench.hair_engine.studio import render;render(sys.argv[-2],sys.argv[-1],('matte','settled','repeat','clay','sections','expanded'))",
+            [root, mode()],
+            timeout=1500,
+            threads=12,
+            progress_dir=root / "renders",
+            stall_timeout=220,
+        )
+    if stage in ("all", "review"):
+        provenance(root)
+        receipt = publish(root)
+        return {
+            "passed": receipt["passed"],
+            "checks": receipt["checks"],
+            "review": str(root / "review.html"),
+        }
+    return {"stage": stage, "output": str(root)}
