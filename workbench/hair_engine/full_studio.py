@@ -114,7 +114,7 @@ def optical_samples(root):
     )
 
 
-def render(root, stage, views=None):
+def render(root, stage, views=None, threads=16, samples=None):
     import bpy
 
     from ..hair_author.finalist_studio import camera
@@ -125,9 +125,10 @@ def render(root, stage, views=None):
     scene = bpy.context.scene
     scene.cycles.device = "CPU"
     scene.render.threads_mode = "FIXED"
-    scene.render.threads = 16
+    scene.render.threads = int(threads)
     scene.render.use_persistent_data = True
-    scene.cycles.samples = {"probe": 20, "matte": 64, "renders": 384}[stage]
+    defaults = {"probe": 20, "matte": 64, "renders": 384}
+    scene.cycles.samples = defaults[stage] if samples is None else int(samples)
     scene.cycles.use_denoising = False
     scene.cycles.use_adaptive_sampling = False
     scene.cycles.filter_width = 0.75
