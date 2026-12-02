@@ -424,7 +424,7 @@ def optical_trials(root, plan):
     )
 
 
-def solid_occluders(scene):
+def solid_occluders(scene, *, layers=LAYERS):
     """Give glass, lashes and skin the same opaque shadow silhouette for scalp-only film."""
     import bpy
 
@@ -437,7 +437,7 @@ def solid_occluders(scene):
     )
     for obj in scene.objects:
         if (
-            obj.name not in LAYERS
+            obj.name not in layers
             and obj.type in ("MESH", "CURVES", "CURVE")
             and not obj.hide_render
         ):

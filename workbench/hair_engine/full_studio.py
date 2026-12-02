@@ -114,7 +114,28 @@ def optical_samples(root):
     )
 
 
-def render(root, stage, views=None, threads=16, samples=None):
+def scalp_matte(scene, layers=LAYERS):
+    import bpy
+
+    from .studio import solid_occluders
+
+    solid_occluders(scene, layers=layers)
+    emit = bpy.data.materials.new("Opaque scalp fibres")
+    emit.use_nodes = True
+    nodes = emit.node_tree
+    nodes.links.new(
+        nodes.nodes.new("ShaderNodeEmission").outputs[0],
+        nodes.nodes["Material Output"].inputs[0],
+    )
+    for obj in scene.objects:
+        if obj.name in layers:
+            obj.data.materials.clear()
+            obj.data.materials.append(emit)
+        elif obj.type in ("CURVES", "MESH", "CURVE"):
+            obj.is_holdout = True
+
+
+def render(root, stage, views=None, threads=16, samples=None, *, layers=LAYERS, output=None, preserve_alpha=False):
     import bpy
 
     from ..hair_author.finalist_studio import camera
@@ -135,25 +156,15 @@ def render(root, stage, views=None, threads=16, samples=None):
     scene.cycles_curves.shape = "THICK_LINEAR"
     scene.cycles.seed = 707
     scene.render.film_transparent = True
+    scene.render.use_border = scene.render.use_crop_to_border = False
     if stage == "matte":
-        from .studio import solid_occluders
-
-        solid_occluders(scene)
-        emit = bpy.data.materials.new("Opaque scalp fibres")
-        emit.use_nodes = True
-        nodes = emit.node_tree
-        nodes.links.new(
-            nodes.nodes.new("ShaderNodeEmission").outputs[0],
-            nodes.nodes["Material Output"].inputs[0],
-        )
-        for obj in scene.objects:
-            if obj.name in LAYERS:
-                obj.data.materials.clear()
-                obj.data.materials.append(emit)
-            elif obj.type in ("CURVES", "MESH", "CURVE"):
-                obj.is_holdout = True
-    dest = root / stage
-    dest.mkdir(exist_ok=True)
+        if preserve_alpha:
+            from .studio import solid_occluders
+            solid_occluders(scene, layers=layers)
+        else:
+            scalp_matte(scene, layers)
+    dest = (Path(output) if output else root) / stage
+    dest.mkdir(exist_ok=True, parents=True)
     scene_hash = fingerprint(bpy.data.filepath) if bpy.data.filepath else None
     for view in views or cams:
         camera(scene, cams[view])

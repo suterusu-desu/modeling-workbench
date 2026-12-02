@@ -18,7 +18,7 @@ def sources(root):
     cfg = read(Path(root) / "case.json")
     face, floor = Path(cfg["face"]), Path(cfg["floor"])
     release = read(Path(cfg["haired"]) / "epipolar-audit.json")
-    native = fingerprint(floor / "veteran_head.dna")
+    native = fingerprint(floor / cfg.get("dna_file", "veteran_head.dna"))
     if (
         native != cfg["dna_sha256"]
         or read(face / "facial-hair/groom.json")["head"]["dnaSHA256"] != native

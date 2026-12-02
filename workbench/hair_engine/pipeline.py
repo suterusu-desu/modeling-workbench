@@ -90,7 +90,12 @@ def run(root, stage, device="auto"):
     from ..trials import run_native
     from .registration import register, case, read
 
-    if read(root / "case.json").get("mode") == "full-head-3d":
+    architecture = read(root / "case.json").get("mode")
+    if architecture == "layered-guide-curves":
+        from .layered_trial import run_layered
+
+        return run_layered(root, stage)
+    if architecture == "full-head-3d":
         return full_head(root, stage)
     from .sections import measure
     from .fibres import expand

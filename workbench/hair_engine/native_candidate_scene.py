@@ -39,7 +39,7 @@ def _non_scalp():
 
     witness = {}
     for obj in bpy.context.scene.objects:
-        if obj.name in (*LAYERS, "Guides"):
+        if obj.name in (*LAYERS, "Guides") or obj.get("scalp_role"):
             continue
         if obj.type == "MESH":
             xyz = np.empty(len(obj.data.vertices) * 3, "f4")
@@ -51,6 +51,48 @@ def _non_scalp():
             continue
         witness[obj.name] = hashlib.sha256(xyz.tobytes()).hexdigest()
     return witness
+
+
+def studio_witness(output):
+    """Record the locked actor, lights and colour management independently of the scalp."""
+    import bpy
+
+    scene = bpy.context.scene
+    lamps = {}
+    for obj in scene.objects:
+        if obj.type == "LIGHT":
+            lamp = obj.data
+            lamps[obj.name] = {
+                "type": lamp.type,
+                "energy": lamp.energy,
+                "color": list(lamp.color),
+                "size": getattr(lamp, "size", None),
+                "size_y": getattr(lamp, "size_y", None),
+                "shape": getattr(lamp, "shape", None),
+                "matrix": np.asarray(obj.matrix_world).tolist(),
+            }
+    background = (
+        scene.world.node_tree.nodes.get("Background")
+        if scene.world and scene.world.use_nodes
+        else None
+    )
+    json_file(
+        Path(output),
+        {
+            "actor_coordinates_sha256": _non_scalp(),
+            "lights": lamps,
+            "view_transform": scene.view_settings.view_transform,
+            "look": scene.view_settings.look,
+            "exposure": scene.view_settings.exposure,
+            "gamma": scene.view_settings.gamma,
+            "world": {
+                "color": list(background.inputs["Color"].default_value),
+                "strength": background.inputs["Strength"].default_value,
+            }
+            if background
+            else None,
+        },
+    )
 
 
 def _classes(geom, classes, palette_size):
