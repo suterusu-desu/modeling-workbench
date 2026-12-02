@@ -24,6 +24,33 @@ def register_pose(root, performer, donor, curves):
     original = reg.get(
         "ue_registration", {k: reg[k] for k in ("rotation", "translation")}
     )
+    cfg = json.loads((root / "pass.json").read_text())
+    if cfg.get("locked_audit"):
+        survey = json.loads((Path(cfg["locked_audit"]) / "native.json").read_text())
+        if cfg["source_sha256"] != survey["sha256"]:
+            raise ValueError("Upper-face calibration belongs to a different scan")
+        measured = survey["landmarks"]
+        reader_space = performer.rt.to_blender
+        points = []
+        targets = []
+        for key, role in (("468","eyeRight"),("473","eyeLeft")):
+            eye = performer.parts[role]
+            points.append(np.mean(iris_ring(eye.rest @ reader_space, eye),axis=0))
+            targets.append(measured[key])
+        # The editable Character exposes its subnasale handle in authoring
+        # coordinates (right, forward, up in cm). Use it directly, since a
+        # nearest vertex on an unregistered template is not a correspondence.
+        editable = json.loads((root / "reopen-ue.json").read_text())
+        subnasale = np.array(editable["landmarks"][65])[[1,0,2]] * 0.01
+        points.append(subnasale)
+        targets.append(measured["2"])
+        a,b = np.array(points),np.array(targets)
+        rot, trans = rigid(a,b)
+        reg.update(ue_registration=original,rotation=rot.tolist(),translation=trans.tolist(),
+                   rigid_anchor_ids=[468,473,2],
+                   rigid_anchor_residual_mm=(1000*np.linalg.norm(a @ rot+trans-b,axis=1)).tolist())
+        (root / "lookdev/registration.json").write_text(json.dumps(reg,indent=2))
+        return reader_space @ rot,trans
     base = performer.rt.to_blender @ np.asarray(original["rotation"])
     origin = np.asarray(original["translation"])
     skin = performer.parts["head"].rest @ base + origin

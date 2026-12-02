@@ -440,15 +440,16 @@ def build(config, root):
     qualify_groups(root, mesh, groups, probe)
 
 
-def qualify_groups(root, mesh, groups, probe):
+def qualify_groups(root, mesh, groups, probe, *, head=None):
     dst = root / "facial-hair"
     dst.mkdir(exist_ok=True)
     labels = ("neutral", "speech", "blink", "head-turn-35", "jaw-open")
     poses = {}
     eyes = {}
-    topology = np.load(root / "pose-topology.npz")
+    head = root if head is None else Path(head)
+    topology = np.load(head / "pose-topology.npz")
     for label in labels:
-        with np.load(root / "poses" / (label + ".npz")) as data:
+        with np.load(head / "poses" / (label + ".npz")) as data:
             poses[label] = data["head"]
             eyes[label] = {k: data[k] for k in ("eyeLeft", "eyeRight")}
     data = {}
@@ -467,7 +468,7 @@ def qualify_groups(root, mesh, groups, probe):
                 break
             moved = transport(p[at], host[at], bind[at], mesh.xyz, v, mesh.tri)
             hit, _ = check(probe, moved, r[at], host[at], v, mesh.tri)
-            if name.endswith("Lashes"):
+            if name.lower().endswith("lashes"):
                 for role, globe in eyes[label].items():
                     hit |= globe_hits(probe, globe, topology[role], moved, r[at])
             eligible[at[hit.any(1)]] = False
@@ -479,7 +480,7 @@ def qualify_groups(root, mesh, groups, probe):
         for label, v in poses.items():
             moved = transport(p, host, bind, mesh.xyz, v, mesh.tri)
             _, stats = check(probe, moved, r, host, v, mesh.tri)
-            if name.endswith("Lashes"):
+            if name.lower().endswith("lashes"):
                 stats["globe_contacts"] = sum(
                     int(globe_hits(probe, globe, topology[role], moved, r).sum())
                     for role, globe in eyes[label].items()
@@ -503,7 +504,8 @@ def qualify_groups(root, mesh, groups, probe):
         report[name] = dict(seeded=n, qualified=len(p), poses=checks)
     np.savez_compressed(dst / "attachment.npz", **data)
     save(dst / "verification.json", report)
-    export_lines(root)
+    if head == root:
+        export_lines(root)
 
 
 def export_lines(root):

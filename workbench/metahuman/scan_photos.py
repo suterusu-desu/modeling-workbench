@@ -11,6 +11,19 @@ from .. import concept_lock
 from ..tripo_workflow import bakeoff
 
 
+def released_photos(folder):
+    from ..tripo_workflow import packs
+
+    folder = Path(folder)
+    sheet = folder / "epipolar-audit.json"
+    if sheet.is_file():
+        audit = packs.read(sheet)
+        if packs.sha(Path(audit["source_sheet"])) != audit["source_sha256"]:
+            raise ValueError("Approved turnaround sheet differs from its slice receipt")
+        return folder, {k: v["sha256"] for k, v in audit["views"].items()}
+    return folder / "candidate", packs.read(folder / "owner-release.json")["upload_sha256"]
+
+
 def capture_frame(root):
     report = json.loads((Path(root) / "input/export.json").read_text())
     height = report["height_m"]
@@ -25,8 +38,8 @@ def measure_clean_landmarks(project, root):
 
     project, root = Path(project), Path(root)
     pack = local(project, packs.read(root / "pass.json")["reference_pack"])
-    release = packs.read(pack / "owner-release.json")["upload_sha256"]
-    front = pack / "candidate/front.png"
+    photos, release = released_photos(pack)
+    front = photos / "front.png"
     if packs.sha(front) != release["front"]:
         raise ValueError("Approved front photograph changed")
     net = Landmarks()
@@ -50,9 +63,12 @@ def measure_clean_landmarks(project, root):
     points["lip_seam"] = m[[13, 14]].mean(0).tolist()
     points["pupils"] = m[[468, 473]].mean(0).tolist()
     records = {"front": {"sha256": release["front"], "points": points}}
-    for side, traced in packs.read(pack / "overlay-case.json")["profiles"][
-        "landmarks"
-    ].items():
+    if (pack / "epipolar-audit.json").exists():
+        views = packs.read(pack / "epipolar-audit.json")["views"]
+        profiles = {s: views[s]["normalized_xy"] for s in ("left", "right")}
+    else:
+        profiles = packs.read(pack / "overlay-case.json")["profiles"]["landmarks"]
+    for side, traced in profiles.items():
         keys = (
             "nose_tip",
             "nose_base",
@@ -74,11 +90,11 @@ def clean_pack_plates(project, folder, resolution=1384, *, annotations=None):
     from ..tripo_workflow import packs
     from ..tripo_workflow.landmarks import detect, matte
 
-    release = packs.read(folder / "owner-release.json")["upload_sha256"]
+    photos, release = released_photos(folder)
     plates, records, marks = {}, {}, {}
     for view in ("front", "left-profile", "right-profile", "back"):
         stem = bakeoff.PHOTO[view]
-        path = folder / "candidate" / (stem + ".png")
+        path = photos / (stem + ".png")
         if packs.sha(path) != release[stem]:
             raise ValueError(f"The approved clean photograph changed: {stem}")
         with Image.open(path) as image:
@@ -258,7 +274,7 @@ def iris(
         annotations = json.loads((root / "clean-landmarks.json").read_text())
         _, _, marks = clean_pack_plates(project, pack, annotations=annotations)
         params = marks["front"]["after"]
-        image = pack / "candidate/front.png"
+        image = released_photos(pack)[0] / "front.png"
     else:
         pack = project / "turnaround/tripo-v2/head-clean"
         params = json.loads((pack / "normalization.json").read_text())["views"][

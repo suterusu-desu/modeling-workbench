@@ -22,7 +22,7 @@ def inputs(root):
         yield view, file
 
 
-def intrinsics(root):
+def intrinsics(root, *, original=None, original_sha256=None, processing_resolution=768):
     from diffusers import MarigoldIntrinsicsPipeline
     import torch
 
@@ -39,14 +39,21 @@ def intrinsics(root):
     ).to("cuda")
     pipe.set_progress_bar_config(disable=True)
     report = {}
-    for view, file in inputs(root):
+    if original is None:
+        sources = inputs(root)
+    else:
+        original = Path(original).resolve(strict=True)
+        if original.parent.parent.name != "turnaround" or packs.sha(original) != original_sha256:
+            raise ValueError("Expected the signed original turnaround portrait")
+        sources = [("original", original)]
+    for view, file in sources:
         img = Image.open(file).convert("RGB")
         with torch.inference_mode():
             pred = pipe(
                 img,
                 num_inference_steps=6,
                 ensemble_size=1,
-                processing_resolution=768,
+                processing_resolution=processing_resolution,
                 match_input_resolution=True,
                 generator=torch.Generator(device="cpu").manual_seed(245),
             ).prediction
@@ -69,6 +76,8 @@ def intrinsics(root):
             dest / "inference.json",
             dict(
                 model=model,
+                revision=revision,
+                processing_resolution=processing_resolution,
                 license="CreativeML Open RAIL++-M",
                 device=torch.cuda.get_device_name(),
                 views=report,

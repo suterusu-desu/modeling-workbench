@@ -22,6 +22,18 @@ def neck_coordinates(points, center, upper, span):
     return radial, z
 
 
+def ear_samples(marks):
+    """Collect observed pinna points, including scans with untracked marker endpoints."""
+    samples = [
+        marks[k].reshape(-1, 3)
+        for k in marks
+        if ("ear_" in k and "helix" in k) or k.startswith("pt_ear_lobule")
+    ]
+    if not any(len(s) for s in samples):
+        raise ValueError("No registered pinna samples in the scan")
+    return np.concatenate(samples)
+
+
 def apply(root):
     root = Path(root)
     cfg = json.loads((root / "input/export.json").read_text())
@@ -44,13 +56,7 @@ def apply(root):
     with np.load(root / "lookdev/surface.npz") as s:
         xyz, tri, uv = (s[k] for k in ("xyz", "triangles", "uv"))
     with np.load(root / "scan-landmarks.npz") as marks:
-        ears = np.vstack(
-            [
-                marks[k]
-                for k in marks
-                if "ear_" in k and "helix" in k or k.startswith("pt_ear_lobule")
-            ]
-        )
+        ears = ear_samples(marks)
     support = cKDTree(ears)
     # Only rasterize UV charts which can intersect the softly feathered domains.
     fade = 0.055 * height

@@ -22,12 +22,20 @@ def markers(text):
     return curves
 
 
-def tracking_overlay(root):
+def tracking_overlay(root, *, active_only=False):
     """Draw the tracker result in the original promoted-frame pixel coordinates."""
     from PIL import Image, ImageDraw
 
     root = Path(root)
-    curves = markers((root / "markers-tracked.t3d").read_text(encoding="utf-8-sig"))
+    text = (root / "markers-tracked.t3d").read_text(encoding="utf-8-sig")
+    curves = markers(text)
+    if active_only:
+        line = next(line for line in text.splitlines() if "FrameTrackingContourData=" in line)
+        entries = re.split(r'\("([^"]+)", \(', line)
+        curves = {name: curves[name] for name, data in zip(entries[1::2],entries[2::2],strict=True)
+                  if name in curves and re.search(r"State=\([^)]*bActive=True",data)}
+        if not curves:
+            raise ValueError("The promoted frame has no active measured contours")
     with Image.open(root / "input/tracking-front.png") as source:
         image = source.convert("RGB")
     draw = ImageDraw.Draw(image)
@@ -36,7 +44,7 @@ def tracking_overlay(root):
             draw.line(list(map(tuple, points)), fill="#36e4b0", width=2)
         elif len(points) == 1:
             draw.point(tuple(points[0]), fill="#feb80c")
-    target = root / "input/tracking-overlay.png"
+    target = root / "input" / ("tracking-active.png" if active_only else "tracking-overlay.png")
     image.save(target)
     return target
 

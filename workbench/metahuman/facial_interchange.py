@@ -9,11 +9,11 @@ from ..strand_lss import yup
 from ..tripo_workflow import packs
 
 
-def verify(root):
+def verify(root, *, geometry="facial-hair.glb"):
     root = Path(root)
     cfg = packs.read(root / "case.json")
     dst = root / "facial-hair"
-    doc, blob = read_glb(dst / "facial-hair.glb")
+    doc, blob = read_glb(dst / geometry)
     groups = {}
     first = 0
     with np.load(dst / "attachment.npz") as data:
@@ -59,7 +59,7 @@ def verify(root):
         dst / "groom.json",
         dict(
             schema="bureau.groom/1",
-            geometry="facial-hair.glb",
+            geometry=geometry,
             axis="right-handed Y-up",
             units="metres",
             groups=groups,

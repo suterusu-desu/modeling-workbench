@@ -30,7 +30,7 @@ def fields(p):
     return result
 
 
-def evaluate(root):
+def evaluate(root, *, fixed_globes=False):
     from mathutils.bvhtree import BVHTree
     from .performance import performance, FPS
 
@@ -104,7 +104,7 @@ def evaluate(root):
         for t in (0.0, 0.5, 1.0, 1.25, limit)
         for c in (0.0, 0.5, 1.0, 1.25, limit)
         for z in (0.0, 0.5, 1.0, limit)
-        if c + z <= limit + 1e-6
+        if c + z <= limit + 1e-6 and (not fixed_globes or c == z == 0)
     ]
     settings.sort(key=lambda s: (max(s[0], s[1] + s[2]), s[0] + s[1] + s[2], s[1]))
     chosen = None
@@ -114,6 +114,7 @@ def evaluate(root):
             break
     record = {
         "cap_mm": 1.5,
+        "fixed_globes": fixed_globes,
         "families_tested": len(settings)
         if chosen is None
         else settings.index(chosen) + 1,
@@ -164,3 +165,72 @@ def install(root):
     result["serialized_max_movement_mm"] = movement
     result["candidate"] = str(root / "veteran_head.dna")
     (root / "bounded-orbit.json").write_text(json.dumps(result, indent=2))
+
+
+def adopt_fixed_globe_trial(root, trial):
+    """Promote an independently swept tissue-only fit while retaining the raw UE control."""
+    import shutil
+    from ..trials import fingerprint
+
+    root, trial = Path(root), Path(trial)
+    cfg = json.loads((root / "pass.json").read_text())
+    original = Path(json.loads((root / "rig-ue.json").read_text())["dna"])
+    live = root / "veteran_head.dna"
+    candidate = trial / "veteran_head.dna"
+    record = json.loads((trial / "bounded-orbit.json").read_text())
+    frames = json.loads((trial / "performance-clearance.json").read_text())
+    if (
+        not record["fixed_globes"]
+        or fingerprint(live) != fingerprint(original)
+        or fingerprint(candidate) != fingerprint(Path(record["candidate"]))
+        or set(frames) != {str(i) for i in range(375)}
+        or any(row["exterior_contacts_lr"] != [0, 0] for row in frames.values())
+    ):
+        raise ValueError(
+            "Expected a pristine UE control and a cleared fixed-globe trial"
+        )
+    before, after = (
+        NativePerformer(cfg["bindings"], path, root) for path in (original, candidate)
+    )
+    movement = {
+        k: float(np.linalg.norm(after.rest[k] - v, axis=1).max() * 1000)
+        for k, v in before.rest.items()
+    }
+    if max(movement.values()) > record["cap_mm"] or any(
+        movement[k] for k in ("eyeLeft", "eyeRight", "teeth", "saliva")
+    ):
+        raise ValueError("The reopened tissue trial exceeded its physical support")
+    control = root / "native-control"
+    control.mkdir(exist_ok=True)
+    for name in (
+        "rest-fit.json",
+        "performance-clearance.json",
+        "eye-clearance-audit.json",
+        "lid-aperture.json",
+    ):
+        shutil.copyfile(root / name, control / name)
+    record.update(
+        source_dna=str(original),
+        source_dna_sha256=fingerprint(original),
+        dna_sha256=fingerprint(candidate),
+        serialized_max_movement_mm=movement,
+    )
+    pending = live.with_suffix(".pending")
+    shutil.copyfile(candidate, pending)
+    pending.replace(live)
+    shutil.copyfile(
+        trial / "performance-clearance.json", root / "performance-clearance.json"
+    )
+    (root / "bounded-orbit.json").write_text(json.dumps(record, indent=2))
+    (root / "rest-fit.json").write_text(
+        json.dumps(
+            dict(
+                policy="single UE solve with a globe-preserving orbital clearance fit",
+                source_dna_sha256=record["source_dna_sha256"],
+                dna_sha256=record["dna_sha256"],
+                post_conformance_max_mm=max(movement.values()),
+                surface_movement_mm=movement,
+            ),
+            indent=2,
+        )
+    )
