@@ -46,6 +46,9 @@ def editor_job(engine, project, job, log, timeout):
     if not project.is_file() or not job.is_file():
         raise FileNotFoundError(f"Missing project or job: {project} / {job}")
     env = dict(os.environ, WORKBENCH_STRAND_UE_JOB=str(job.resolve()), PYTHONUTF8="1")
+    workbench_root = str(Path(__file__).resolve().parents[1])
+    existing = env.get("UE_PYTHONPATH")
+    env["UE_PYTHONPATH"] = os.pathsep.join((workbench_root, existing)) if existing else workbench_root
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("w", encoding="utf-8") as output:
         subprocess.run(

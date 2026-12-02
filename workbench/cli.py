@@ -48,6 +48,10 @@ async def api(args):
 def parser():
     app = argparse.ArgumentParser(description=__doc__)
     commands = app.add_subparsers(dest="cmd", required=True)
+    from .hair_import.commands import add_cli as add_hair_import
+    add_hair_import(commands)
+    from .hair_import.pipeline import add_cli as add_wardrobe
+    add_wardrobe(commands)
     from .hair_author.pipeline import add_cli as add_hair_cli
     from .tripo_workflow.commands import add_cli as add_pack_cli
     add_pack_cli(commands)
@@ -197,6 +201,12 @@ def execute(args):
         from .tripo_workflow.commands import execute as execute_pack
         return execute_pack(args)
     match args.cmd:
+        case "hair-import":
+            from .hair_import.commands import run
+            return run(args)
+        case "hair-wardrobe":
+            from .hair_import.pipeline import run
+            return run(args)
         case "likeness-audit":
             from .likeness_audit.__main__ import execute as likeness
             return likeness(args)

@@ -20,5 +20,5 @@ public:
     static FString DumpTarget(USkeletalMesh* Target,const FString& Filename);
 
     UFUNCTION(BlueprintCallable, Category="Workbench|Strands")
-    static FString BindAndBake(UGroomBindingAsset* Preset, USkeletalMesh* Target, const FString& PackagePath, const FString& Directory);
+    static FString BindAndBake(UGroomBindingAsset* Preset, USkeletalMesh* Target, const FString& PackagePath, const FString& Directory, bool bExportCards = false);
 };

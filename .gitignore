@@ -20,6 +20,12 @@ exports/
 *.blend*
 *.glb
 *.fbx
+*.abc
+*.dna
+*.uasset
+*.uexp
+*.ubulk
+*.umap
 *.png
 *.jpg
 *.webp

@@ -7,6 +7,7 @@
 #include "GroomRBFDeformer.h"
 #include "AssetCompilingManager.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
@@ -57,8 +58,47 @@ FString UStrandLabLibrary::DumpGroom(UGroomAsset* Groom, const FString& Director
     return FString();
 }
 
+namespace {
+FString WriteCard(const UStaticMesh* Mesh, const FString& File)
+{
+    const FMeshDescription* Data = Mesh->GetMeshDescription(0);
+    if (!Data) return TEXT("Missing authoring mesh description on a hair card");
+    const FStaticMeshConstAttributes Attr(*Data);
+    auto UV = Attr.GetVertexInstanceUVs();
+    if (UV.GetNumChannels() < 1) return TEXT("The card has no texture coordinates");
+    TArray<FVector3f> Positions, Normals, Tangents;
+    TArray<float> Signs;
+    TArray<FVector2f> Coordinates;
+    TArray<int32> Indices;
+    TMap<FVertexInstanceID,int32> Rows;
+    for (const FTriangleID Tri : Data->Triangles().GetElementIDs())
+    {
+        for (const FVertexInstanceID V : Data->GetTriangleVertexInstances(Tri))
+        {
+            int32* Row = Rows.Find(V);
+            if (!Row)
+            {
+                const int32 NewRow = Positions.Add(Attr.GetVertexPositions()[Data->GetVertexInstanceVertex(V)]);
+                Normals.Add(Attr.GetVertexInstanceNormals()[V]);
+                Tangents.Add(Attr.GetVertexInstanceTangents()[V]);
+                Signs.Add(Attr.GetVertexInstanceBinormalSigns()[V]);
+                Coordinates.Add(UV.Get(V,0));
+                Row = &Rows.Add(V,NewRow);
+            }
+            Indices.Add(*Row);
+        }
+    }
+    TUniquePtr<FArchive> Out(IFileManager::Get().CreateFileWriter(*File));
+    if (!Out) return TEXT("Could not open card output");
+    uint32 Tag=0x31445243; *Out << Tag;
+    WriteArray(*Out,Positions); WriteArray(*Out,Normals); WriteArray(*Out,Tangents);
+    WriteArray(*Out,Signs); WriteArray(*Out,Coordinates); WriteArray(*Out,Indices);
+    return Out->Close() ? FString() : FString(TEXT("Could not finish card output"));
+}
+}
+
 FString UStrandLabLibrary::BindAndBake(UGroomBindingAsset* Preset, USkeletalMesh* Target,
-    const FString& PackagePath, const FString& Directory)
+    const FString& PackagePath, const FString& Directory, bool bExportCards)
 {
     if (!Preset || !Target || !Preset->GetGroom()) return TEXT("Missing source groom binding or target");
     USkeletalMesh* Source = Preset->GetSourceSkeletalMesh();
@@ -90,9 +130,29 @@ FString UStrandLabLibrary::BindAndBake(UGroomBindingAsset* Preset, USkeletalMesh
     UGroomBindingAsset* BakeBinding = DuplicateObject<UGroomBindingAsset>(Binding, GetTransientPackage());
     BakeBinding->SetGroom(Input);
     UGroomAsset* Result = DuplicateObject<UGroomAsset>(Input, GetTransientPackage());
+    if (bExportCards)
+    {
+        for (const auto& Src : Preset->GetGroom()->GetHairGroupsCards())
+        {
+            if (!Src.ImportedMesh || Src.GroupIndex < 0 || Src.LODIndex < 0) continue;
+            auto NewCard = Src;
+            NewCard.ImportedMesh = DuplicateObject<UStaticMesh>(Src.ImportedMesh, GetTransientPackage(),
+                MakeUniqueObjectName(GetTransientPackage(), UStaticMesh::StaticClass(), Src.ImportedMesh->GetFName()));
+            if (!NewCard.ImportedMesh) return TEXT("Could not duplicate the source card");
+            Result->GetHairGroupsCards().Add(NewCard);
+        }
+        if (Result->GetHairGroupsCards().IsEmpty()) return TEXT("The source groom has no card meshes");
+    }
     FGroomRBFDeformer().GetRBFDeformedGroomAsset(Input, BakeBinding, nullptr, 0, Result, nullptr, false);
     FAssetCompilingManager::Get().FinishAllCompilation();
-    return DumpGroom(Result, Directory);
+    FString Error = DumpGroom(Result, Directory);
+    if (!Error.IsEmpty()) return Error;
+    for (const auto& Card : Result->GetHairGroupsCards())
+    {
+        Error = WriteCard(Card.ImportedMesh, Directory / FString::Printf(TEXT("card-g%d-lod%d.bin"),Card.GroupIndex,Card.LODIndex));
+        if (!Error.IsEmpty()) return Error;
+    }
+    return FString();
 }
 
 FString UStrandLabLibrary::SetTargetPositions(USkeletalMesh* Target, const FString& Filename)

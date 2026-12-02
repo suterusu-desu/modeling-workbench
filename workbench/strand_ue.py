@@ -88,7 +88,7 @@ def bind(config):
             raise RuntimeError(f"Missing native pregroom binding for {name}")
         dest = f"{folder}/{name}_To{config.get('target_name', 'Signed')}"
         error = unreal.StrandLabLibrary.bind_and_bake(
-            preset, target, dest, str(out / name)
+            preset, target, dest, str(out / name), config.get("export_cards", False)
         )
         if error:
             raise RuntimeError(f"{name}: {error}")
@@ -121,7 +121,13 @@ if __name__ == "__main__":
     config = json.loads(
         Path(os.environ["WORKBENCH_STRAND_UE_JOB"]).read_text(encoding="utf-8")
     )
-    if "bonus_facial" in config:
+    if config.get("wardrobe_survey"):
+        from workbench.hair_import.ue_assets import wardrobe
+        wardrobe(config)
+    elif config.get("card_textures"):
+        from workbench.hair_import.ue_assets import export
+        export(config)
+    elif "bonus_facial" in config:
         import struct
         import tempfile
 
