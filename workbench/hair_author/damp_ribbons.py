@@ -62,6 +62,25 @@ def author(root, sublocks=20, shafts=43):
         fringe.append(line)
     if fringe:
         guides = np.concatenate((guides, fringe))
+    polished = cfg.get("scalp_contour_polish", False)
+    if polished:
+        from .contour_locks import (
+            style_guides,
+            ribbon_side,
+            seat_nape,
+            feather,
+            profile_edges,
+            scatter_margin_roots,
+            fair_crown,
+        )
+
+        redirected = style_guides(
+            guides, len(fringe), cams["right"], lm["ear_outer_helix_r"]
+        )
+        region = cfg.get("crown_fairing")
+        faired = (
+            fair_crown(guides, cams[region["view"]], region["box_px"]) if region else []
+        )
     count = len(guides)
     angles = np.arctan2(guides[:, -1, 1] - center[1], guides[:, -1, 0] - center[0])
     faces = mesh.xyz[mesh.tri]
@@ -111,11 +130,24 @@ def author(root, sublocks=20, shafts=43):
     q = guides[parent]
     out = unit(q - center)
     side = unit(np.cross(out, unit(np.gradient(q, axis=1))))
+    if polished:
+        side = ribbon_side(q, center)
     across = ordinal[:, None] * spread[:, None] * (
         1 - 0.70 * station**1.5
     ) + 0.0015 * np.sin(phase[:, None] + station * 4.4)
     height = 0.0013 * np.cos(phase[:, None] + station * 3.8)
     rails = q + side * across[:, :, None] + out * height[:, :, None]
+    if polished and fringe:
+        # Leave isolated photo wisps at cheek level. The body of the adjoining
+        # temple fall follows the upper-helix sweep.
+        for family in range(count - len(fringe), count):
+            if family == redirected:
+                continue
+            ids = np.flatnonzero(parent == family)
+            stream = ids[(np.arange(len(ids)) % 5) != 0]
+            t = np.clip((station - 0.24) / 0.55, 0, 1)
+            steer = (t * t * (3 - 2 * t))[None, :, None]
+            rails[stream] += steer * (guides[redirected] - guides[family])[None]
     u = station[None, :]
     taper = u * u * (3 - 2 * u)
     radius = rng.uniform(0.00060, 0.00180, count_sub)
@@ -163,6 +195,8 @@ def author(root, sublocks=20, shafts=43):
         axis = sample(rails[bundle], frac)
         radial = unit(axis - center)
         lateral = unit(np.cross(radial, unit(np.gradient(axis, axis=1))))
+        if polished:
+            lateral = ribbon_side(axis, center)
         theta = rng.uniform(0, np.pi * 2, n)
         free = radius[bundle] * np.sqrt(rng.random(n))
         offset = (
@@ -187,12 +221,20 @@ def author(root, sublocks=20, shafts=43):
     # Sparse arcing hero fibres rise away from the common shell then return to it.
     main_fly = np.zeros(size, bool)
     rows = rng.choice(
-        np.flatnonzero(pos[:, 0, 2] > np.median(pos[:, 0, 2])), 520, replace=False
+        np.flatnonzero(pos[:, 0, 2] > np.median(pos[:, 0, 2])),
+        84 if polished else 520,
+        replace=False,
     )
+    if polished:
+        from scipy.ndimage import gaussian_filter1d
+
+        smoothed = gaussian_filter1d(pos[rows], 1.9, axis=1, mode="nearest")
+        smoothed += (pos[rows, :1] - smoothed[:, :1]) * (1 - u[:, :, None]) ** 3
+        pos[rows] = smoothed
     main_fly[rows] = True
     pos[rows] += (
         unit(pos[rows] - center)
-        * rng.uniform(0.005, 0.018, (len(rows), 1, 1))
+        * rng.uniform(0.005, 0.011 if polished else 0.018, (len(rows), 1, 1))
         * np.sin(np.pi * u)[:, :, None] ** 1.1
     )
     # Sparse nape ribbons curl as a group. Preserve distinct bundle labels to the tips.
@@ -276,6 +318,21 @@ def author(root, sublocks=20, shafts=43):
                 * matte.any(0)[cols]
             )
             pos[ids, :, 2] += height_m * (1 - np.exp(-15 * station))[None, :]
+    if polished:
+        profiles = profile_edges(cams, src / "cage/carved/refs")
+        strata = 0.29 + 0.69 * ((bundle * 0.61803398875) % 1)
+        seat_nape(
+            pos,
+            mesh,
+            lm["ear_outer_helix_r"],
+            station,
+            profiles=profiles,
+            layers=strata,
+        )
+        scattered = scatter_margin_roots(
+            pos, hosts, bc, mesh, cams["front"], target, rng
+        )
+    feather_rows = []
     raw = {"HairMain": (pos, hosts, bc, clump, bundle)}
     # Seed the part and nape directly on native triangles underneath the canopy.
     for name, selection, n in (
@@ -294,6 +351,8 @@ def author(root, sublocks=20, shafts=43):
             n,
             feather_hairline=True,
         )
+        if polished and name == "BabyHairFront":
+            feather_rows = feather(mesh, line, h, b, faces, cams["front"], target, rng)
         if name == "BabyHairBack":
             root_px = project(cam, line[:, 0])
             lateral = (root_px[:, 0] > target_x.min() - 32) & (
@@ -322,6 +381,20 @@ def author(root, sublocks=20, shafts=43):
                 * np.sin(np.pi * s)
             )
             arc = np.stack([toward_x[:, None] * s + sway, span[:, None] * s], axis=2)
+            if polished:
+                # End each small tuft on a shared curved rail. Stagger termination
+                # along its arc instead of interpolating a different straight fan for each shaft.
+                jitter = rng.normal(0, 1.4, len(xy))
+                t = s * rng.uniform(0.84, 1.0, len(xy))[:, None]
+                ease = t * t * (3 - 2 * t)
+                sign = np.where(nearest_hook % 2, 1, -1)
+                distance = np.clip(
+                    target_y - xy[:, 1], 0, 0.050 * cam["pixel_scale_per_m"]
+                )
+                dx = (hook_x + jitter - xy[:, 0])[:, None] * ease
+                dx += sign[:, None] * 17 * t**2 * (2 * t - 1)
+                dy = distance[:, None] * (1.28 * t - 0.28 * t**2) - 19 * t**6
+                arc = np.stack([dx, dy], axis=2)
             path = line[fringe_rows, :1] + arc @ inverse.T
             # Follow the posterior neck relief at the photographed depth; this
             # short transition is underneath the exposed three-tier canopy.
@@ -336,17 +409,37 @@ def author(root, sublocks=20, shafts=43):
             )
             path += lift[:, :, None] * view_dir * (1 - np.exp(-14 * s))[:, :, None]
             line[fringe_rows] = path
+        if polished and name == "BabyHairBack":
+            strata = 0.045 + 0.62 * ((h * 0.61803398875) % 1)
+            seat_nape(
+                line,
+                mesh,
+                lm["ear_outer_helix_r"],
+                station,
+                profiles=profiles,
+                layers=strata,
+            )
+        if polished and name == "BabyHairBack" and cfg.get("nape_interior_traces"):
+            from .contour_locks import fill_profile_locks
+
+            interior_locks = fill_profile_locks(
+                line, lock, mesh, cams, cfg["nape_interior_traces"], rng
+            )
         raw[name] = (line, h, b, np.zeros_like(line), lock * sublocks)
     disk = {}
     recs = {}
     for name, (p, h, b, delta, labels) in raw.items():
         if name != "HairMain":
-            short = np.rint(np.linspace(0, p.shape[1] - 1, 9)).astype(int)
+            stations = 10 if polished and name == "BabyHairBack" else 9
+            short = np.rint(np.linspace(0, p.shape[1] - 1, stations)).astype(int)
             p, delta = p[:, short], delta[:, short]
         gauge_station = np.linspace(0, 1, p.shape[1])[None, :]
         n = len(p)
         rr = rng.uniform(42e-6, 58e-6, (n, 1))
         tip = rng.uniform(20e-6, 28e-6, (n, 1))
+        if polished and name == "BabyHairFront":
+            rr[feather_rows] *= 0.49
+            tip[feather_rows] *= 0.33
         disk[name] = p.astype("f4")
         disk[name + "_clump"] = delta.astype("f4")
         for key in ("side", "out"):
@@ -384,6 +477,21 @@ def author(root, sublocks=20, shafts=43):
             "crest_median_mm": float(np.median(relief) * 1000),
             "flow_support_fraction": float(np.mean(confidence > 0.25)),
             "photo_views": 5,
+            **(
+                {"interior_nape_fibres": interior_locks}
+                if polished and cfg.get("nape_interior_traces")
+                else {}
+            ),
+            **(
+                {
+                    "redirected_temple_guide": int(redirected),
+                    "faired_profile_guides": faired,
+                    "photographic_hairline_roots": len(feather_rows),
+                    "redistributed_primary_roots": scattered,
+                }
+                if polished
+                else {}
+            ),
             "nape_hooks": len(chosen),
             "tip_convergence": [float(cohesion.min()), float(cohesion.max())],
             "ribbon_radius_mm": (

@@ -81,6 +81,58 @@ def verify_release(root):
     lid = max(max(frame["exterior_contacts_lr"]) for frame in clearance.values())
     if any([lid, *scalp.values(), *face.values()]):
         raise ValueError("One or more motion clearance gates failed")
+    if cfg.get("lower_face_polish"):
+        minimum = min(
+            row["minimum_root_margin_mm"]
+            for group, record in packs.read(
+                root / "facial-hair/verification.json"
+            ).items()
+            if group != "Brows"
+            for row in record["poses"].values()
+        )
+        if packs.read(native / "pass.json").get("inner_lip_profile"):
+            geometry = packs.read(native / "reopened-fit-audit.json")
+            rendered = packs.read(root / "lower-face-gate/right-profile-lip-seal.json")
+            if (
+                geometry["dna_sha256"] != hashes["dna"]
+                or rendered["dna_sha256"] != hashes["dna"]
+                or geometry["profile_lip_seal"]["reopened_background_pixels"]
+                or rendered["native_background_pixels_at_half_coverage"]
+            ):
+                raise ValueError(
+                    "The reopened native profile or its render has a visible lip opening"
+                )
+            face["profile_background_pixels"] = rendered[
+                "native_background_pixels_at_half_coverage"
+            ]
+        if minimum < 0.3:
+            raise ValueError("A retained follicle violates the native vermilion margin")
+        lip = packs.read(root / "facial-hair/lip-clearance.json")
+        if (
+            not lip["passed"]
+            or lip["dna_sha256"] != hashes["dna"]
+            or lip["attachment_sha256"] != hashes["facial_attachment"]
+            or set(lip["poses"]) != poses
+        ):
+            raise ValueError(
+                "Missing proximal lip clearance on the reviewed attachments"
+            )
+        face["minimum_vermilion_root_margin_mm"] = minimum
+        face["proximal_lip_contacts"] = sum(
+            group["proximal_hits"]
+            for row in lip["poses"].values()
+            for group in row.values()
+        )
+        for path, _, _ in paths:
+            recipe = packs.read(path)
+            if (
+                recipe["samples"] != 384
+                or recipe["denoised"]
+                or recipe["filter_width"] != 0.75
+                or set(recipe["scalp_groups"])
+                != {"HairMain", "BabyHairFront", "BabyHairBack"}
+            ):
+                raise ValueError(f"Unexpected strand sampling at {path}")
     result = {
         "asset_sha256": hashes,
         "reviewed_groom_glb_sha256": export["groomSHA256"],
@@ -93,6 +145,60 @@ def verify_release(root):
         "facial_hair": face,
     }
     packs.write(root / "verification.json", result)
+    return result
+
+
+def local_polish(root):
+    """Measure the photographed nape opening and the same material band of the chin."""
+    root = Path(root)
+    cfg = packs.read(root / "case.json")
+    previous = Path(cfg["previous"])
+    floor = Path(cfg["floor"])
+    source = Path(cfg["bakeoff"]) / "cage/carved/refs"
+    output = {}
+    for view, box in cfg["nape_gap_boxes"].items():
+        ref = (
+            np.asarray(Image.open(source / (view + "_mask.png")).convert("L").crop(box))
+            >= 128
+        )
+        row = {"box_px": box, "photo_hair_pixels": int(ref.sum())}
+        for label, directory in (("previous", previous), ("current", root)):
+            mask = (
+                np.asarray(
+                    Image.open(directory / "ridge/studio" / (view + "-matte.png"))
+                    .getchannel("A")
+                    .crop(box)
+                )
+                >= 128
+            )
+            row[label + "_missed_photo_hair_percent"] = float(100 * np.mean(~mask[ref]))
+        output[view] = row
+    from .portrait_rebind import surfaces
+    from ..strand_binding import transport
+
+    _, va, ta, vb, _ = surfaces(root)
+    with (
+        np.load(previous / "facial-hair/attachment.npz") as old,
+        np.load(root / "facial-hair/attachment.npz") as current,
+    ):
+        carried = transport(
+            old["Goatee"][:, :1], old["Goatee_host"], old["Goatee_bind"], va, vb, ta
+        )[:, 0]
+        cut = float(np.quantile(carried[:, 2], 0.33))
+        initial = int((carried[:, 2] <= cut).sum())
+        final = int((current["Goatee"][:, 0, 2] <= cut).sum())
+    result = dict(
+        nape_photo_coverage=output,
+        lower_chin=dict(
+            method="Bottom third of the previous goatee roots, transported into the new native rest",
+            upper_z_m=cut,
+            previous=initial,
+            current=final,
+            ratio=final / initial,
+        ),
+        lower_face=packs.read(floor / "reopened-fit-audit.json")["protected_surface"],
+    )
+    packs.write(root / "local-polish-measurements.json", result)
     return result
 
 

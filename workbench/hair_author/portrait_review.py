@@ -250,6 +250,10 @@ def publish(root):
                 )
             regions[name] = row
         result["registered_regions"] = regions
+        if cfg.get("nape_gap_boxes"):
+            from .ribbon_audit import local_polish
+
+            result["local_polish"] = local_polish(root)
         if cfg.get("groom_profile") == "damp-ribbons":
             from .ribbon_audit import silhouette_levels
 
@@ -301,6 +305,44 @@ def publish(root):
         receipts.append(("registration-audit.json", "Photo registration"))
     if (root / "repeatability.json").is_file():
         receipts.append(("repeatability.json", "Independent front render repeat"))
+    if cfg.get("lower_face_polish"):
+        receipts.extend(
+            [
+                ("lookdev/lip-material.json", "Lip pigment and lower-lip finish"),
+                (
+                    "facial-hair/lip-clearance.json",
+                    "Full-radius lip and follicle clearance",
+                ),
+                (
+                    "local-polish-measurements.json",
+                    "Chin density and nape gap measurements",
+                ),
+                (
+                    "lower-face-gate/lips-and-stubble-split.png",
+                    "Pre-scalp lower-face inspection",
+                ),
+                (
+                    "lower-face-gate/lips-and-stubble-diff-4x.png",
+                    "Pre-scalp lower-face difference",
+                ),
+            ]
+        )
+    profile_strip = root / "lower-face-gate/right-profile-lip-seal.png"
+    if profile_strip.is_file():
+        receipts.extend(
+            [
+                (
+                    "lower-face-gate/right-profile-lip-seal.png",
+                    "Profile mouth: photo, open-lip control and corrected rig"
+                    if cfg.get("lip_profile_control")
+                    else "Profile mouth: photo and corrected rig",
+                ),
+                (
+                    "lower-face-gate/right-profile-lip-seal.json",
+                    "Profile mouth background-pixel check",
+                ),
+            ]
+        )
     face = packs.read(root / "facial-hair/groom.json")
     verification = packs.read(root / "facial-hair/verification.json")
     failed = sum(

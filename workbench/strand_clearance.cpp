@@ -11,6 +11,7 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 using V = std::array<double, 3>;
@@ -229,7 +230,8 @@ int main(int argc, char **argv) try {
   size_t count = size_t(h[2]) * h[3];
   auto xyz = read<F>(f, count);
   std::ofstream dst(argv[2], std::ios::binary);
-  if (argc == 4) {
+  const std::string mode = argc == 4 ? argv[3] : "seated";
+  if (mode == "nearest") {
     for (auto a : xyz) {
       double best = std::numeric_limits<double>::infinity();
       int face = -1;
@@ -238,6 +240,9 @@ int main(int argc, char **argv) try {
     }
     return dst ? 0 : 5;
   }
+  if (mode != "seated" && mode != "full")
+    return 2;
+  const double follicle = mode == "full" ? 0.0 : .0005;
   auto radius = read<float>(f, count);
   for (size_t i = 0; i < h[2]; ++i) {
     double arc = 0;
@@ -249,7 +254,7 @@ int main(int argc, char **argv) try {
       // Roots are seated in the scalp. Examine the full swept radius from
       // 0.5 mm along the fibre onward; centerline crossings are tested
       // separately.
-      double t = clamp01((.0005 - arc) / std::max(l, 1e-20));
+      double t = clamp01((follicle - arc) / std::max(l, 1e-20));
       bool hit = t < 1 && tree.hit(0, p + (q - p) * t, q,
                                    (1 - t) * radius[k] + t * radius[k + 1],
                                    radius[k + 1]);

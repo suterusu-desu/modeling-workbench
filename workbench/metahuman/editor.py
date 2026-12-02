@@ -62,18 +62,21 @@ def capture_sculpt_surface(character, stage):
     return task.filename
 
 
-def apply_targets(sub, character, plan):
+def apply_targets(sub, character, plan, precision=False):
     """Resolve absolute native landmark targets, including after a partial editor run."""
     indices = [row["index"] for row in plan]
     goals = [unreal.Vector(*row["target_cm"]) for row in plan]
     prior = float("inf")
     history = []
-    for _ in range(9):
+    limit = 320 if precision else 9
+    for step in range(limit):
         current = sub.get_face_landmarks(character)
         delta = [goal - current[i] for i, goal in zip(indices, goals, strict=True)]
         rms = (sum(v.length() ** 2 for v in delta) / len(delta)) ** 0.5
         history.append(10 * rms)
-        if rms < 0.02 or prior - rms < 0.002 or len(history) == 9:
+        converged = (max(v.length() for v in delta) < 0.008 or 0 <= prior - rms < 0.000001
+                     if precision else rms < 0.02 or prior - rms < 0.002)
+        if converged or step + 1 == limit:
             break
         sub.translate_face_landmarks(character, indices, delta)
         sub.commit_face_state(character)
@@ -116,7 +119,9 @@ def execute(action):
                 prior["preview"] = capture_sculpt_surface(c, action)
             return prior
         raise RuntimeError("The duplicate Character changed after the saved sculpt")
-    if action == "rig" and prior.get("dna") and Path(prior["dna"]).is_file():
+    preview = ROOT / "reopen-head.fbx"
+    geometry_digest = hashlib.sha256(preview.read_bytes()).hexdigest() if action == "rig" and preview.is_file() else None
+    if action == "rig" and prior.get("dna") and Path(prior["dna"]).is_file() and prior.get("preview_sha256") == geometry_digest:
         return prior
     if action in ("inspect", "reopen"):
         landmarks = sub.get_face_landmarks(c)
@@ -138,7 +143,7 @@ def execute(action):
                 raise ValueError(
                     "Absolute sculpt targets belong to a different Character"
                 )
-            progress["residual_rms_mm"] = apply_targets(sub, c, spec["targets"])
+            progress["residual_rms_mm"] = apply_targets(sub, c, spec["targets"], spec.get("precision", False))
             progress["target_sha256"] = target_digest
         else:
             edits = json.loads((ROOT / "lid-sculpt.json").read_text())
@@ -159,8 +164,8 @@ def execute(action):
                 else {}
             ),
         }
-    if action == "orbital-fit":
-        parts = json.loads((ROOT / "orbital-fit.json").read_text())
+    if action in ("orbital-fit", "regional-fit"):
+        parts = json.loads((ROOT / (action + ".json")).read_text())
         sub.remove_face_rig(c)
         params = unreal.MetaHumanCharacterFitToVerticesParams()
         params.head_vertices = [unreal.Vector(*p) for p in parts["head"]]
@@ -185,7 +190,7 @@ def execute(action):
         unreal.EditorAssetLibrary.save_loaded_asset(c, False)
         from workbench.metahuman.ue_bridge import export_head
 
-        return {"dna": str(export_head(c, ROOT / "ue-dcc-export"))}
+        return {"dna": str(export_head(c, ROOT / "ue-dcc-export")), "preview_sha256": geometry_digest}
     if action == "export":
         from workbench.metahuman.ue_bridge import export_dcc, face_texture_sources
 
@@ -220,7 +225,7 @@ def execute(action):
 
 
 def dispatch(action):
-    if action not in ("conform", "inspect", "reopen", "sculpt", "orbital-fit", "rig", "export", "speech"):
+    if action not in ("conform", "inspect", "reopen", "sculpt", "orbital-fit", "regional-fit", "rig", "export", "speech"):
         raise ValueError("Unknown MetaHuman showcase operation")
     try:
         result = execute(action)

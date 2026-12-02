@@ -184,6 +184,7 @@ def render(
     denoiser=None,
     sample_count=384,
     seed=None,
+    scalp_groups=None,
 ):
     import bpy
 
@@ -286,16 +287,37 @@ def render(
             dye.outputs["Color"],
             multiply=False,
         )
+        anterior_detail = np.zeros(len(rest))
+        if cfg.get("lower_face_polish"):
+            anterior_detail = (1 - rear) * smooth((rest[:, 2] - neck + 0.002) / 0.009)
+            with np.load(appearance / "lip-finish.npz") as lip:
+                pigment(head, skin, "Oral seal interreflection", lip["sulcus"], (0.35,0.26,0.25,1))
+                point_attribute(head, "Lower lip moisture", lip["damp"])
+            moisture = tree.nodes.new("ShaderNodeAttribute")
+            moisture.attribute_name = "Lower lip moisture"
+            for name, target in (("Roughness", 0.32), ("Coat Weight", 0.18)):
+                plug = skin.inputs[name]
+                mix = tree.nodes.new("ShaderNodeMixRGB")
+                if plug.is_linked:
+                    tree.links.new(plug.links[0].from_socket, mix.inputs[1])
+                else:
+                    mix.inputs[1].default_value = (plug.default_value,) * 3 + (1,)
+                mix.inputs[2].default_value = (target,) * 3 + (1,)
+                tree.links.new(moisture.outputs["Fac"], mix.inputs[0])
+                tree.links.new(mix.outputs[0], plug)
+            follicle = np.load(root / "facial-hair/root-shadow.npy")
+            chin = smooth((0.067 - rest[:,2]) / 0.023) * smooth((rest[:,0] - 0.019) / 0.035)
+            pigment(head, skin, "Chin follicle occlusion", chin * follicle, (0.61,0.64,0.66,1))
         # The donor cut crosses a UV island above the bottom of the bust.
         point_attribute(
             head,
             "Native facial detail",
-            smooth((rest[:, 2] - neck - 0.014 - 0.031 * rear) / (0.010 + 0.012 * rear)),
+            np.maximum(0.58 * anterior_detail, smooth((rest[:, 2] - neck - 0.014 - 0.031 * rear) / (0.010 + 0.012 * rear))),
         )
         point_attribute(
             head,
             "Neck normal coverage",
-            smooth((rest[:, 2] - neck - 0.023 - 0.023 * rear) / 0.021),
+            np.maximum(0.53 * anterior_detail, smooth((rest[:, 2] - neck - 0.023 - 0.023 * rear) / 0.021)),
         )
         # Project the photograph's high-frequency exposed neck grain once in rest space.
         cam = json.loads((root / "studio-cameras.json").read_text())["back"]
@@ -418,7 +440,7 @@ def render(
             True, damp, ribbons=cfg.get("groom_profile") == "damp-ribbons"
         )
         with np.load(chosen) as f:
-            hair = draw_curves(f, GROUPS[:-1], posed, rest, tri, scalp)
+            hair = draw_curves(f, GROUPS[:-1] if scalp_groups is None else scalp_groups, posed, rest, tri, scalp)
         # Flag the hair softbox off the cheek and cut neck. The key and fill remain common.
         receivers = bpy.data.collections.new("Hair rim receivers")
         for name in sorted(hair):
@@ -510,6 +532,7 @@ def render(
             else root / "facial-hair/forehead-albedo.png"
         ),
         "shafts": fingerprint(chosen) if hair else None,
+        "scalp_groups": list(GROUPS[:-1] if scalp_groups is None else scalp_groups) if hair else [],
         "samples": scene.cycles.samples,
         "filter_width": scene.cycles.filter_width,
         "exposure": scene.view_settings.exposure,

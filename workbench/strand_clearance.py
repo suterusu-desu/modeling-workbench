@@ -40,7 +40,7 @@ class Probe:
                 )
                 os.replace(built, self.exe)
 
-    def query(self, vertices, triangles, p, radius=None):
+    def query(self, vertices, triangles, p, radius=None, *, seated=True):
         p = np.asarray(p, "<f4")
         n, k = p.shape[:2]
         with tempfile.TemporaryDirectory(prefix="strand-bvh-") as folder:
@@ -55,6 +55,8 @@ class Probe:
             args = [str(self.exe), str(src), str(dst)]
             if radius is None:
                 args.append("nearest")
+            elif not seated:
+                args.append("full")
             subprocess.run(args, check=True, timeout=240)
             if radius is None:
                 return np.fromfile(dst, "<i4").reshape(n, k)

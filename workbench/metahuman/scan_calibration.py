@@ -139,16 +139,18 @@ def fit(root):
     root = Path(root)
     cfg = json.loads((root / "pass.json").read_text())
     dna = json.loads((root / "rig-ue.json").read_text())["dna"]
-    prepare(
-        cfg["bindings"],
-        dna,
-        root,
-        solved_template=root / "solved-template.fbx",
-        registration_only=True,
-    )
-    root, p, scan, tree, curves = resources(root)
+    if cfg.get("inherit_scan_frame"):
+        from .native_frame import prepare as fixed_frame
+
+        if cfg.get("geometry_policy") != "native-rest":
+            raise ValueError("A fixed scan frame requires an untouched native DNA export")
+        p, curves = fixed_frame(root, dna, cfg)
+    else:
+        prepare(cfg["bindings"], dna, root, solved_template=root / "solved-template.fbx",
+                registration_only=True)
+        root, p, scan, tree, curves = resources(root)
+        basis, origin = register_pose(root, p, tree, curves)
     np.savez(root / "scan-landmarks.npz", **curves)
-    basis, origin = register_pose(root, p, tree, curves)
     if cfg.get("geometry_policy") == "native-rest":
         # Rigid registration lives in the renderer's coordinate transform.
         # Keep UE's serialized mesh, joint rest transforms and all correctives.

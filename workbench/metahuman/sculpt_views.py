@@ -290,7 +290,16 @@ def publish(root, sculpt, portrait):
             + link(final / (view + "-diff-4x.png"), "4× RGB difference")
             + "</p>"
         )
+    mouth_split = portrait / "lower-face-gate/lips-and-stubble-split.png"
+    portrait_review = portrait / "review.html"
+    portrait_links = []
+    if mouth_split.is_file() and portrait_review.is_file():
+        portrait_links = [
+            (mouth_split, "Native mouth and chin split"),
+            (portrait_review, "Full portrait and groom review"),
+        ]
     records = [
+        *portrait_links,
         (dna, "Standalone head DNA"),
         *[
             (root / name, label)
@@ -317,6 +326,28 @@ def publish(root, sculpt, portrait):
         (root / "exterior-replay.json", "Blink and speech sweep"),
     ]
     movie = portrait / "blink/quarter-speed.mp4"
+    lower = portrait / "lower-face-gate"
+    caption = (
+        "The original cameras stay fixed. The lip seal and chin use front and profile observations. "
+        "The beard obscures part of the underlying chin."
+        if lower.exists()
+        else "Each view keeps the same eye, nose and mouth camera through both native sculpt stages. Profile chin and ear measurements are held out."
+    )
+    lower_plates = []
+    if lower.is_dir():
+        lower_plates = [
+            '<h2>Lower-face gate at native scale</h2><div class="row">',
+            *[
+                figure(lower / ("lips-and-stubble-" + name + ".png"), label)
+                for name, label in (
+                    ("photo", "Original photograph"),
+                    ("v6", "Native head"),
+                    ("split", "Fixed-camera split"),
+                    ("diff-4x", "4× RGB difference"),
+                )
+            ],
+            "</div>",
+        ]
     content = [
         '<!doctype html><meta charset="utf-8"><title>Native head review</title><style>body{font:16px/1.45 system-ui;max-width:1600px;margin:3%;background:#1c2022;color:#eee}a{color:#bcddf2}.row{display:flex;gap:8px;overflow:auto}figure{margin:0;flex:1;min-width:175px}img{display:block;width:100%}video{width:min(94%,750px)}</style>',
         "<h1>Native head review</h1><p>",
@@ -324,8 +355,9 @@ def publish(root, sculpt, portrait):
         "</p>",
         f"<p>{replay['frames']} frames reproduced bit-for-bit in standalone OpenRigLogic {escape(replay['runtime'])}. Peak exterior lid–globe contacts per eye: {peak}. ",
         f"Peak active wrinkle outputs: {max(x['active_wrinkles'] for x in clearance.values())}.</p>",
-        "<p>Each view keeps the same eye, nose and mouth camera through both native sculpt stages. Profile chin and ear measurements are held out. Photograph-to-clay differences also include illumination and material.</p>",
+        f"<p>{caption} Photograph-to-clay differences also include illumination and material.</p>",
         "<p>" + " · ".join(link(p, t) for p, t in records) + "</p>",
+        *lower_plates,
         *rows,
         "<h2>Living blink</h2>",
         f'<video controls loop src="{url(movie)}"></video><p>',

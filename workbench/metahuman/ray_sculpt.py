@@ -103,3 +103,94 @@ def solve(root):
         root / "sculpt-targets.json", {"asset": base["asset"], "targets": result}
     )
     packs.write(root / "ray-fit.json", {"handles": rows})
+
+
+def reopen_audit(root):
+    """Measure actual persisted vertices and handles in the original photographic frame."""
+    from scipy.spatial import cKDTree
+
+    root = Path(root)
+    floor = Path(packs.read(root / "pass.json")["floor"])
+    before = np.asarray(packs.read(root / "inspect-ue.json")["landmarks"])
+    reopened = packs.read(root / "reopen-ue.json")
+    final = np.asarray(reopened["landmarks"])
+    cameras = packs.read(root / "photography-inspect/cameras.json")
+    views = packs.read(root / "sculpt-photography.json")["views"]
+    targets = {
+        t["index"]: t for t in packs.read(root / "sculpt-targets.json")["targets"]
+    }
+    summary, residuals = [], {"inspect": {}, "reopen": {}}
+    observations = packs.read(root / "ray-observations.json")
+    for handle in observations["handles"]:
+        i = handle["index"]
+        requested = 10 * (np.array(targets[i]["target_cm"]) - before[i])
+        achieved = 10 * (final[i] - before[i])
+        row = dict(
+            index=i,
+            region=handle["region"],
+            requested_mm=requested.tolist(),
+            reopened_mm=achieved.tolist(),
+            residual_mm=(requested - achieved).tolist(),
+            photo={},
+        )
+        for view, xy in handle["pixels"].items():
+            proj, shift = camera(views[view], cameras[view])
+            for stage, points in (("inspect", before), ("reopen", final)):
+                error = proj @ points[i] + shift - xy
+                residuals[stage].setdefault(view, {})[str(i)] = error.tolist()
+                row["photo"].setdefault(view, {})[stage + "_px"] = error.tolist()
+        summary.append(row)
+    for stage, data in residuals.items():
+        packs.write(root / ("photography-" + stage) / "residuals.json", data)
+    with (
+        np.load(floor / "lookdev/surface.npz") as original,
+        np.load(root / "lookdev/surface.npz") as result,
+    ):
+        a, b = original["xyz"], result["xyz"]
+    drift = np.linalg.norm(a - b, axis=1) * 1000
+    tree = cKDTree(a)
+    protection = {}
+    with np.load(floor / "scan-landmarks.npz") as lm:
+        for region in ("eyelid", "ear_", "nostril", "brow"):
+            sample = np.vstack([lm[k] for k in lm if region in k])
+            idx = tree.query(sample)[1]
+            protection[region] = {
+                "p95_mm": float(np.percentile(drift[idx], 95)),
+                "max_mm": float(drift[idx].max()),
+            }
+    exterior = drift[np.load(root / "lower-face-support.npy") == 0]
+    result = dict(
+        asset=reopened["asset"],
+        regions=summary,
+        photographic_method=observations["method"],
+        protected_surface=protection,
+        stationary_vertices=len(exterior),
+        stationary_max_mm=float(exterior.max()),
+        source_dna_sha256=packs.sha(floor / "veteran_head.dna"),
+        dna_sha256=packs.sha(root / "veteran_head.dna"),
+    )
+    profile = packs.read(root / "pass.json").get("inner_lip_profile")
+    if profile:
+        from ..hair_author.projection import Mesh
+        from .native_frame import profile_gaps
+
+        with np.load(root / "lookdev/surface.npz") as surface:
+            mesh = Mesh(surface["xyz"], surface["triangles"])
+        face_ids, _ = mesh.raster(profile["camera"], profile["box"])
+        result["profile_lip_seal"] = {
+            **packs.read(root / "lip-profile-solve.json"),
+            "reopened_background_pixels": profile_gaps(face_ids >= 0),
+            "box": profile["box"],
+        }
+    packs.write(root / "reopened-fit-audit.json", result)
+    packs.write(root / "measurements.json", result)
+    packs.write(
+        root / "registration-audit.json",
+        dict(
+            cameras=cameras,
+            registration_donor=str(floor),
+            identical_scan_transform=packs.sha(root / "lookdev/registration.json")
+            == packs.sha(floor / "lookdev/registration.json"),
+        ),
+    )
+    return result

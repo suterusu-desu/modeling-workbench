@@ -242,7 +242,7 @@ def scalp(root):
     packs.write(dst / "construction.json", info)
 
 
-def facial_groups(root):
+def facial_groups(root, *, preserve=()):
     from ..metahuman.finalist_bristles import contour_height
 
     root = Path(root)
@@ -269,6 +269,9 @@ def facial_groups(root):
             h, feet, b = binds(mesh, line[:, 0])
             line += (feet - line[:, 0])[:, None]
             radius = file[name + "_radius"].copy()
+            if name in preserve:
+                result[name] = line.astype('f4'), radius, h, b
+                continue
             x, y, z = feet.T
             if name == "Brows" and packs.read(root / "case.json").get(
                 "transfer_facial_groups"

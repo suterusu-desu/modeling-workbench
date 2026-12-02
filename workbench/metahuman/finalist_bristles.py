@@ -23,7 +23,23 @@ def contour_height(curve, y):
     return np.interp(y, seq[:, 1], seq[:, 2])
 
 
-def bristles(roots, n, kind, rng, field=None, *, polish=False):
+def projected_shaft_hits(pts, upper, lower, *, dense):
+    if dense:
+        quarter = np.arange(4)[None, None, :, None] / 4
+        samples = pts[:, :-1, None] + quarter * np.diff(pts, axis=1)[:, :, None]
+        pts = np.concatenate((samples.reshape(len(pts), -1, 3), pts[:, -1:]), axis=1)
+    y, z = pts[:, :, 1], pts[:, :, 2]
+    middle = (y >= min(upper[:, 1].min(), lower[:, 1].min()) - 0.0007) & (
+        y <= max(upper[:, 1].max(), lower[:, 1].max()) + 0.0007
+    )
+    return (
+        middle
+        & (z >= contour_height(lower, y) - 0.0007)
+        & (z <= contour_height(upper, y) + 0.0007)
+    ).any(1)
+
+
+def bristles(roots, n, kind, rng, field=None, *, polish=False, lower_face=False):
     side = np.tanh(roots[:, 1] / 0.005)
     length = {
         "Moustache": (0.0015, 0.0038),
@@ -59,7 +75,8 @@ def bristles(roots, n, kind, rng, field=None, *, polish=False):
     curve = roots[:, None] + rng.uniform(*length, (len(n), 1, 1)) * (
         t * tangent[:, None] + lift * (t - 0.29 * t * t) * n[:, None]
     )
-    if polish and kind == "Moustache":
+    curled = lower_face and kind in ("Goatee", "JawStubble")
+    if len(roots) and (curled or (polish and kind == "Moustache")):
         # Neighbouring shafts share the lean of a tiny tuft but separate at their tips.
         from scipy.spatial import cKDTree
 
@@ -69,6 +86,16 @@ def bristles(roots, n, kind, rng, field=None, *, polish=False):
         bend += rng.normal(0, 0.31, len(roots))
         across = unit(np.cross(n, tangent))
         run = np.linalg.norm(curve[:, -1] - roots, axis=1)
+        if curled:
+            # Divergent entry angles braid adjacent tufts. Bow up out of skin before returning.
+            entry = rng.uniform(-0.85, 0.85, len(centers))[nearest]
+            phase = np.sin(np.pi * t)
+            curve += (run * entry)[:, None, None] * across[:, None] * phase * 0.47
+            curve += (
+                (run * rng.uniform(0.10, 0.27, len(run)))[:, None, None]
+                * n[:, None]
+                * phase
+            )
         curve += t**1.55 * (run * bend)[:, None, None] * across[:, None]
     if field is not None:
         extent = np.linalg.norm(np.diff(curve, axis=1), axis=2).sum(1)
@@ -94,7 +121,7 @@ def bristles(roots, n, kind, rng, field=None, *, polish=False):
     ).astype("f4")
 
 
-def seed(floor, src, portrait=None, *, polish=False):
+def seed(floor, src, portrait=None, *, polish=False, lower_face=False):
     g = np.load(floor / "lookdev/surface.npz")
     mesh, tri = g["xyz"], g["triangles"]
     lm = np.load(floor / "scan-landmarks.npz")
@@ -136,6 +163,18 @@ def seed(floor, src, portrait=None, *, polish=False):
         * band((1.18 - lateral) / 0.28)
         * (0.38 + 0.62 * band(lateral / 0.24))
     )
+    if lower_face:
+        turn = band((lateral - 0.66) / 0.62)
+        arch = 0.23 - 0.49 * turn
+        upper_edge = np.exp(-0.5 * ((above - arch) / (0.14 + 0.07 * turn)) ** 2)
+        moust = (
+            front
+            * nose
+            * upper_edge
+            * band((1.39 - lateral) / 0.30)
+            * (0.60 + 0.40 * band(lateral / 0.24))
+            * band((normals[host, 0] - 0.05) / 0.36)
+        )
     jawline = mid[2] + scale * (-1.34 + 0.24 * lateral + 0.19 * lateral**2)
     zrel = (z - jawline) / scale
     jaw = np.exp(-0.5 * ((zrel - 0.14) / 0.48) ** 2) * band(
@@ -228,15 +267,29 @@ def seed(floor, src, portrait=None, *, polish=False):
         below_ear = band((ear[:, 2].min() - z + 0.002) / 0.016)
         jaw = np.maximum(jaw, 0.60 * sideburn * below_ear)
         moust *= 0.84 + 0.16 * np.sin(y / 0.0013 + z / 0.0021) * np.cos(z / 0.0018)
+    if lower_face:
+        anterior = (abs(y - mid[1]) < 0.72 * scale) & (x > mid[0] - 0.7 * scale)
+        chin_z = np.quantile(z[anterior], 0.014)
+        rim = np.exp(-0.5 * ((z - chin_z - 0.002 - lateral**2 * 0.004) / 0.0058) ** 2)
+        underside = band((x - mid[0] + 1.72 * scale) / (0.78 * scale))
+        goatee = (
+            np.maximum(0.94 * soul * front, 2.1 * rim * underside)
+            * np.exp(-((lateral / 1.18) ** 4))
+            * band(lower / 0.066)
+        )
     groups = {}
     for k, w, count in [
         ("Moustache", moust, 3550 if portrait else 2550),
-        ("Goatee", goatee, 4900 if portrait else 4100),
+        ("Goatee", goatee, 9400 if lower_face else 4900 if portrait else 4100),
         ("JawStubble", jaw, 6800),
         ("Brows", brow, 1530),
         *([("Sideburns", sideburn, 2700)] if portrait else []),
     ]:
+        if lower_face and k not in ("Moustache", "Goatee", "JawStubble"):
+            continue
         strength = w * (pigment if k != "Brows" else 0.65 + 0.35 * pigment)
+        if lower_face and k in ("Moustache", "Goatee"):
+            strength = w * (0.35 + 0.65 * pigment)
         if polish and k == "JawStubble":
             strength = np.maximum(strength, 0.56 * bridge)
         if polish and k == "Goatee":
@@ -253,13 +306,18 @@ def seed(floor, src, portrait=None, *, polish=False):
             rng,
             None if field is None else field[order],
             polish=polish,
+            lower_face=lower_face,
         )
         keep = spaced_stubble(
             line[:, 0],
             line[:, -1],
             np.ones(len(order), bool),
             rng,
-            spacing=0.00029 if k == "Brows" else 0.00034,
+            spacing=0.00023
+            if lower_face and k == "Goatee"
+            else 0.00029
+            if k == "Brows"
+            else 0.00034,
             cap=8,
             support=strength[order],
         )[:count]
@@ -270,7 +328,7 @@ def seed(floor, src, portrait=None, *, polish=False):
             host[ids],
             np.c_[bc[ids, 1:], np.zeros(len(ids))],
         )
-    if portrait:
+    if portrait and not lower_face:
         from .photo_fibers import lid_fibers
 
         lash = lid_fibers(
@@ -297,7 +355,20 @@ def build(root):
     if carry_face:
         from ..hair_author.portrait_rebind import facial_groups
 
-        groups, lips = facial_groups(root)
+        lower_face = cfg.get("lower_face_polish", False)
+        keep_groups = (
+            ("Brows", "Sideburns", "Eyelashes", "Moustache", "Goatee", "JawStubble")
+            if lower_face
+            else ()
+        )
+        groups, lips = facial_groups(root, preserve=keep_groups)
+        if lower_face:
+            fresh, lips = seed(
+                floor, Path(cfg["bakeoff"]), portrait, polish=True, lower_face=True
+            )
+            from .beard_distribution import redistribute
+
+            groups.update(redistribute(root, groups, fresh, lips))
     else:
         groups, lips = seed(
             floor,
@@ -343,6 +414,8 @@ def build(root):
                         )
                 bad |= globe
             on_lip = np.zeros(len(p), bool)
+            margins = np.full(len(p), np.inf)
+            overhang = np.zeros(len(p), bool)
             if name != "Brows":
                 # Undo rigid head orientation for the projected vermilion test.
                 fixed = (v[:, 2] > 0.15) & (v[:, 0] < 0.03)
@@ -356,29 +429,22 @@ def build(root):
                     for ii, bar in contours
                 ]
                 pts = moved @ rot
-                if portrait:
-                    quarter = np.arange(4)[None, None, :, None] / 4
-                    along = (
-                        pts[:, :-1, None] + quarter * np.diff(pts, axis=1)[:, :, None]
-                    )
-                    pts = np.concatenate(
-                        (along.reshape(len(pts), -1, 3), pts[:, -1:]), axis=1
-                    )
-                y, z = pts[:, :, 1], pts[:, :, 2]
-                middle = (y >= min(a[:, 1].min(), low[:, 1].min()) - 0.0007) & (
-                    y <= max(a[:, 1].max(), low[:, 1].max()) + 0.0007
-                )
-                on_lip = (
-                    middle
-                    & (z >= contour_height(low, y) - 0.0007)
-                    & (z <= contour_height(a, y) + 0.0007)
-                ).any(1)
+                if cfg.get("lower_face_polish"):
+                    from .vermilion_border import root_margin
+
+                    margins = root_margin(pts[:, 0], a, low)
+                    overhang = root_margin(pts[:, -1], a, low) < 0
+                    on_lip = margins < 0.3
+                else:
+                    on_lip = projected_shaft_hits(pts, a, low, dense=bool(portrait))
             keep &= ~(bad.any(1) | on_lip)
             measure[pose] = (
                 bad.any(1),
                 on_lip,
                 np.linalg.norm(moved[:, 0] - rooted(posed, t, h, b), axis=1),
                 globe.any(1),
+                margins,
+                overhang,
             )
         for key, value in zip(
             ("", "_radius", "_host", "_bind"), (p, r, h, b), strict=True
@@ -393,12 +459,23 @@ def build(root):
                     "vermilion_hits": int(l[keep].sum()),
                     "detached": int((d[keep] > 1e-6).sum()),
                     **(
+                        {
+                            "minimum_root_margin_mm": float(margin[keep].min()),
+                            "vermilion_root_violations": int(l[keep].sum()),
+                            "projected_tip_overhang": int(over[keep].sum()),
+                        }
+                        if cfg.get("lower_face_polish")
+                        and name != "Brows"
+                        and keep.any()
+                        else {}
+                    ),
+                    **(
                         {"globe_contacts": int(eye[keep].sum())}
                         if name == "Eyelashes"
                         else {}
                     ),
                 }
-                for pose, (a, l, d, eye) in measure.items()
+                for pose, (a, l, d, eye, margin, over) in measure.items()
             },
         }
     np.savez_compressed(dst / "attachment.npz", **packed)
@@ -438,3 +515,7 @@ def build(root):
     from .finalist_pigment import shadow
 
     shadow(root)
+    if cfg.get("lower_face_polish"):
+        from .vermilion_border import verify as verify_lips
+
+        verify_lips(root)

@@ -15,6 +15,7 @@ def main():
             "raycast",
             "skin",
             "face",
+            "lower-face-gate",
             "locks",
             "coverage",
             "qualify",
@@ -52,18 +53,27 @@ def main():
             from ..tripo_workflow import packs
 
             prepare(root)
+            if config.get("lower_face_polish"):
+                from ..metahuman.lip_finish import prepare as finish_lips
+
+                finish_lips(root)
             if (root / "pigment-traces.json").is_file():
                 from ..metahuman.portrait_repair import repair
 
                 repair(root)
-            path = root / "lookdev/polish.json"
-            packs.write(path, {**packs.read(path), **follicle_maps(root)})
+            if (root / "ridge/qualified.npz").exists():
+                path = root / "lookdev/polish.json"
+                packs.write(path, {**packs.read(path), **follicle_maps(root)})
         elif config.get("polish_profile") == "damp-sweep":
             from ..metahuman.portrait_polish import maps
 
             maps(root)
         else:
             project_skin(root)
+    elif args.stage == "lower-face-gate":
+        from ..metahuman.lip_finish import render_gate
+
+        render_gate(root)
     elif args.stage == "face":
         from ..metahuman.finalist_bristles import build
 
