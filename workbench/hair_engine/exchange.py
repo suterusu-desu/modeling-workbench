@@ -38,6 +38,7 @@ def palette(cfg):
         effective = longitudinal * (1.0 - 0.5 * coat)
         nv = {
             **base,
+            "ior": calibrated.get("ior", base.get("ior", 1.55)),
             "baseColor": [c * reflectance for c in base["baseColor"]],
             "diffuseReflectionTint": [
                 c * reflectance for c in base["diffuseReflectionTint"]
@@ -61,8 +62,15 @@ def palette(cfg):
 
 def encode(root):
     root = Path(root)
-    cfg = case(root)
-    head, clay, uv = surfaces(root)
+    full = read(root / "case.json").get("mode") == "full-head-3d"
+    if full:
+        from .volume import sources, head_mesh
+
+        cfg, _ = sources(root)
+        head, uv = head_mesh(cfg)
+    else:
+        cfg = case(root)
+        head, clay, uv = surfaces(root)
     cams = read(cfg["camera_file"])
     palette_rows = palette(cfg)
     nominal = read(root / "expansion.json").get("nominal_wet_classes")
@@ -239,6 +247,8 @@ def encode(root):
             coat_mapping="Authored coat in extras; NV longitudinal roughness = Cycles roughness * (1 - coat/2).",
         ),
     )
+    if full:
+        return
     # Native clay subset for the private Blender inspection scene. Never include
     # this reference mesh in a scalp LSS asset.
     from .surface import Surface, project

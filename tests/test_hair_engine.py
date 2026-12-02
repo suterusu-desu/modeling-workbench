@@ -16,7 +16,7 @@ def test_taper_uses_physical_length_and_survives_widening_native_tip():
         fitted = tapered_axis(s, raw)
         assert np.all(np.diff(fitted[s >= 0.60]) <= 0)
         assert fitted[-1] < 0.005 * np.interp(0.60, s, fitted)
-        assert fitted[0] < 0.05 * max(fitted)
+        assert fitted[0] > 0.45 * max(fitted)
 
 
 def test_transported_sections_keep_orientation_despite_reversed_cut_normals():
@@ -87,6 +87,8 @@ def test_damp_sublocks_stay_in_the_ellipse_without_parallel_lanes():
     v = 0.5 * np.sqrt(1 - u * u)
     f = np.broadcast_to(np.linspace(0, 1, 49), (len(u), 49))
     sub, x, y = flock(u, v, f, rng)
+    np.testing.assert_allclose(x[:, 0], u)
+    np.testing.assert_allclose(y[:, 0], v)
     assert np.hypot(x, y).max() <= 1 + 1.0e-10
     assert len(np.unique(sub)) == 3
     assert np.std(x[:, 22] - x[:, 8]) > 0.04

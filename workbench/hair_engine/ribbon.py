@@ -64,12 +64,7 @@ def tapered_axis(s, raw, start=0.60):
     blend = np.clip((s - start + 0.12) / 0.12, 0, 1)
     axis += (shoulder - axis) * blend**2 * (3 - 2 * blend)
     u = np.clip((s - start) / (1 - start), 0, 1)
-    root = np.clip(s / 0.19, 0, 1)
-    return (
-        axis
-        * (0.035 + 0.965 * root * root * (3 - 2 * root))
-        * (1 - 0.996 * u * u * (3 - 2 * u))
-    )
+    return axis * (1 - 0.996 * u * u * (3 - 2 * u))
 
 
 def fit(cuts, prefix, trace, head, cam, *, hairline=False, tail_pitch_px=None):
@@ -134,24 +129,14 @@ def fit(cuts, prefix, trace, head, cam, *, hairline=False, tail_pitch_px=None):
 
 
 def flock(u, v, f, rng):
-    """Condense staggered neighbours about drifting sub-lock axes inside the ellipse."""
+    """Compatibility for saved section trials. Leave the measured root spread intact."""
     sub = np.minimum(2, ((u + 1) * 1.5).astype(int))
     positions = np.array([-0.61, -0.06, 0.57])
-    phases = rng.uniform(-np.pi, np.pi, 3)[sub, None]
-    gather = np.clip((f - rng.uniform(0.16, 0.42, 3)[sub, None]) / 0.54, 0, 1)
-    gather = gather * gather * (3 - 2 * gather)
-    branch = positions[sub, None] + 0.17 * np.sin(f * 4.6 + phases)
-    packet = np.clip(((u + 1) * 6).astype(int), 0, 11)
-    phase = rng.uniform(-np.pi, np.pi, 12)[packet, None]
-    swing = np.sin(np.pi * f)
-    u = u[:, None] + (branch - u[:, None]) * (0.58 * gather)
-    u += 0.115 * swing * np.sin(5 * f + phase)
-    v = v[:, None] * (1 - 0.47 * gather) + 0.12 * swing * np.cos(4.1 * f + phase)
-    scale = np.maximum(1.0, np.hypot(u, v))
-    u, v = u / scale, v / scale
-    theta = 0.22 * np.sin(3.3 * f + phases) + 0.11 * swing * np.sin(phase + 4 * f)
+    gather = rng.uniform(0.90, 0.96, 3)[sub, None] * (
+        1 - (1 - np.clip(f, 0, 1)) ** 2.25
+    )
     return (
         sub,
-        u * np.cos(theta) - v * np.sin(theta),
-        u * np.sin(theta) + v * np.cos(theta),
+        u[:, None] + (positions[sub, None] - u[:, None]) * gather,
+        v[:, None] * (1 - gather),
     )

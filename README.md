@@ -50,7 +50,7 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 | --- | --- |
 | `metahuman` | MetaHuman DNA evaluation, wrinkle/skin transfer, and motion reels |
 | `hair-author` | Macro hair decomposition, strand fitting, and LSS export |
-| `hair-engine` | Two-patch scalp proof with native clay sections, geodesic hairline populations, Warp rods and three editable Blender curve layers |
+| `hair-engine` | Full-head 3D clay fitting, continuous native scalp follicles, multi-tier wet locks, CPU Warp rods and editable Blender curves |
 | `tripo-workflow` | Multi-view reference pack normalization, QA, and multi-candidate bake-offs |
 | `likeness` | Offline perceptual, landmark, and multi-view silhouette scoring |
 | `marigold-iid` | Optional local Marigold-IID-Appearance v1.1 albedo/roughness estimation |
@@ -60,9 +60,11 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 
 ## Development
 
-Run `workbench hair-engine <private-case-directory> all` to build the two-patch proof from the local `case.json`. The case supplies the locked LOD0, the registered clay donor, the photographic camera packet, the hairline and section traces, and a measured optical swatch. The output includes `two-patch.blend`, a Bureau LSS asset, standalone RTXCR line lists and `review.html`. The `register`, `geometry`, `studio` and `review` stages are individually repeatable. Use `--device cpu` to reserve the GPU for another job.
+Run `workbench hair-engine <private-case-directory> all` with `"mode": "full-head-3d"` in the private `case.json`. The `register` stage deforms the original clay triangles in a shared 3D field from all six locked silhouettes and their native head depths. The `geometry` stage seeds actual scalp triangles, traces a volumetric flow from the part through the crown and nape, settles three strand layers, and checks five native poses. The `studio` and `review` stages produce the CPU Cycles portraits, native opacity measurements, `full-head.blend`, Bureau LSS and standalone RTXCR line lists. Each stage can run individually.
 
-To compare a refinement, set `previous_proof` to the frozen bundle and declare an `audit_box` in native photo pixels for each patch. The review measures first-hit layer coverage against the same crop and checks the wet optical classes in a separate Cycles render. A rear patch can declare `secondary_from` after its primary traces and `secondary_trace` with `box`, `spacing_px` and `overlap_px` to derive overlapping nape locks from the photographed edge.
+The full-head case supplies `floor` and `face` releases, `haired` photo pack, `cage`, `rigid_registration`, `camera_file`, `dna_sha256`, `roll_sha256` and `optical_calibration`. Supply the ordered 3D scalp perimeter and front-to-crown part as `perimeter_m` and `part_m` in the registered head frame. Set `optical_fit` to record per-class measured adjustments. The locked source geometry and photographs stay in the private workspace.
+
+Saved two-patch cases remain readable by the same command through their `patches` declaration.
 
 ```sh
 python -m pytest

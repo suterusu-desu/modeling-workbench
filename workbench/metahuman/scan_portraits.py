@@ -1,6 +1,7 @@
 """Render registered native poses under a common overcast or raking light rig."""
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -139,7 +140,7 @@ def lights(center, width, kind, resolution, samples):
     scene.render.film_transparent = True
     scene.render.image_settings.color_mode = "RGBA"
     devices = local_cycles_device(scene)
-    if devices == ["CPU"]:
+    if devices == ["CPU"] and os.environ.get("WORKBENCH_CYCLES_DEVICE") != "cpu":
         raise RuntimeError("The review requires an OptiX renderer")
     return scene
 

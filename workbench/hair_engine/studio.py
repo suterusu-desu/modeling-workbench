@@ -52,6 +52,16 @@ def bind_palette(master, rows):
     tree.links.new(color.outputs[0], node.inputs["Color"])
     for channel, name in enumerate(("Roughness", "Radial Roughness", "Coat")):
         tree.links.new(components.outputs[channel], node.inputs[name])
+    if len({r["nv"]["ior"] for r in rows}) > 1:
+        # Color ramp stores values up to one; remap IOR to and from [1,2].
+        ior = class_ramp(
+            tree, "Lock Fresnel", [[r["nv"]["ior"] - 1] * 3 for r in rows], src
+        )
+        add = tree.nodes.new("ShaderNodeMath")
+        add.operation = "ADD"
+        add.inputs[1].default_value = 1
+        tree.links.new(ior.outputs[0], add.inputs[0])
+        tree.links.new(add.outputs[0], node.inputs["IOR"])
 
 
 def material(row):
@@ -109,6 +119,11 @@ def prepare(root):
 
     root = Path(root)
     cfg = json.loads((root / "case.json").read_text())
+    full = cfg.get("mode") == "full-head-3d"
+    if full:
+        import os
+
+        os.environ["WORKBENCH_CYCLES_DEVICE"] = "cpu"
     scene, _ = build_scene(Path(cfg["face"]))
     scene.render.threads_mode = "AUTO"
     head = next(o for o in scene.objects if o.get("riglogic_role") == "head")
@@ -151,6 +166,19 @@ def prepare(root):
             else:
                 o.hide_render = True
                 o.hide_viewport = True
+
+    if full:
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 384
+        scene.cycles.filter_width = 0.75
+        scene.cycles.use_denoising = False
+        scene.cycles.use_adaptive_sampling = False
+        scene.cycles_curves.shape = "THICK_LINEAR"
+        bpy.context.preferences.filepaths.save_version = 0
+        bpy.ops.wm.save_as_mainfile(
+            filepath=str(root / "full-head.blend"), relative_remap=False, compress=True
+        )
+        return
 
     def matte_material(name, color):
         m = bpy.data.materials.new(name)
@@ -288,12 +316,27 @@ def verify_native(root):
                 ]:
                     if abs(node.inputs[par].default_value - row[key]) > 1e-6:
                         raise ValueError("Native optical input changed")
+                if abs(node.inputs["IOR"].default_value - row["nv"]["ior"]) > 1.0e-6:
+                    raise ValueError("Native Fresnel parameter changed")
                 if not np.allclose(
                     node.inputs["Color"].default_value[:3], row["nv"]["baseColor"]
                 ):
                     raise ValueError("Native reflectance differs")
             tree = g.materials[0].node_tree
             for i, row in enumerate(rows if optic is not None else ()):
+                if len({r["nv"]["ior"] for r in rows}) > 1:
+                    fresnel = tree.nodes["Lock Fresnel"]
+                    if (
+                        abs(
+                            1
+                            + fresnel.color_ramp.evaluate(i / (len(rows) - 1))[0]
+                            - row["nv"]["ior"]
+                        )
+                        > 1.0e-5
+                    ):
+                        raise ValueError(
+                            "Rendered Fresnel lookup differs from exchange"
+                        )
                 for name, reference in (
                     ("Lock reflectance", row["nv"]["baseColor"]),
                     ("Lock lobes", [row["roughness"], row["radial"], row["coat"]]),
@@ -381,6 +424,31 @@ def optical_trials(root, plan):
     )
 
 
+def solid_occluders(scene):
+    """Give glass, lashes and skin the same opaque shadow silhouette for scalp-only film."""
+    import bpy
+
+    hold = bpy.data.materials.new("Scalp proof occlusion")
+    hold.use_nodes = True
+    tree = hold.node_tree
+    tree.links.new(
+        tree.nodes.new("ShaderNodeHoldout").outputs[0],
+        tree.nodes["Material Output"].inputs[0],
+    )
+    for obj in scene.objects:
+        if (
+            obj.name not in LAYERS
+            and obj.type in ("MESH", "CURVES", "CURVE")
+            and not obj.hide_render
+        ):
+            slots = obj.data.materials
+            for i in range(len(slots)):
+                slots[i] = hold
+            if not len(slots):
+                slots.append(hold)
+            obj.is_holdout = True
+
+
 def layer_visibility(root, dest):
     """Measure which layer a camera sample first sees, at the original film aperture."""
     import bpy
@@ -389,6 +457,10 @@ def layer_visibility(root, dest):
     dest.mkdir(exist_ok=True, parents=True)
     cfg = json.loads((root / "case.json").read_text())
     cams = json.loads(Path(cfg["camera_file"]).read_text())
+    full = cfg.get("mode") == "full-head-3d"
+    patches = cfg.get("patches") or {
+        k: {"view": k, "box": [0, 0, *camera["size"]]} for k, camera in cams.items()
+    }
     scene = bpy.context.scene
     scene.cycles.device = "CPU"
     scene.render.threads_mode = "FIXED"
@@ -398,6 +470,9 @@ def layer_visibility(root, dest):
     scene.render.image_settings.file_format = "OPEN_EXR"
     scene.render.image_settings.color_depth = "32"
     scene.render.image_settings.color_mode = "RGBA"
+    if full:
+        scene.cycles.samples = 64
+        solid_occluders(scene)
     for obj in scene.objects:
         if obj.name in LAYERS:
             mat = bpy.data.materials.new(obj.name + " first hit")
@@ -427,7 +502,7 @@ def layer_visibility(root, dest):
 
     direct = {}
     checks = {}
-    for patch, spec in cfg["patches"].items():
+    for patch, spec in patches.items():
         rgba = capture(patch, spec, "layers")
         if np.max(abs(rgba[:, :, :3].sum(2) - rgba[:, :, 3])) > 0.01:
             raise ValueError("First-hit strand weights do not sum to opacity")
@@ -445,9 +520,15 @@ def layer_visibility(root, dest):
         tree.links.new(emission.outputs[0], tree.nodes["Material Output"].inputs[0])
         for layer in LAYERS:
             g = bpy.data.objects[layer].data
+            if full and layer != "DampRibbons":
+                em = next(
+                    n for n in g.materials[0].node_tree.nodes if n.type == "EMISSION"
+                )
+                em.inputs[0].default_value = (0, 0, 0, 1)
+                continue
             for i in range(len(g.materials)):
                 g.materials[i] = mat
-        for patch, spec in cfg["patches"].items():
+        for patch, spec in patches.items():
             measured = capture(patch, spec, "wet-classes")[:, :, :3]
             error = float(np.max(abs(measured.sum(2) - direct[patch][:, :, 1])))
             mass = measured.sum(axis=(0, 1), dtype=float)
@@ -461,14 +542,14 @@ def layer_visibility(root, dest):
     json_file(
         dest / "capture.json",
         dict(
-            blend=fingerprint(root / "two-patch.blend"),
+            blend=fingerprint(bpy.data.filepath),
             samples=scene.cycles.samples,
             channels=LAYERS,
             weights_sha256={
-                k: fingerprint(dest / (k + "-layers.npy")) for k in cfg["patches"]
+                k: fingerprint(dest / (k + "-layers.npy")) for k in patches
             },
             rendered_wet_class_parity=checks,
-            box={k: v["box"] for k, v in cfg["patches"].items()},
+            box={k: v["box"] for k, v in patches.items()},
         ),
     )
 

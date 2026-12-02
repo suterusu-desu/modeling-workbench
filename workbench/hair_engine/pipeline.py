@@ -88,7 +88,10 @@ def provenance(root):
 def run(root, stage, device="auto"):
     root = Path(root).resolve(strict=True)
     from ..trials import run_native
-    from .registration import register, case
+    from .registration import register, case, read
+
+    if read(root / "case.json").get("mode") == "full-head-3d":
+        return full_head(root, stage)
     from .sections import measure
     from .fibres import expand
     from .rods import settle
@@ -168,4 +171,65 @@ def run(root, stage, device="auto"):
             "checks": receipt["checks"],
             "review": str(root / "review.html"),
         }
+    return {"stage": stage, "output": str(root)}
+
+
+def full_head(root, stage):
+    from ..trials import run_native
+    from .volume import fit_shell
+    from .hierarchy import author
+    from .full_motion import settle_full
+    from .exchange import encode
+
+    if stage in ("register", "all"):
+        fit_shell(root)
+    if stage in ("geometry", "all"):
+        author(root)
+        run_native(
+            None,
+            "from workbench.hair_engine.full_studio import tilt;tilt(sys.argv[-1])",
+            [root],
+            timeout=180,
+        )
+        settle_full(root)
+        encode(root)
+    if stage in ("studio", "all"):
+        run_native(
+            None,
+            "from workbench.hair_engine.studio import prepare;prepare(sys.argv[-1])",
+            [root],
+            timeout=320,
+            threads=12,
+        )
+        scene = root / "full-head.blend"
+        run_native(
+            scene,
+            "from workbench.hair_engine.studio import verify_native;verify_native(sys.argv[-1])",
+            [root],
+            timeout=180,
+        )
+        for mode in ("matte", "renders"):
+            run_native(
+                scene,
+                "from workbench.hair_engine.full_studio import render;render(*sys.argv[-2:])",
+                [root, mode],
+                timeout=4500,
+                threads=16,
+                progress_dir=root / mode,
+                stall_timeout=650,
+            )
+        run_native(
+            scene,
+            "from workbench.hair_engine.studio import layer_visibility;layer_visibility(*sys.argv[-2:])",
+            [root, root / "optical-visibility"],
+            timeout=480,
+            threads=12,
+            progress_dir=root / "optical-visibility",
+            stall_timeout=120,
+        )
+    if stage in ("review", "all"):
+        from .full_review import publish
+
+        provenance(root)
+        return publish(root)
     return {"stage": stage, "output": str(root)}

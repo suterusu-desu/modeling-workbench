@@ -53,7 +53,7 @@ def parser():
     add_pack_cli(commands)
     add_hair_cli(commands)
     prototype = commands.add_parser(
-        "hair-engine", help="Build and verify a private two-patch ribbon groom"
+        "hair-engine", help="Fit and verify a private scalp groom in fixed reference cameras"
     )
     prototype.add_argument("root", type=Path)
     prototype.add_argument(

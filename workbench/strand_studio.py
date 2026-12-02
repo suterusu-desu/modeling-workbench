@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -225,6 +226,10 @@ def concrete():
 
 def local_cycles_device(scene):
     import bpy
+
+    if os.environ.get("WORKBENCH_CYCLES_DEVICE") == "cpu":
+        scene.cycles.device = "CPU"
+        return ["CPU"]
 
     prefs = bpy.context.preferences.addons["cycles"].preferences
     if "OPTIX" in {d[0] for d in prefs.get_device_types(bpy.context)}:
