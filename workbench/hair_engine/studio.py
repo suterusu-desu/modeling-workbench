@@ -12,6 +12,48 @@ from ..trials import fingerprint
 LAYERS = ("Undercoat", "DampRibbons", "Heroes")
 
 
+def class_ramp(tree, name, colors, coordinate):
+    node = tree.nodes.new("ShaderNodeValToRGB")
+    node.name = name
+    ramp = node.color_ramp
+    ramp.interpolation = "CONSTANT"
+    ramp.elements.remove(ramp.elements[1])
+    for i, color in enumerate(colors):
+        element = (
+            ramp.elements.new((i - 0.5) / (len(colors) - 1)) if i else ramp.elements[0]
+        )
+        element.color = (*color, 1)
+    tree.links.new(coordinate, node.inputs[0])
+    return node
+
+
+def coordinate(tree):
+    attr = tree.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "optical_coordinate"
+    return attr.outputs["Fac"]
+
+
+def bind_palette(master, rows):
+    """Cycles native Curves selects shader zero. Dispatch per curve inside that shader."""
+    tree = master.node_tree
+    src = coordinate(tree)
+    node = next(n for n in tree.nodes if n.type == "BSDF_HAIR_PRINCIPLED")
+    color = class_ramp(
+        tree, "Lock reflectance", [r["nv"]["baseColor"] for r in rows], src
+    )
+    lobes = class_ramp(
+        tree,
+        "Lock lobes",
+        [(r["roughness"], r["radial"], r["coat"]) for r in rows],
+        src,
+    )
+    components = tree.nodes.new("ShaderNodeSeparateColor")
+    tree.links.new(lobes.outputs[0], components.inputs[0])
+    tree.links.new(color.outputs[0], node.inputs["Color"])
+    for channel, name in enumerate(("Roughness", "Radial Roughness", "Coat")):
+        tree.links.new(components.outputs[channel], node.inputs[name])
+
+
 def material(row):
     import bpy
 
@@ -71,10 +113,9 @@ def prepare(root):
     scene.render.threads_mode = "AUTO"
     head = next(o for o in scene.objects if o.get("riglogic_role") == "head")
     camera(scene, json.loads(Path(cfg["camera_file"]).read_text())["front"])
-    mats = [
-        material(row)
-        for row in json.loads((root / "palette.json").read_text())["classes"]
-    ]
+    rows = json.loads((root / "palette.json").read_text())["classes"]
+    mats = [material(row) for row in rows]
+    bind_palette(mats[0], rows)
     with np.load(root / "bound.npz") as data:
         for k in (*LAYERS, "Guides"):
             o = curve_object(k, data[k], data[k + "_radius"], mats[0])
@@ -85,6 +126,13 @@ def prepare(root):
             for m in mats[1:]:
                 g.materials.append(m)
             attribute(g, "material_index", "CURVE", "INT", data[k + "_mat"])
+            attribute(
+                g,
+                "optical_coordinate",
+                "CURVE",
+                "FLOAT",
+                data[k + "_mat"] / (len(rows) - 1),
+            )
             attribute(g, "host_triangle", "CURVE", "INT", data[k + "_host"])
             attribute(g, "root_binding", "CURVE", "FLOAT_VECTOR", data[k + "_bind"])
             uv = g.attributes.get("surface_uv_coordinate") or g.attributes.new(
@@ -125,7 +173,12 @@ def prepare(root):
             o.hide_viewport = True
             strips = []
             loops = []
-            for i in range(len(spec["paths"])):
+            section_ids = sorted(
+                int(key[len(k) : -2])
+                for key in cuts.files
+                if key.startswith(k) and key.endswith("_c")
+            )
+            for i in section_ids:
                 prefix = k + str(i) + "_"
                 c, a, b, e1, e2 = [
                     cuts[prefix + f] for f in ("c", "a", "b", "e1", "e2")
@@ -176,7 +229,8 @@ def verify_native(root):
 
     root = Path(root)
     receipt = {}
-    rows = json.loads((root / "palette.json").read_text())["classes"]
+    palette = json.loads((root / "palette.json").read_text())
+    rows = palette["classes"]
     with np.load(root / "bound.npz") as data:
         for k in (*LAYERS, "Guides"):
             obj = bpy.data.objects[k]
@@ -187,6 +241,14 @@ def verify_native(root):
             g.attributes["radius"].data.foreach_get("value", radius)
             idx = np.empty(len(data[k]), "i4")
             g.attributes["material_index"].data.foreach_get("value", idx)
+            optic = g.attributes.get("optical_coordinate")
+            if optic is None and "nominal_wet_classes" in palette:
+                raise ValueError("Missing render-time optical class in " + k)
+            if optic is not None:
+                coord = np.empty(len(idx), "f4")
+                optic.data.foreach_get("value", coord)
+                if not np.array_equal(coord, (idx / (len(rows) - 1)).astype("f4")):
+                    raise ValueError("Native optical coordinate differs")
             if not (
                 np.array_equal(pts.reshape(data[k].shape), data[k])
                 and np.array_equal(radius, data[k + "_radius"].ravel())
@@ -230,11 +292,29 @@ def verify_native(root):
                     node.inputs["Color"].default_value[:3], row["nv"]["baseColor"]
                 ):
                     raise ValueError("Native reflectance differs")
+            tree = g.materials[0].node_tree
+            for i, row in enumerate(rows if optic is not None else ()):
+                for name, reference in (
+                    ("Lock reflectance", row["nv"]["baseColor"]),
+                    ("Lock lobes", [row["roughness"], row["radial"], row["coat"]]),
+                ):
+                    ramp = tree.nodes[name]
+                    if (
+                        ramp.inputs[0].links[0].from_node.attribute_name
+                        != "optical_coordinate"
+                        or not np.allclose(
+                            ramp.color_ramp.evaluate(i / (len(rows) - 1))[:3],
+                            reference,
+                            rtol=1.0e-5,
+                        )
+                    ):
+                        raise ValueError("Rendered native optical palette differs")
             receipt[k] = {
                 "type": obj.type,
                 "curves": len(idx),
                 "points": len(radius),
                 "positions_radii_material_classes_exact": True,
+                "render_driven_class_attribute": optic is not None,
             }
     json_file(
         root / "native-parity.json",
@@ -242,9 +322,159 @@ def verify_native(root):
     )
 
 
+def crop(scene, cam, box):
+    from ..hair_author.finalist_studio import camera
+
+    camera(scene, cam)
+    x, y, right, bottom = box
+    w, h = cam["size"]
+    s = scene.render
+    s.use_border = s.use_crop_to_border = True
+    s.border_min_x, s.border_max_x = x / w, right / w
+    s.border_min_y, s.border_max_y = 1 - bottom / h, 1 - y / h
+    return s
+
+
+def optical_trials(root, plan):
+    """Isolate optical changes on an unchanged saved groom, camera, and light rig."""
+    import bpy
+
+    root, plan = Path(root), Path(plan)
+    cfg = json.loads((root / "case.json").read_text())
+    cams = json.loads(Path(cfg["camera_file"]).read_text())
+    rows = json.loads((root / "palette.json").read_text())["classes"]
+    variants = json.loads(plan.read_text())
+    scene = bpy.context.scene
+    scene.cycles.device = "CPU"
+    scene.render.threads_mode = "FIXED"
+    scene.render.threads = 12
+    scene.cycles.samples = 96
+    dest = plan.parent
+    master = bpy.data.objects[LAYERS[0]].data.materials[0]
+    for name, variant in variants.items():
+        for i, row in enumerate(rows):
+            settings = variant.get(row["name"], {})
+            nodes = master.node_tree.nodes
+            nodes["Lock reflectance"].color_ramp.elements[i].color = (
+                *(
+                    np.array(row["nv"]["baseColor"])
+                    * settings.get("reflectance_gain", 1)
+                ),
+                1.0,
+            )
+            nodes["Lock lobes"].color_ramp.elements[i].color = (
+                *(settings.get(k, row[k]) for k in ("roughness", "radial", "coat")),
+                1.0,
+            )
+        for patch, spec in cfg["patches"].items():
+            s = crop(scene, cams[spec["view"]], spec["box"])
+            s.filepath = str(dest / (patch + "-" + name + ".png"))
+            bpy.ops.render.render(write_still=True)
+    json_file(
+        dest / "capture.json",
+        dict(
+            scene=fingerprint(root / "two-patch.blend"),
+            plan=fingerprint(plan),
+            samples=scene.cycles.samples,
+            seed=scene.cycles.seed,
+        ),
+    )
+
+
+def layer_visibility(root, dest):
+    """Measure which layer a camera sample first sees, at the original film aperture."""
+    import bpy
+
+    root, dest = Path(root), Path(dest)
+    dest.mkdir(exist_ok=True, parents=True)
+    cfg = json.loads((root / "case.json").read_text())
+    cams = json.loads(Path(cfg["camera_file"]).read_text())
+    scene = bpy.context.scene
+    scene.cycles.device = "CPU"
+    scene.render.threads_mode = "FIXED"
+    scene.render.threads = 12
+    scene.cycles.max_bounces = 0
+    scene.render.film_transparent = True
+    scene.render.image_settings.file_format = "OPEN_EXR"
+    scene.render.image_settings.color_depth = "32"
+    scene.render.image_settings.color_mode = "RGBA"
+    for obj in scene.objects:
+        if obj.name in LAYERS:
+            mat = bpy.data.materials.new(obj.name + " first hit")
+            mat.use_nodes = True
+            nt = mat.node_tree
+            em = nt.nodes.new("ShaderNodeEmission")
+            em.inputs[0].default_value = (*np.eye(3)[LAYERS.index(obj.name)], 1.0)
+            nt.links.new(em.outputs[0], nt.nodes["Material Output"].inputs[0])
+            for i in range(len(obj.data.materials)):
+                obj.data.materials[i] = mat
+        elif obj.type in ("MESH", "CURVES"):
+            obj.is_holdout = True
+    scene.view_settings.exposure = 0
+
+    def capture(patch, spec, label):
+        settings = crop(scene, cams[spec["view"]], spec["box"])
+        settings.filepath = str(dest / (patch + "-" + label + ".exr"))
+        bpy.ops.render.render(write_still=True)
+        im = bpy.data.images.load(settings.filepath, check_existing=False)
+        rgba = np.empty(len(im.pixels), dtype="f4")
+        im.pixels.foreach_get(rgba)
+        # EXR is scene-linear, associated alpha. Store native top-down pixels.
+        rgba = rgba.reshape(im.size[1], im.size[0], 4)[::-1]
+        rgba = rgba.copy()
+        bpy.data.images.remove(im)
+        return rgba
+
+    direct = {}
+    checks = {}
+    for patch, spec in cfg["patches"].items():
+        rgba = capture(patch, spec, "layers")
+        if np.max(abs(rgba[:, :, :3].sum(2) - rgba[:, :, 3])) > 0.01:
+            raise ValueError("First-hit strand weights do not sum to opacity")
+        direct[patch] = rgba[:, :, :3]
+        np.save(dest / (patch + "-layers.npy"), direct[patch])
+    if "nominal_wet_classes" in json.loads((root / "palette.json").read_text()):
+        mat = bpy.data.materials.new("Wet lock class witness")
+        mat.use_nodes = True
+        tree = mat.node_tree
+        emission = tree.nodes.new("ShaderNodeEmission")
+        code = class_ramp(
+            tree, "Class colors", [(0, 0, 0), *np.eye(3), (0, 0, 0)], coordinate(tree)
+        )
+        tree.links.new(code.outputs[0], emission.inputs[0])
+        tree.links.new(emission.outputs[0], tree.nodes["Material Output"].inputs[0])
+        for layer in LAYERS:
+            g = bpy.data.objects[layer].data
+            for i in range(len(g.materials)):
+                g.materials[i] = mat
+        for patch, spec in cfg["patches"].items():
+            measured = capture(patch, spec, "wet-classes")[:, :, :3]
+            error = float(np.max(abs(measured.sum(2) - direct[patch][:, :, 1])))
+            mass = measured.sum(axis=(0, 1), dtype=float)
+            if error > 0.012 or min(mass) <= 1.0:
+                raise ValueError(
+                    f"Cycles wet class dispatch failed for {patch}: {error}, {mass}"
+                )
+            checks[patch] = dict(
+                max_coverage_error=error, wet_class_pixel_mass=mass.tolist()
+            )
+    json_file(
+        dest / "capture.json",
+        dict(
+            blend=fingerprint(root / "two-patch.blend"),
+            samples=scene.cycles.samples,
+            channels=LAYERS,
+            weights_sha256={
+                k: fingerprint(dest / (k + "-layers.npy")) for k in cfg["patches"]
+            },
+            rendered_wet_class_parity=checks,
+            box={k: v["box"] for k, v in cfg["patches"].items()},
+        ),
+    )
+
+
 def render(root, device, stages):
     import bpy
-    from ..hair_author.finalist_studio import camera
     from ..strand_studio import local_cycles_device
 
     root = Path(root)
@@ -288,13 +518,43 @@ def render(root, device, stages):
                     temp.data.set_types(type="POLY")
                     for m in mats[1:]:
                         temp.data.materials.append(m)
-                    table = json.loads((root / "palette.json").read_text())["per_lock"]
+                    if k + "_optical" in source:
+                        ids = source[k + "_optical"]
+                    else:
+                        old_palette = json.loads((root / "palette.json").read_text())
+                        families = source[k + "_lock"]
+                        if "per_lock" in old_palette:
+                            ids = np.array(
+                                [
+                                    old_palette["per_lock"][str(int(f) // 10)]
+                                    for f in families
+                                ]
+                            )
+                        else:
+                            ids = np.array(
+                                [
+                                    (
+                                        0,
+                                        old_palette["nominal_wet_classes"][str(int(f))],
+                                        4,
+                                    )[LAYERS.index(k)]
+                                    for f in families
+                                ]
+                            )
                     attribute(
                         temp.data,
                         "material_index",
                         "CURVE",
                         "INT",
-                        [table[str(int(x) // 10)] for x in source[k + "_lock"]],
+                        ids,
+                    )
+                    coordinate_values = ids / (len(mats) - 1)
+                    attribute(
+                        temp.data,
+                        "optical_coordinate",
+                        "CURVE",
+                        "FLOAT",
+                        coordinate_values,
                     )
                 for i, m in enumerate(mats):
                     g.materials[i] = emission if stage == "matte" else m
@@ -320,17 +580,7 @@ def render(root, device, stages):
                     o = bpy.data.objects[prefix + key]
                     o.hide_render = not (active and key == patch)
             cam = cams[spec["view"]]
-            camera(scene, cam)
-            # Render border preserves the original orthographic projection and
-            # film aperture. Coordinates below are native photographic pixels.
-            x, y, r, b = spec["box"]
-            w, h = cam["size"]
-            s = scene.render
-            s.use_border = s.use_crop_to_border = True
-            s.border_min_x = x / w
-            s.border_max_x = r / w
-            s.border_min_y = 1 - b / h
-            s.border_max_y = 1 - y / h
+            s = crop(scene, cam, spec["box"])
             s.filepath = str(dest / (patch + "-" + stage + ".png"))
             bpy.ops.render.render(write_still=True)
             records.append(

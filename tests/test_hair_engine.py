@@ -8,6 +8,142 @@ from workbench.hair_engine.collision import hero_contacts, segment_distance
 from workbench.hair_engine.review import compare
 
 
+def test_taper_uses_physical_length_and_survives_widening_native_tip():
+    from workbench.hair_engine.ribbon import tapered_axis
+
+    s = np.linspace(0, 1, 68) ** 1.4
+    for raw in (1 + s, 2 + 0.8 * np.sin(s * 18)):
+        fitted = tapered_axis(s, raw)
+        assert np.all(np.diff(fitted[s >= 0.60]) <= 0)
+        assert fitted[-1] < 0.005 * np.interp(0.60, s, fitted)
+        assert fitted[0] < 0.05 * max(fitted)
+
+
+def test_transported_sections_keep_orientation_despite_reversed_cut_normals():
+    from workbench.hair_engine.ribbon import frames
+
+    t = np.linspace(0, 1, 64)
+    c = np.column_stack((t, 0.1 * np.sin(3 * t), 0.2 * t**2))
+    up = np.tile([0.0, 0.0, 1.0], (len(c), 1))
+    up[22:30] *= -1
+    left, normal = frames(c, up)
+    assert np.min(np.sum(left[1:] * left[:-1], axis=1)) > 0.99
+    np.testing.assert_allclose((normal * left).sum(1), 0, atol=1.0e-8)
+    np.testing.assert_allclose(np.linalg.norm(normal, axis=1), 1)
+
+
+def test_visible_share_uses_camera_sample_mass_and_excludes_uncovered_pixels():
+    from workbench.hair_engine.comparison import visible
+
+    ids = np.array([[[0.1, 0.6, 0.2], [0.1, 0, 0]], [[0, 0.2, 0.3], [1, 0, 0]]])
+    m = np.array([[True, True], [True, False]])
+    row = visible(ids, m)
+    assert row["visible_canopy_share"] == pytest.approx(1.3 / 1.5)
+    assert row["largest_missing_component_px"] == 1
+    assert row["hair_recall"] == pytest.approx(2 / 3)
+
+
+def test_nape_trace_ends_at_the_photographed_edge_inside_each_seed_window():
+    from workbench.hair_engine.image_flow import nape_traces
+
+    h, w = 120, 90
+    y, x = np.mgrid[:h, :w]
+    edge = 86 + np.rint(6 * np.sin(x / 6))
+    mask = (y < edge) & (x > 6) & (x < 85)
+    im = np.where(mask[:, :, None], (18, 21, 24), (151, 174, 189)).astype("u1")
+    traces = nape_traces(im, mask, (12, 20, 78, 105), 8, 49)
+    assert len(traces) >= 7
+    for path in traces:
+        tx, ty = np.rint(path[-1]).astype(int)
+        assert mask[ty, tx] and not mask[ty + 1, tx]
+        assert np.all(np.diff(np.array(path)[:, 1]) > 0)
+
+
+def test_steep_root_bridge_keeps_attachment_tangent_and_rounds_first_bend():
+    pytest.importorskip("warp")
+    from workbench.hair_engine.fibres import round_emergence
+    from workbench.strand_binding import unit
+
+    t = np.linspace(0, 0.028, 49)
+    curve = np.stack((t, 0 * t, 0.7 * t), axis=1)[None]
+    curve[:, 1] = [0.00018, 0, 0]
+    original = curve.copy()
+    rounded = round_emergence(curve)
+    np.testing.assert_array_equal(rounded[:, 0], original[:, 0])
+    np.testing.assert_array_equal(rounded[:, 9:], original[:, 9:])
+    tang = unit(np.diff(rounded, axis=1))
+    np.testing.assert_allclose(tang[0, 0], [1, 0, 0], atol=1.0e-8)
+    assert (
+        np.rad2deg(np.arccos((tang[0, :9] * tang[0, 1:10]).sum(1).clip(-1, 1))).max()
+        < 20
+    )
+
+
+def test_damp_sublocks_stay_in_the_ellipse_without_parallel_lanes():
+    from workbench.hair_engine.ribbon import flock
+
+    rng = np.random.default_rng(23)
+    u = np.linspace(-0.99, 0.99, 120)
+    v = 0.5 * np.sqrt(1 - u * u)
+    f = np.broadcast_to(np.linspace(0, 1, 49), (len(u), 49))
+    sub, x, y = flock(u, v, f, rng)
+    assert np.hypot(x, y).max() <= 1 + 1.0e-10
+    assert len(np.unique(sub)) == 3
+    assert np.std(x[:, 22] - x[:, 8]) > 0.04
+
+
+def test_filament_classes_keep_dark_fibres_inside_a_glancing_lock():
+    pytest.importorskip("warp")
+    from workbench.hair_engine.optics import filament_classes
+
+    samples = np.zeros((36, 49, 3))
+    samples[:, :, 0] = np.arange(36)[:, None]
+    samples[:, :, 1] = np.arange(49)[None, :]
+    cam = {"projection": [[1, 0, 0, 0], [0, 1, 0, 0]]}
+    signal = np.broadcast_to(np.arange(36, dtype=float), (49, 36))
+    classes = filament_classes(samples, cam, signal, np.zeros(36, int), {0: 3})
+    assert set(classes) == {1, 2, 3}
+    assert classes[0] == 1 and classes[-1] == 3
+    assert np.all(np.diff(classes) >= 0)
+
+
+def test_undercoat_budget_preserves_the_nearest_witness_and_singleton_roots():
+    from workbench.hair_engine.guides import redundant_undercoat
+
+    p = np.zeros((5, 6, 3))
+    p[:, :, 0] = np.array([0, 1.0e-7, 0.1, 0.2, 0.2])[:, None]
+    keep = redundant_undercoat(p, [0, 0, 0, 0, 1], [0, 0, 0, 1, 1], 1)
+    assert keep.sum() == 4 and keep[:2].sum() == 1 and np.all(keep[2:])
+    with pytest.raises(ValueError, match="insufficient"):
+        redundant_undercoat(p, np.arange(5), np.ones(5), 1)
+
+
+def test_optical_fit_carries_reflectance_and_coat_to_the_portable_lobe(tmp_path):
+    pytest.importorskip("warp")
+    import json
+    from workbench.hair_engine.exchange import palette
+
+    swatch = tmp_path / "swatch.json"
+    base = [0.012, 0.01, 0.009]
+    swatch.write_text(
+        json.dumps(
+            {"NV_materials_hair": {"baseColor": base, "diffuseReflectionTint": base}}
+        )
+    )
+    cfg = {
+        "optical_calibration": swatch,
+        "optical_fit": {
+            "Damp lock": {"reflectance_gain": 0.5, "roughness": 0.2, "coat": 0.4}
+        },
+    }
+    row = next(r for r in palette(cfg) if r["name"] == "Damp lock")
+    np.testing.assert_allclose(row["nv"]["baseColor"], np.array(base) * 0.90 * 0.5)
+    assert row["nv"]["longitudinalRoughness"] == pytest.approx(0.16)
+    cfg["optical_fit"]["Damp lock"]["reflectance_gain"] = -1
+    with pytest.raises(ValueError, match="physical material range"):
+        palette(cfg)
+
+
 def test_heat_field_has_metric_units_and_does_not_bridge_disconnected_skin():
     x, y = np.meshgrid(np.arange(12) * 0.001, np.arange(8) * 0.001)
     v = np.column_stack((x.ravel(), y.ravel(), np.zeros(x.size)))
@@ -90,6 +226,8 @@ def test_hidden_far_side_of_clay_cannot_drive_a_lock():
             Surface(p, t),
             camera,
             np.column_stack((np.linspace(-0.5, 0.5, 49), np.zeros(49))),
+            photographic_tip=True,
+            seated_hairline=True,
         )
 
 

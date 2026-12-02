@@ -1,30 +1,47 @@
 """Build the material table and verify both encodings against the settled authoring arrays."""
 
 from pathlib import Path
-import cv2
 import numpy as np
 from ..shape_rig import read_glb
 from ..strand_lss import export, json_file, yup, head_capsule
 from ..strand_validate import accessor, validate
 from .fibres import LAYERS
-from .registration import case, photo_mask, read, surfaces
+from .registration import case, read, surfaces
 
 
 def palette(cfg):
     base = read(cfg["optical_calibration"])["NV_materials_hair"]
     rows = []
-    for name, drough, coat, mel in [
-        ("Soft underlight", 0.035, 0.025, 0.985),
-        ("Damp charcoal", 0, 0.12, 0.98),
-        ("Polished lock", -0.035, 0.23, 0.97),
+    for name, longitudinal, radial, coat, reflectance, mel in [
+        ("Recessed roots", 0.285, 0.34, 0.025, 0.28, 0.995),
+        ("Damp shadow", 0.175, 0.215, 0.30, 0.18, 0.99),
+        ("Damp lock", 0.185, 0.22, 0.38, 0.90, 0.985),
+        ("Glancing lock", 0.18, 0.195, 0.36, 6.2, 0.98),
+        ("Tip sheen", 0.17, 0.19, 0.38, 3.8, 0.985),
     ]:
-        longitudinal = base["longitudinalRoughness"] + drough
-        radial = base["azimuthalRoughness"] + drough
+        calibrated = cfg.get("optical_fit", {}).get(name, {})
+        longitudinal = calibrated.get("roughness", longitudinal)
+        radial = calibrated.get("radial", radial)
+        coat = calibrated.get("coat", coat)
+        reflectance *= calibrated.get("reflectance_gain", 1.0)
+        if not (
+            0 < longitudinal <= 1
+            and 0 < radial <= 1
+            and 0 <= coat <= 1
+            and 0 < reflectance * max(base["baseColor"]) <= 1
+        ):
+            raise ValueError(
+                "Optical fit outside the physical material range for " + name
+            )
         # NV_materials_hair has no independent primary-lobe coat input.
         # Narrow the longitudinal lobe and retain the authored coat in extras.
         effective = longitudinal * (1.0 - 0.5 * coat)
         nv = {
             **base,
+            "baseColor": [c * reflectance for c in base["baseColor"]],
+            "diffuseReflectionTint": [
+                c * reflectance for c in base["diffuseReflectionTint"]
+            ],
             "longitudinalRoughness": effective,
             "azimuthalRoughness": radial,
             "melanin": mel,
@@ -42,33 +59,25 @@ def palette(cfg):
     return rows
 
 
-def lock_classes(cfg):
-    values = {}
-    for index, patch in cfg["patches"].items():
-        photo, mask = photo_mask(Path(cfg["haired"]) / (patch["view"] + ".png"))
-        luma = cv2.cvtColor(photo, cv2.COLOR_BGR2GRAY)
-        for i, path in enumerate(patch["paths"]):
-            corridor = np.zeros_like(luma)
-            cv2.polylines(corridor, [np.array(path, np.int32)], False, 1, 8)
-            sample = luma[(corridor > 0) & mask]
-            values[(0 if index == "A" else 100) + i] = float(
-                np.percentile(sample, 90) - np.median(sample)
-            )
-    edges = np.quantile(list(values.values()), [1 / 3, 2 / 3])
-    return {k: int(np.searchsorted(edges, v)) for k, v in values.items()}
-
-
 def encode(root):
     root = Path(root)
     cfg = case(root)
     head, clay, uv = surfaces(root)
     cams = read(cfg["camera_file"])
     palette_rows = palette(cfg)
-    families = lock_classes(cfg)
+    nominal = read(root / "expansion.json").get("nominal_wet_classes")
+    if nominal is None:
+        from .optics import lock_classes
+
+        with np.load(root / "ordered-sections.npz") as sections:
+            nominal = lock_classes(cfg, cams, sections)
+    nominal = {int(k): v for k, v in nominal.items()}
     json_file(
         root / "palette.json",
         dict(
-            classes=palette_rows, per_lock=families, swatch=cfg["optical_calibration"]
+            classes=palette_rows,
+            nominal_wet_classes=nominal,
+            swatch=cfg["optical_calibration"],
         ),
     )
     with np.load(root / "settled.npz") as f:
@@ -77,7 +86,22 @@ def encode(root):
     bind = {}
     mats = {}
     for i, key in enumerate(groups):
-        idx = np.array([families[int(f) // 10] for f in data[key + "_lock"]])
+        if key + "_optical" in data:
+            idx = data[key + "_optical"]
+        else:
+            # Older captures retain families and guide ownership but predate
+            # per-filament optical classes. Recover their measured family class.
+            layer_ids = (
+                data["Guides_family"][:, 0]
+                if key == "Guides"
+                else np.full(len(data[key]), i)
+            )
+            idx = np.array(
+                [
+                    (0, nominal[int(f)], 4)[layer]
+                    for layer, f in zip(layer_ids, data[key + "_lock"], strict=True)
+                ]
+            )
         mats[key] = idx
         data[key + "_mat"] = idx
         data[key + "_roughness"] = np.array(

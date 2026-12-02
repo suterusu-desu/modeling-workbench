@@ -160,7 +160,9 @@ def settle(root, device="cpu"):
         head = Surface(p["head"], s["triangles"])
     with np.load(root / "expanded.npz") as f:
         data = dict(f)
-    picks, bind = allocate(data, LAYERS, 600)
+    # Retain three interpolation supports in every populated physical family.
+    family_budget = sum(3 * len(np.unique(data[k + "_lock"])) for k in LAYERS)
+    picks, bind = allocate(data, LAYERS, max(600, family_budget))
 
     def picked(s):
         return np.asarray([data[layer + s][i] for layer, i in picks])
@@ -190,7 +192,7 @@ def settle(root, device="cpu"):
         tangent = np.diff(p, axis=1)
         tangent /= np.maximum(np.linalg.norm(tangent, axis=2, keepdims=True), 1.0e-12)
         ok &= np.min((tangent[:, :-1] * tangent[:, 1:]).sum(2), axis=1) > np.cos(
-            np.deg2rad(42 if group == "Heroes" else 58)
+            np.deg2rad(35)
         )
         if group == "Heroes":
             pairs = hero_contacts(p, data[group + "_radius"])
@@ -232,7 +234,18 @@ def settle(root, device="cpu"):
     # follicles, even if a dense follower was subsequently clearance-culled.
     with np.load(root / "expanded.npz") as f:
         arrays = {k: f[k] for k in f if not k.endswith("_gap")}
-    for suffix in ("_radius", "_host", "_bind", "_uv", "_mat", "_lock", "_patch"):
+    for suffix in (
+        "_radius",
+        "_host",
+        "_bind",
+        "_uv",
+        "_mat",
+        "_optical",
+        "_lock",
+        "_patch",
+    ):
+        if suffix == "_optical" and LAYERS[0] + suffix not in arrays:
+            continue
         data["Guides" + suffix] = np.asarray([arrays[k + suffix][i] for k, i in picks])
     data["Guides_family"] = labels
     # Hero arcs own their physical swept space. Remove penetrating followers
@@ -251,6 +264,21 @@ def settle(root, device="cpu"):
             active_families=len(np.unique(data[layer + "_lock"])),
             culled_for_hero_clearance=int((~keep).sum()),
         )
+    from ..strand_validate import MAX_GROOM_SEGMENTS
+    from .guides import redundant_undercoat
+
+    segments = sum(len(data[k]) * (data[k].shape[1] - 1) for k in (*LAYERS, "Guides"))
+    bed = data["Undercoat"]
+    excess = int(np.ceil((segments - MAX_GROOM_SEGMENTS) / (bed.shape[1] - 1)))
+    keep = redundant_undercoat(
+        bed, data["Undercoat_lock"], data["Undercoat_pop"], excess
+    )
+    for key in data:
+        if key == "Undercoat" or key.startswith("Undercoat_"):
+            data[key] = data[key][keep]
+    report["Undercoat"].update(
+        strands=int(keep.sum()), culled_for_segment_budget=int((~keep).sum())
+    )
     np.savez(root / "settled.npz", **data)
     json_file(
         root / "guide-parity.json",

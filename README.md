@@ -62,6 +62,8 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 
 Run `workbench hair-engine <private-case-directory> all` to build the two-patch proof from the local `case.json`. The case supplies the locked LOD0, the registered clay donor, the photographic camera packet, the hairline and section traces, and a measured optical swatch. The output includes `two-patch.blend`, a Bureau LSS asset, standalone RTXCR line lists and `review.html`. The `register`, `geometry`, `studio` and `review` stages are individually repeatable. Use `--device cpu` to reserve the GPU for another job.
 
+To compare a refinement, set `previous_proof` to the frozen bundle and declare an `audit_box` in native photo pixels for each patch. The review measures first-hit layer coverage against the same crop and checks the wet optical classes in a separate Cycles render. A rear patch can declare `secondary_from` after its primary traces and `secondary_trace` with `box`, `spacing_px` and `overlap_px` to derive overlapping nape locks from the photographed edge.
+
 ```sh
 python -m pytest
 uv build

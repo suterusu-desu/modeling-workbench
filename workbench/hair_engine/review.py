@@ -70,8 +70,10 @@ def strip(path, frames):
 
 
 def publish(root):
+    from .registration import case
+
     root = Path(root)
-    cfg = read(root / "case.json")
+    cfg = case(root)
     plates = root / "plates"
     plates.mkdir(exist_ok=True)
     metrics = {}
@@ -239,6 +241,74 @@ def publish(root):
             native["shader_input_parity"] and exchange["material_table_exact"]
         ),
     )
+    polish = ""
+    if "previous_proof" in cfg:
+        from .comparison import publish_comparison
+
+        comparison = publish_comparison(root, cfg)
+        front, back = (comparison["patches"][k] for k in ("A", "B"))
+        shapes = comparison["sections"].values()
+        levels = {
+            k: back[k]["luma_p10_p50_p90_p99"]
+            for k in ("photograph", "previous", "polished")
+        }
+        contrast = {k: v[2] - v[0] for k, v in levels.items()}
+        dispatch = read(root / "layer-mattes" / "capture.json")[
+            "rendered_wet_class_parity"
+        ]
+        optics["rendered_wet_class_parity"] = dispatch
+        json_file(root / "optical-parity.json", optics)
+        gate_regions = ["detail"] + (
+            ["upper_part"] if "upper_part" in front["polished"] else []
+        )
+        checks.update(
+            rendered_optical_classes=set(dispatch) == set(cfg["patches"])
+            and all(
+                v["max_coverage_error"] < 0.012 and min(v["wet_class_pixel_mass"]) > 1
+                for v in dispatch.values()
+            ),
+            distal_taper=all(
+                v["distal_width_and_depth_monotone"]
+                and max(v["tip_to_shoulder_axes"]) < 0.015
+                for v in shapes
+            ),
+            fair_sections=max(v["max_center_turn_deg"] for v in shapes) < 32,
+            fair_settled_curves=max(
+                geometry[k]["max_joint_turn_deg"] for k in guides["groups"]
+            )
+            < 36,
+            recessed_undercoat=all(
+                back["polished"][k]["visible_canopy_share"] > 0.50
+                for k in ("patch", "detail")
+            )
+            and back["polished"]
+            .get("outer_bed", {})
+            .get("max_bed_extension_beyond_adjacent_tips_px", 0)
+            <= 0,
+            right_of_part=all(
+                front["polished"][key]["hair_recall"]
+                >= front["previous"][key]["hair_recall"]
+                and front["polished"][key]["largest_missing_component_px"]
+                < front["previous"][key]["largest_missing_component_px"]
+                for key in gate_regions
+            ),
+            rear_optical_contrast=abs(contrast["photograph"] - contrast["polished"])
+            < abs(contrast["photograph"] - contrast["previous"]),
+            rear_highlights=all(
+                abs(levels["polished"][i] - levels["photograph"][i])
+                < abs(levels["previous"][i] - levels["photograph"][i])
+                for i in (2, 3)
+            ),
+        )
+        polish = "<section><h2>Matched control and refinement</h2><p>Each photographic pixel has one render pixel. Red identifies exposed undercoat, green damp ribbons, and blue heroes. The black areas transmit the camera ray to skin or background.</p>"
+        for k, row in comparison["patches"].items():
+            old, new = (row[label]["detail"] for label in ("previous", "polished"))
+            zone = "Right of the part" if k == "A" else "At the nape tips"
+            polish += f"<p>{zone}, damp ribbons and heroes account for {old['visible_canopy_share']:.1%} of visible strand opacity in the control and {new['visible_canopy_share']:.1%} in the refinement.</p>"
+            for plate in ("before-after", "visible-layers"):
+                link = f"plates/{k}-{plate}.png"
+                polish += f'<a href="{link}"><img src="{link}" alt="Patch {k} {plate} at native camera scale"></a>'
+        polish += '<p>The saved control routed every native curve through material slot zero. The refinement reads the optical class on each curve inside the Chiang shader. An independent emission pass identifies the three damp classes and reproduces their combined camera coverage.</p><a href="canopy-comparison.json">Layer visibility, capillary taper, and photographic contrast measurements</a> · <a href="layer-mattes/capture.json">Rendered class verification</a></section>'
     records = [
         "two-patch.blend",
         "groom.glb",
@@ -297,6 +367,6 @@ def publish(root):
 <p>The rear patch covers <b>{coverage["recall"]:.2%}</b> of its {coverage["photo_hair_pixels"]:,} photographed hair pixels at 50% strand opacity. Its mean opacity is {coverage["mean_opacity_over_photo_hair"]:.2%}. The wider nape crop has {wide["recall"]:.2%} coverage. The named crossing has {rear["minimum_clearance_mm"]:.2f} mm minimum measured clearance across {rear["common_subpixel_rays"]} shared subpixel rays.</p>
 <p>{guides["guide_count"]} simulation guides cover {populated} of {planned} authored sub-ribbons. The third layer includes {guides["flyaways"]} single-arc flyaways and {guides["j_hooks"]} J-hooks. The renders use the locked portrait cameras at one rendered pixel per source pixel, with 384 fixed samples and a 0.75 px filter.</p>
 <p>At the rear, the measured median native scalp-to-crest separation is {bridge["median_native_scalp_to_surface_mm"]:.1f} mm. Each rendered ribbon starts on a native scalp triangle and reaches its crest along a continuous bridge. The median bridge arc measures {bridge["median_continuous_root_to_crest_arc_mm"]:.1f} mm. Of its sampled interior points with a clay ray hit, {bridge["percent_hidden_behind_observed_shell"]:.1f}% sit behind the observed shell.</p>
-{"".join(cards)}{notes}<section><h2>Material and geometry readback</h2><p>The three optical classes share the calibrated Chiang reflectance. Blender and both LSS encodings retain each lock’s material assignment. RTXCR uses effective longitudinal roughness and glTF extras store the authored coat. The optical receipt gives the measured photographic and Cycles luminance. The pixel comparison covers Cycles only.</p><ul>{"".join(f'<li><a href="{url}">{label}</a></li>' for label, url in links)}</ul></section></main></html>"""
+{polish}{"".join(cards)}{notes}<section><h2>Material and geometry readback</h2><p>Blender and both LSS encodings retain the authored optical class for each lock and layer. RTXCR uses effective longitudinal roughness and glTF extras store the authored coat. The optical receipt gives the measured photographic and Cycles luminance. The pixel comparison covers Cycles only.</p><ul>{"".join(f'<li><a href="{url}">{label}</a></li>' for label, url in links)}</ul></section></main></html>"""
     (root / "review.html").write_text(body, encoding="utf8")
     return receipt

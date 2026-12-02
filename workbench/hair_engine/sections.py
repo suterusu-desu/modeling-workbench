@@ -15,6 +15,9 @@ from .surface import project
 
 def path_samples(points, n):
     p = np.asarray(points, float)
+    p = p[np.r_[True, np.linalg.norm(np.diff(p, axis=0), axis=1) > 1.0e-9]]
+    if len(p) < 2:
+        raise ValueError("A lock trace needs two distinct positions")
     s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1))]
     return PchipInterpolator(s / s[-1], p)(np.linspace(0, 1, n))
 
@@ -26,12 +29,25 @@ def fill(points, hit):
     return np.stack([np.interp(x, x[hit], p[hit]) for p in points.T], axis=1)
 
 
-def normal_cuts(clay, head, cam, trace):
+def normal_cuts(
+    clay, head, cam, trace, *, photographic_tip=False, seated_hairline=False
+):
     host, _, hits = clay.image_points(cam, trace)
     scalp, _, skin = head.image_points(cam, trace)
     axis = np.array(cam["toward_camera"])
     ok = (host >= 0) & ((scalp < 0) | (((hits - skin) @ axis) > 0))
-    if ok.mean() < 0.65:
+    proximal = ok[: max(3, round(len(ok) * 0.38))]
+    supported_tip = photographic_tip and proximal.mean() >= 0.80 and ok.mean() >= 0.5
+    # A photographed part can emerge on exposed LOD0 and cross a gap between
+    # clay ridges. Both the body and distal lobe must have observed support.
+    seated = (
+        seated_hairline
+        and scalp[0] >= 0
+        and ok.mean() >= 0.50
+        and ok[len(ok) // 4 : len(ok) // 2].mean() >= 0.80
+        and ok[-9:].sum() >= 3
+    )
+    if ok.mean() < 0.65 and not (supported_tip or seated):
         raise ValueError(
             "The lock trace mostly sees the far side of the clay through the head"
         )
@@ -70,7 +86,7 @@ def normal_cuts(clay, head, cam, trace):
     for i in range(len(trace)):
         good = (fid[i] >= 0) & (abs(depth[i]) < 0.009)
         x = np.arange(len(offsets))
-        if good.sum() < 5:
+        if not ok[i] or good.sum() < 5:
             widths.append(np.nan)
             heights.append(np.nan)
             mid.append(0.0)
@@ -125,6 +141,7 @@ def normal_cuts(clay, head, cam, trace):
         crest=crest_id,
         valley=bounds,
         curvature=curv,
+        visible_clay=ok,
     )
 
 
@@ -151,7 +168,8 @@ def measure(root):
     dist *= np.where(vxy[:, 1] <= boundary, 1, -1)
     b = cfg["patches"]["B"]
     bcam = cams[b["view"]]
-    top = np.array([path[0] for path in b["paths"]])
+    top = np.array([path[0] for path in b["paths"][: b.get("secondary_from")]])
+    top = top[np.argsort(top[:, 0])]
     bh, _, _ = head.image_points(bcam, path_samples(top, 100))
     bd, bflow = field(head.xyz, head.tri, np.unique(head.tri[bh[bh >= 0]]))
     np.savez(
@@ -167,11 +185,22 @@ def measure(root):
     for patch, spec in cfg["patches"].items():
         for i, path in enumerate(spec["paths"]):
             key = patch + str(i)
-            cuts = normal_cuts(clay, head, cams[spec["view"]], path_samples(path, 49))
+            secondary = i >= spec.get("secondary_from", len(spec["paths"]))
+            cuts = normal_cuts(
+                clay,
+                head,
+                cams[spec["view"]],
+                path_samples(path, 49),
+                photographic_tip=secondary,
+                seated_hairline="hairline" in spec,
+            )
             data.update({key + "_" + k: np.asarray(v) for k, v in cuts.items()})
             report[key] = {
+                "trace_native_px": path,
                 "bracketed_native_stations": int(np.sum(cuts["observed"])),
                 "stations": len(cuts["a"]),
+                "visible_clay_stations": int(np.sum(cuts["visible_clay"])),
+                "photographic_tip": secondary,
                 "a_mm_median": float(np.median(cuts["a"]) * 1000),
                 "b_mm_median": float(np.median(cuts["b"]) * 1000),
             }

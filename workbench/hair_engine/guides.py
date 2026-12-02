@@ -4,6 +4,39 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 
+def redundant_undercoat(curves, locks, populations, excess):
+    """Thin near-duplicates only against a retained shaft of the same root population."""
+    keep = np.ones(len(curves), bool)
+    if excess <= 0:
+        return keep
+    labels = np.column_stack((locks, populations))
+    pairs = []
+    for label in np.unique(labels, axis=0):
+        ids = np.flatnonzero((labels == label).all(1))
+        if len(ids) < 2:
+            continue
+        q = curves[ids][:, [0, curves.shape[1] // 2, -1]].reshape(len(ids), 9)
+        distance, near = cKDTree(q).query(q, k=2)
+        # Identical curves can tie ahead of their own index.
+        neighbor = np.where(near[:, 0] != np.arange(len(ids)), near[:, 0], near[:, 1])
+        dist = np.where(
+            near[:, 0] != np.arange(len(ids)), distance[:, 0], distance[:, 1]
+        )
+        pairs.extend(zip(dist, ids, ids[neighbor]))
+    protected = set()
+    for _, i, j in sorted(pairs):
+        if i in protected or not keep[i] or not keep[j]:
+            continue
+        keep[i] = False
+        protected.add(j)
+        excess -= 1
+        if not excess:
+            return keep
+    raise ValueError(
+        "Undercoat redundancy is insufficient for the requested LSS budget"
+    )
+
+
 def allocate(data, groups, budget):
     family = []
     points = []

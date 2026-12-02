@@ -96,7 +96,7 @@ def run(root, stage, device="auto"):
     from .quality import geometry
     from .review import publish
 
-    case(root)
+    cfg = case(root)
 
     def mode():
         return "cpu" if device == "cpu" else available_device()
@@ -131,6 +131,35 @@ def run(root, stage, device="auto"):
             progress_dir=root / "renders",
             stall_timeout=220,
         )
+        if "previous_proof" in cfg:
+            from ..trials import fingerprint
+            from .registration import read
+
+            for scene, target in (
+                (Path(cfg["previous_proof"]), root / "control-mattes"),
+                (root, root / "layer-mattes"),
+            ):
+                cache = target / "capture.json"
+                receipt = read(cache) if cache.is_file() else {}
+                if (
+                    receipt.get("samples") == 384
+                    and receipt.get("blend") == fingerprint(scene / "two-patch.blend")
+                    and (scene != root or receipt.get("rendered_wet_class_parity"))
+                    and all(
+                        (target / (k + "-layers.npy")).is_file()
+                        and receipt.get("weights_sha256", {}).get(k)
+                        == fingerprint(target / (k + "-layers.npy"))
+                        for k in cfg["patches"]
+                    )
+                ):
+                    continue
+                run_native(
+                    scene / "two-patch.blend",
+                    "from workbench.hair_engine.studio import layer_visibility;layer_visibility(*sys.argv[-2:])",
+                    [scene, target],
+                    timeout=240,
+                    threads=12,
+                )
     if stage in ("all", "review"):
         provenance(root)
         receipt = publish(root)

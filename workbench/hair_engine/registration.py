@@ -30,6 +30,22 @@ def case(root):
         != c["roll_sha256"]
     ):
         raise ValueError("Haired reference release changed")
+    from .image_flow import nape_traces
+
+    for spec in c["patches"].values():
+        if "secondary_trace" in spec:
+            trace = spec["secondary_trace"]
+            photo, mask = photo_mask(Path(c["haired"]) / (spec["view"] + ".png"))
+            derived = nape_traces(
+                photo, mask, trace["box"], trace["spacing_px"], trace["overlap_px"]
+            )
+            first = spec["secondary_from"]
+            recorded = spec["paths"][first:]
+            if first > len(spec["paths"]) or (recorded and recorded != derived):
+                raise ValueError(
+                    "Photographed nape paths differ from the recorded source or sampling settings"
+                )
+            spec["paths"] = spec["paths"][:first] + derived
     return c
 
 

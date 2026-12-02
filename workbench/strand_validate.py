@@ -11,6 +11,8 @@ from .shape_rig import read_glb
 from .strand_binding import GROUPS, rooted
 from .strand_lss import MATERIAL, json_file, yup
 
+MAX_GROOM_SEGMENTS = 2_000_000
+
 
 def accessor(doc, blob, i):
     a = doc["accessors"][i]
@@ -290,7 +292,7 @@ def validate(
             }
     render = sum(reports[g]["strands"] for g in groups[:-1])
     segments = sum(d["segments"] for d in reports.values())
-    require(segments <= 2_000_000, "Segment budget")
+    require(segments <= MAX_GROOM_SEGMENTS, "Segment budget")
     if patch_layers is None:
         require(
             50000 <= reports["HairMain"]["strands"] <= 100000

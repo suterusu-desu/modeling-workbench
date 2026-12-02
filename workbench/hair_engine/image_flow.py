@@ -79,3 +79,56 @@ def orientation_field(rgb, mask, head_width):
     return np.where(mask, orient, 0).astype("f4"), np.where(mask, confidence, 0).astype(
         "f4"
     )
+
+
+def nape_traces(photo, mask, box, spacing, overlap):
+    """Trace shingled lower locks back from the photographed distal margin.
+
+    Coordinates are native camera pixels. The last supported row sets the
+    endpoint. A local dark-ridge moment stabilizes axial flow through crossings.
+    """
+    x0, y0, x1, y1 = box
+    angles, confidence = orientation_field(
+        photo[:, :, ::-1], mask, np.ptp(np.where(mask)[1])
+    )
+    gray = cv2.cvtColor(photo, cv2.COLOR_BGR2GRAY).astype(float) / 255
+    end = np.where(mask[y0:y1], np.arange(y0, y1)[:, None], y0 - 1).max(0)
+    traces = []
+    for seed in np.arange(x0 + spacing / 2, x1, spacing):
+        window = np.arange(
+            round(seed - spacing * 0.38), round(seed + spacing * 0.38) + 1
+        )
+        window = window[(window >= 0) & (window < mask.shape[1])]
+        col = window[np.argmax(end[window] - 0.55 * abs(window - seed))]
+        last = int(end[col])
+        if last - y0 < overlap * 0.55:
+            continue
+        xs, ys = [float(col)], [last]
+        slope = 0.0
+        for y in np.arange(last - 2, max(y0, last - overlap) - 1, -2):
+            x = int(np.clip(round(xs[-1]), 2, mask.shape[1] - 3))
+            a = angles[y, x]
+            source = np.cos(a) * np.sign(np.sin(a)) / max(abs(np.sin(a)), 0.25)
+            slope = (
+                0.75 * slope + 0.25 * np.clip(source, -1.45, 1.45) * confidence[y, x]
+            )
+            prediction = xs[-1] - 2 * slope
+            ix = np.arange(
+                max(0, round(prediction) - 3), min(mask.shape[1], round(prediction) + 4)
+            )
+            mass = (
+                np.exp(-0.5 * ((ix - prediction) / 2.0) ** 2 - gray[y, ix] * 9)
+                * mask[y, ix]
+            )
+            pull = (
+                (np.average(ix, weights=mass) - prediction)
+                if mass.sum() > 1.0e-7
+                else 0.0
+            )
+            xs.append(float(np.clip(prediction + 0.65 * pull, 1, mask.shape[1] - 2)))
+            ys.append(int(y))
+        points = np.column_stack((gaussian_filter1d(xs, 1.5), ys))[::-1]
+        points[-1] = (col, last)
+        ids = np.unique(np.r_[np.arange(0, len(points), 4), len(points) - 1])
+        traces.append(points[ids].round(2).tolist())
+    return traces
