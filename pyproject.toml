@@ -13,7 +13,7 @@ readme = "README.md"
 dependencies = ["mcp>=1.12,<2", "Pillow>=11,<13", "httpx>=0.27,<1", "filelock>=3.16,<4"]
 
 [project.optional-dependencies]
-hair-import = ["numpy>=1.26", "scipy>=1.12"]
+hair-import = ["numpy>=1.26", "scipy>=1.12", "embreex>=2.17"]
 hair-engine = ["numpy>=1.26","scipy>=1.12","warp-lang==1.20.0","opencv-python-headless>=4.9"]
 likeness = ["torch>=2.9", "torchvision>=0.24", "lpips==0.1.4", "transformers>=4.50,<5", "onnxruntime-gpu>=1.23,<1.24", "mediapipe==0.10.35", "numpy", "scipy", "embreex>=2.17", "opencv-python-headless>=4.9", "OpenEXR>=3.3,<4"]
 tripo-workflow = ["numpy>=1.26", "scipy>=1.12", "opencv-python-headless>=4.9"]

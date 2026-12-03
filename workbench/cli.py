@@ -52,6 +52,8 @@ def parser():
     add_hair_import(commands)
     from .hair_import.pipeline import add_cli as add_wardrobe
     add_wardrobe(commands)
+    from .hair_import.facial_pipeline import add_cli as add_facial_wardrobe
+    add_facial_wardrobe(commands)
     from .hair_author.pipeline import add_cli as add_hair_cli
     from .tripo_workflow.commands import add_cli as add_pack_cli
     add_pack_cli(commands)
@@ -206,6 +208,9 @@ def execute(args):
             return run(args)
         case "hair-wardrobe":
             from .hair_import.pipeline import run
+            return run(args)
+        case "facial-wardrobe":
+            from .hair_import.facial_pipeline import run
             return run(args)
         case "likeness-audit":
             from .likeness_audit.__main__ import execute as likeness
