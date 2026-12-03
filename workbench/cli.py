@@ -171,7 +171,10 @@ def parser():
     p = project("review", "Open the private loopback review board")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-browser", action="store_true")
-    p = commands.add_parser("export-plan", help="Inspect upstream contract stubs")
+    p = commands.add_parser("export-hero", help="Write a private DNA hero pack and run Bureau's CPU admission")
+    p.add_argument("case", help="Private workbench.hero-export/1 JSON")
+    p.add_argument("--threads", type=int, choices=range(1, 9), default=2)
+    p = commands.add_parser("export-plan", help="Inspect Bureau export contracts")
     p.add_argument("kind", choices=export_bureau.CONTRACTS)
     p = commands.add_parser(
         "api", help="Optional separately billed Tripo OpenAPI operations"
@@ -329,6 +332,8 @@ def execute(args):
             )["contact"]
         case "review":
             return review_ui.serve(args.root, args.port, not args.no_browser)
+        case "export-hero":
+            return export_bureau.export_hero(args.case, args.threads)
         case "export-plan":
             return export_bureau.plan(args.kind)
         case "api":

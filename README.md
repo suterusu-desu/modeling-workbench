@@ -59,6 +59,14 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 | `sculpt`, `lowpoly`, `blockout`, `multiview` | Bundled authoring skills under `workbench/skills/` |
 | `test` | `pytest` and test fixtures |
 
+## Export a private Bureau DNA hero
+
+Run `workbench export-hero /private/character/export-case.json --threads 2` with Blender 5.2, local OpenRigLogic Python bindings, the `metahuman` extra, Rust and a Bureau checkout supporting pack-directory inspection. The exporter reads the actual head and body DNA, registers the approved scene, gathers its packed face textures, and writes the native headless skinned body, hair cards, paired bound groom, face and rig declarations. It runs Bureau's own `hero_inspect` on the model and the finished pack before publication. Pass the **directory** to inspect a DNA hero. The raw GLB inspection uses the ARKit mesh contract.
+
+Use `format = workbench.hero-export/1` in the private JSON case. Supply `name`, `slug`, `mass_kg`, `radius_m`, `head_sha256`, `body_sha256` and `creator_version` (the MetaHuman Creator plugin’s `VersionName`). Paths resolve beside the case. Set `project`, `locked` (signed hero-hair directory), `head_dna`, `body_dna`, `dcc` (native Maps and Masks), `lookdev`, `material_graph` (exported wrinkle functions and mask array), `bindings`, `consumer` (Bureau checkout), `cache` and `output`. Supply `build_wrapper` for a coordinated Bureau checkout. Optional `control_map` supplies an extracted private ARKit mapping. Otherwise the exporter reads the checked-out Bureau table and verifies the target controls against the DNA.
+
+For wardrobe preparation, supply `poncho` and `prep` together. The exporter verifies both four-view reference packs and writes the garment and collar requirements. When the fitted outfit is available, set `dressed_model` to the private headless GLB containing the signed cards and the same native skeleton. The published pack carries the source hashes, geometric measurements and exact loader output in `reports/`.
+
 ## Canonical realistic hair
 
 Start every realistic hero with UE 5.8 MetaHuman hair cards and their paired strand groom, or a matching artist-authored asset licensed for the project. The importer accepts FBX, GLB/glTF, native Blender card meshes and hair curves (including BGEN exports), and Alembic curves. For facial hair, import the artist's moustache, beard and stubble and trim them against matched photographs. Full hero scalp synthesis from scratch is deprecated. Keep MetaHuman exports, commercial and CC0 packs, textures, editable scenes and deliveries in the private character project outside Git. Process these assets locally.

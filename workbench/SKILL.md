@@ -92,6 +92,6 @@ Use `requests` with original art from the project turnaround and up to four name
 
 **Provider boundary.** Paid API jobs require separately authorized OpenAPI credits and an exact published geometry model ID. Keep credentials in the environment or an explicitly supplied local key file. Never include them in prompts, arguments, reports or commits. Recover a submitted task by ID. The Studio H3.5 drop-in is the path for a preview model without a confirmed API ID.
 
-**Bureau boundary.** Read `workbench export-plan KIND` for the neutral contract. Stop after recording the first real asset's gaps. Phase 2 chooses fixups from that evidence.
+**Bureau export.** Read `workbench export-plan KIND` for the contract. Use `workbench export-hero CASE.json --threads 2` for a private DNA hero. The directory inspection selects the DNA contract and records the live Bureau loader's verdict. Compare the separate physical measurements with the character specification before accepting the asset.
 
 **Reversible expression trials.** Fork the accepted native scene with `trials.begin`. Bind the same stationary anatomy, camera, native polygons and material rows before and after the edit. Use the subject’s registered expression cages. Compare exterior and lining separately, inspect the native clay and shaded macros, and verify the saved controls and geometry through `reopen_poses.verify`. Review aligned photos, posed overlap wires and normal- and slow-speed motion together before retaining a candidate. See [docs/REFERENCE.md](../docs/REFERENCE.md) for the Python entry points.
