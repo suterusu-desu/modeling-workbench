@@ -34,7 +34,7 @@ def authorized_guides(branch, proof):
 
 def add_cli(commands):
     stages = commands.add_parser(
-        "hair", help="Author and inspect measured macro hair locks"
+        "hair", help="Legacy macro-lock research; use hero-hair for realistic characters"
     ).add_subparsers(dest="hair_stage", required=True)
     from .photo_pass import arguments
 
@@ -44,7 +44,8 @@ def add_cli(commands):
         )
     )
     for name in STAGES:
-        p = stages.add_parser(name)
+        help_text = "Deprecated procedural scalp synthesis. Use hero-hair for realistic scalp and facial hair." if name == "synthesize" else name
+        p = stages.add_parser(name, help=help_text, description=help_text)
         p.add_argument("root", type=Path, help="Private character workspace")
         p.add_argument(
             "--case", default=DEFAULT_CASE, help="Project-relative case.json"

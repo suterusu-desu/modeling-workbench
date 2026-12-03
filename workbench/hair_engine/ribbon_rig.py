@@ -1,4 +1,4 @@
-"""An editable strip surface shared by textured cards and rooted tubular fibre packets."""
+"""Legacy procedural strip rig. Realistic artist assets use workbench.hair_import."""
 
 import argparse
 from pathlib import Path

@@ -11,7 +11,7 @@ Each project lives in its own private directory outside this repository. Art, re
 | **Ingest & review** | Import GLB/FBX into isolated headless Blender, measure actual topology/UVs/materials/rig weights, and inspect candidates side-by-side in a local browser board (`workbench review`). |
 | **Turnarounds & assembly** | Manage multi-view reference packs, slot-based `body` / `head` / `garment` candidates, proportion fitting, pose captures, overlays, and mesh-intersection checks. |
 | **Realistic human faces** | Evaluate MetaHuman head DNA via MIT OpenRigLogic, bake 4K PBR maps, and verify gaze, blink closure, wrinkles, and dialogue motion (`workbench/metahuman/`). |
-| **Strand hair & LSS** | Author, fit, and validate 3D scalp and facial-hair strand grooms in Blender with root-binding, motion clearance probes, and line-list (`rtxcr/*.gltf`) export (`workbench/hair_author/`). |
+| **Realistic scalp and facial hair** | Import artist-authored cards and grooms, shape them on a private actor, verify five poses, and deploy card meshes and bound strands with `workbench hero-hair`. |
 | **Authoring skills** | Bundled MIT workflows for `image-to-sculpt`, `image-to-lowpoly`, `blockout-to-real`, and `multiview-to-real` (`workbench skill`). |
 | **MCP server** | Workspace-bound stdio server exposing inspection, editing, and skill tools to local agents (`workbench-mcp`). |
 
@@ -49,8 +49,9 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 | Extra | Purpose |
 | --- | --- |
 | `metahuman` | MetaHuman DNA evaluation, wrinkle/skin transfer, and motion reels |
-| `hair-author` | Macro hair decomposition, strand fitting, and LSS export |
-| `hair-engine` | Full-head 3D clay fitting, continuous native scalp follicles, multi-tier wet locks, CPU Warp rods and editable Blender curves |
+| `hair-import` | Canonical artist hair import, editable fit, CPU clearance and deployment |
+| `hair-author` | Retained macro-lock research, strand measurements and editing utilities |
+| `hair-engine` | Legacy procedural scalp research and archived case replay |
 | `tripo-workflow` | Multi-view reference pack normalization, QA, and multi-candidate bake-offs |
 | `likeness` | Offline perceptual, landmark, and multi-view silhouette scoring |
 | `marigold-iid` | Optional local Marigold-IID-Appearance v1.1 albedo/roughness estimation |
@@ -58,15 +59,25 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 | `sculpt`, `lowpoly`, `blockout`, `multiview` | Bundled authoring skills under `workbench/skills/` |
 | `test` | `pytest` and test fixtures |
 
+## Canonical realistic hair
+
+Start every realistic hero with UE 5.8 MetaHuman hair cards and their paired strand groom, or a matching artist-authored asset licensed for the project. The importer accepts FBX, GLB/glTF, native Blender card meshes and hair curves (including BGEN exports), and Alembic curves. For facial hair, import the artist's moustache, beard and stubble and trim them against matched photographs. Full hero scalp synthesis from scratch is deprecated. Keep MetaHuman exports, commercial and CC0 packs, textures, editable scenes and deliveries in the private character project outside Git. Process these assets locally.
+
+Install `.[hair-import]` and make Blender 5.2 and a C++17 compiler available. Use one private recipe per actor and revision.
+
+```sh
+workbench hero-hair import /private/character/hair/case.json
+workbench hero-hair edit   /private/character/hair/case.json
+workbench hero-hair verify /private/character/hair/case.json
+workbench hero-hair export /private/character/hair/case.json
+workbench hero-hair review /private/character/hair/case.json
+```
+
+The editable scene retains the original cards and follicles. Shape the part, fringe, length and ear tuck with Blender controls, then re-run verification after a manual edit. Export reads the qualified geometry back from Blender and checks the deployed card tangents and strand line lists. The review places the artist import and the delivery alongside the reference at six fixed cameras. See the [recipe fields and outputs](docs/REFERENCE.md#realistic-artist-hair) for the native wardrobe and photo-trim entry points.
+
 ## Development
 
-Run `workbench hair-engine <private-case-directory> all` with `"mode": "full-head-3d"` in the private `case.json`. The `register` stage deforms the original clay triangles in a shared 3D field from all six locked silhouettes and their native head depths. The `geometry` stage seeds actual scalp triangles, traces a volumetric flow from the part through the crown and nape, settles three strand layers, and checks five native poses. The `studio` and `review` stages produce the CPU Cycles portraits, native opacity measurements, `full-head.blend`, Bureau LSS and standalone RTXCR line lists. Each stage can run individually.
-
-For a shared card-and-strand rig, run `python -m workbench.hair_engine.layered_trial initialize <bound-character-case> <new-directory>`, then `workbench hair-engine <new-directory> all`. The character case provides the LOD0, facial groom, anatomical part, scalp perimeter, registered cameras and native poses. Four editable quad-strip layers drive both the atlas-mapped cards and follicle-bound fibres. The CPU studio measures each against the original turnaround. The private `review-recipe.json` specifies native crop rectangles and the selected Cycles hair model. Edits to the strips in Blender propagate to the fibre families. Transfer saved strip edits through `python -m workbench.hair_engine.ribbon_edit <source-case> <edited.blend> <new-directory>` and requalify that directory before export. A character with its own prepared Blender actor can supply `actor_scene` and `dna_file` in its case.
-
-The full-head case supplies `floor` and `face` releases, `haired` photo pack, `cage`, `rigid_registration`, `camera_file`, `dna_sha256`, `roll_sha256` and `optical_calibration`. Supply the ordered 3D scalp perimeter and front-to-crown part as `perimeter_m` and `part_m` in the registered head frame. Set `optical_fit` to record per-class measured adjustments. The locked source geometry and photographs stay in the private workspace.
-
-Saved two-patch cases remain readable by the same command through their `patches` declaration.
+The procedural `hair-engine` and `hair synthesize` commands remain available for replaying research cases. Shared binding, clearance, optical and LSS tools remain in use by the artist workflow.
 
 ```sh
 python -m pytest

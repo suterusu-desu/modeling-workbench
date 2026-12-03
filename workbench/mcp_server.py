@@ -123,8 +123,15 @@ def build(root):
     from .hair_author.pipeline import DEFAULT_CASE, run as run_hair
 
     @mcp.tool()
+    def hero_hair(case: str, stage: str, threads: int = 16) -> dict:
+        """Import, edit, verify, export or review privately imported realistic artist hair."""
+        from .hair_import.asset_pipeline import STAGES, run
+        if stage not in STAGES:raise ValueError("Choose import, edit, verify, export or review")
+        return run(argparse.Namespace(recipe=ws.local(root,case),stage=stage,threads=threads))
+
+    @mcp.tool()
     def hair_ingest(case: str = DEFAULT_CASE) -> dict:
-        """Run the local hair ingest stage in this character workspace."""
+        """Replay legacy procedural hair ingest. Use hero_hair for realistic artist grooms."""
         return run_hair(root,"ingest",case)
 
     @mcp.tool()
@@ -154,7 +161,7 @@ def build(root):
 
     @mcp.tool()
     def hair_synthesize(case: str = DEFAULT_CASE) -> dict:
-        """Build fibers from qualified guides."""
+        """Deprecated procedural scalp synthesis for historical cases. Realistic hair uses hero_hair."""
         return run_hair(root, "synthesize", case)
 
     @mcp.tool()

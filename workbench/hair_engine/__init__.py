@@ -1,1 +1,1 @@
-"""MIT authoring tools for triangle-attached, layered scalp ribbons."""
+"""Legacy procedural scalp experiments and reusable geometric editing tools."""

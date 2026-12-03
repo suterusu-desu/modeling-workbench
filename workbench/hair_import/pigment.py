@@ -11,6 +11,10 @@ COAT = 0.12
 
 def card_srgb(melanin=MELANIN, redness=REDNESS, radial=RADIAL):
     """Invert Chiang's reflectance-to-absorption fit for a surface-card base colour."""
+    if not all(np.isfinite(x) and 0 <= x <= 1 for x in (melanin, redness, radial)):
+        raise ValueError("Hair pigment and radial roughness must be in [0,1]")
+    if melanin == 1:
+        return (0, 0, 0)
     concentration = -np.log1p(-melanin)
     sigma = concentration * (
         (1 - redness) * np.array([0.506, 0.841, 1.653])

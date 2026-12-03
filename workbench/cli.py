@@ -50,6 +50,8 @@ def parser():
     commands = app.add_subparsers(dest="cmd", required=True)
     from .hair_import.commands import add_cli as add_hair_import
     add_hair_import(commands)
+    from .hair_import.asset_pipeline import add_cli as add_hero_hair
+    add_hero_hair(commands)
     from .hair_import.pipeline import add_cli as add_wardrobe
     add_wardrobe(commands)
     from .hair_import.facial_pipeline import add_cli as add_facial_wardrobe
@@ -59,7 +61,8 @@ def parser():
     add_pack_cli(commands)
     add_hair_cli(commands)
     prototype = commands.add_parser(
-        "hair-engine", help="Fit and verify a private scalp groom in fixed reference cameras"
+        "hair-engine", help="Deprecated procedural scalp trials; use hero-hair for realistic characters",
+        description="Replay a legacy procedural scalp trial. Use workbench hero-hair to fit artist assets on realistic heroes."
     )
     prototype.add_argument("root", type=Path)
     prototype.add_argument(
@@ -205,6 +208,9 @@ def execute(args):
     match args.cmd:
         case "hair-import":
             from .hair_import.commands import run
+            return run(args)
+        case "hero-hair":
+            from .hair_import.asset_pipeline import run
             return run(args)
         case "hair-wardrobe":
             from .hair_import.pipeline import run

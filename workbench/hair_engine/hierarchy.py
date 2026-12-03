@@ -1,4 +1,4 @@
-"""Grow a full-head undercoat, forked wet canopy and loose strands in one metric volume."""
+"""Legacy procedural scalp hierarchy, retained for replay of archived research cases."""
 
 from pathlib import Path
 

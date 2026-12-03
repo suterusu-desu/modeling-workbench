@@ -28,9 +28,10 @@ def add_cli(commands):
 
 
 def run(args):
+    from .asset_scene import private_path
     xf = json.loads(args.transform.read_text()) if args.transform else None
     paths = [
-        str(p.resolve()) for p in (args.source, args.head, args.topology, args.output)
+        str(private_path(p)) for p in (args.source, args.head, args.topology, args.output)
     ]
     run_native(
         None,

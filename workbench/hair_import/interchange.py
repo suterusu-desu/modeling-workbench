@@ -10,6 +10,14 @@ def _open(source, objects=None):
     import bpy
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    return import_objects(source, objects)
+
+
+def import_objects(source, objects=None):
+    """Append named artist objects into the current actor without resetting its scene."""
+    import bpy
+
+    before = set(bpy.context.scene.objects)
     source = Path(source).resolve(strict=True)
     args = {"filepath": str(source)}
     ext = source.suffix.lower()
@@ -26,17 +34,22 @@ def _open(source, objects=None):
         with bpy.data.libraries.load(str(source), link=False) as (src, dst):
             dst.objects = [n for n in src.objects if not objects or n in objects]
         for obj in dst.objects:
-            if obj and not obj.users_collection:
+            if obj and obj.name not in bpy.context.scene.objects:
                 bpy.context.scene.collection.objects.link(obj)
     else:
         raise ValueError(f"Unsupported hair interchange {ext}")
+    added = set(bpy.context.scene.objects) - before
     found = [
         o
-        for o in bpy.context.scene.objects
+        for o in sorted(added, key=lambda ob: ob.name)
         if o.type in {"MESH", "CURVE", "CURVES"} and (not objects or o.name in objects)
     ]
     if not found or objects and set(objects) - {o.name for o in found}:
         raise ValueError("Missing named card meshes or authored curves")
+    for other in added.difference(found):
+        if other.type in {"MESH", "CURVE", "CURVES", "LIGHT", "CAMERA"}:
+            other.hide_render = True
+            other.hide_viewport = True
     return found
 
 

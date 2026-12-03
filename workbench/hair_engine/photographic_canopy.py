@@ -1,4 +1,4 @@
-"""Route existing surface-bound fibres into a photographed canopy of overlapping locks."""
+"""Legacy procedural canopy fitting. Use hair_import for realistic artist hair."""
 
 from pathlib import Path
 import tempfile

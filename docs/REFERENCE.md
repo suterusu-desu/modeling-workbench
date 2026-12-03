@@ -51,7 +51,26 @@ Install `tripo-workflow` (and `fal-hy3d` for optional fal runs):
   ```
   `api retopo`, `api segment`, `api texture`, and `api rig` each create an explicit paid task from an existing task ID; submissions are never retried automatically.
 
-## Strand Hair & LSS Export (`workbench/hair_author/`, `workbench/strand_*`)
+## Realistic artist hair
+
+`workbench hero-hair STAGE CASE.json [--threads N]` runs locally on CPU. The five stages are `import`, `edit`, `verify`, `export`, and `review`. The bound-project MCP tool `hero_hair` takes the same stage and a project-relative case. Keep each case and its inputs in a private directory outside Git. A case refers to a real artist asset, either an exported UE 5.8 wardrobe or independently licensed card meshes or groom curves.
+
+| Recipe field | Meaning |
+| --- | --- |
+| `actor`, `head_object` | The neutral, lit Blender actor and the head mesh used for binding. MetaHuman actors can identify the head using its `riglogic_role`. |
+| `surface`, `poses` | LOD0 NPZ with world-space `xyz` in metres, ordered `triangles` and per-triangle-corner `uv`. Map `neutral`, `turn`, `tilt`, `speech`, `blink` to corresponding posed vertices (NPY or NPZ with a `head` array). Supply `rigid_vertices` for a measured skull frame on an atypically oriented character. |
+| `rest`, `topology`, `dna`, `dna_sha256` | Optional signed neutral, triangle order and DNA for MetaHuman. The collision surface and rendered actor must agree. |
+| `layers` | Each layer declares a unique `name`, `role` (cards, strands, guides, facial), and `objects`. Specify its `source` as FBX, GLB/glTF, Blender/BGEN, or Alembic, or name objects already on the actor. An optional 4×4 `transform` places an imported asset in actor space. |
+| `cameras`, `references` | Registered orthographic camera JSON and equal-size photographs named front, front-right, right, front-left, left and back. Each camera records `projection` (2×4), `size`, `pixel_scale_per_m` and `toward_camera`. Optional `macro_box` and `probe_box` use native front-sensor pixels. |
+| `card_maps` or `atlases` | Provide alpha, root (dark root to light tip), normal or tangent, and the artist's depth and ID maps when supplied. Color accepts RGB or RGBA. Packed scalar input can use `{"file":"atlas.png","component":"A","invert":false}`. Normal and tangent maps accept `opengl` or `directx` convention. Map named material slots to different atlas sets using a layer's `material_atlases`. |
+| `contract` | For simulated scalp strands, supply a matching head contract containing LODs, simulation settings and collision capsules. The importer verifies the native head triangle and DNA hashes when provided. For a Blender Z-up gravity vector, set `simulation_vector_axis` to `Z-up`. The delivery uses Y-up metres and its card fallback resolves to the `Hair` mesh. |
+| Facial layer `photo_masks` | Map registered camera names to grayscale root-density photographs or painted masks. White keeps the artist follicles, black removes them and gray feathers the density. Visibility and surface orientation weight the camera votes. Unseen follicles survive. The native scene exposes a separate photographic trim modifier. |
+
+Within a layer, optional `edits` have a slider `name`, a `method` and an initial `strength` from 0 to 1. A `conform` uses corresponding noncoplanar 3D `source_m` and `target_m` landmarks. A smooth `brush` uses `center_m`, `radius_m` and `delta_m` for the part, fringe, silhouette or ear tuck. Curve `length` takes `scale`, and `damp` pulls tips toward a named artist `guide`. The non-conform curve edits pin the root. Card optical sliders in `card_optics` use native Principled names. The paired strands retain their native melanin and lobe widths. Use `workbench hair-wardrobe` for the local UE wardrobe transfer and `workbench facial-wardrobe RECIPE fit` to trim real facial grooms with registered photographs.
+
+`artist-editable.blend` keeps source geometry below the edit stack. Verification reopens it, binds imported follicles to artist LOD0 triangles, and tests card faces and finite-radius shafts against the skull and pinnae in all five poses. The receipt lists native root exits separately. Run verify, export and review again after sculpting. The delivery includes a card GLB with embedded coverage and normalized material atlases, a `bureau.groom/1` manifest and GLB, and standalone RTXCR line lists for supplied representations. Root-to-tip points along decreasing V of the serialized card UVs. The readback checks the actual tangent handedness and the texture gradient. Review includes the six-view turntable, per-view native comparisons, pixel diffs and the pose receipt.
+
+## Legacy strand authoring and shared LSS tools
 
 Install `hair-author` (and `metahuman` for DNA-bound pose clearance) with Blender 5.2+ and a C++17 compiler on `PATH`.
 
