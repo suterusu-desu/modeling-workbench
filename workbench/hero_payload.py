@@ -12,7 +12,7 @@ from .trials import fingerprint
 
 
 def face_files(
-    root, name, head, body, dcc, look, registered, control_map, origin, packed
+    root, name, head, body, dcc, look, registered, control_map, origin, packed, *, morph_floor=1e-6
 ):
     face = root / "face"
     maps = face / "maps"
@@ -133,7 +133,7 @@ def face_files(
         {
             "format": "bureau.face/2",
             "space": "dna",
-            "morph_floor": 1e-6,
+            "morph_floor": morph_floor,
             "rig": {
                 "kind": "dna",
                 "head": "head.dna",

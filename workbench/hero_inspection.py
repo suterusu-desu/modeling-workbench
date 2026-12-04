@@ -8,57 +8,71 @@ from pathlib import Path
 from .trials import fingerprint
 
 
-def inspect(checkout, cache, pack, model, *, build_wrapper=None):
-    """Build the live example from its own lockfile. Directory admission selects the face mode."""
+def inspect(
+    checkout,
+    cache,
+    pack,
+    model,
+    *,
+    build_wrapper=None,
+    target_dir=None,
+    executable=None,
+    who="codex-hero-export",
+    require_raw_clean=False,
+):
+    """Run live Bureau hero_inspect on the model and pack. Reuses executable when supplied."""
     import sys
 
     checkout = Path(checkout).resolve(strict=True)
     cache = Path(cache).resolve()
-    target = cache / "target"
-    env = {
-        **os.environ,
-        "CARGO_TARGET_DIR": str(target),
-        "CARGO_INCREMENTAL": "0",
-        "CARGO_PROFILE_DEV_DEBUG": "0",
-        "CARGO_BUILD_JOBS": "1",
-    }
-    command = [
-        "cargo",
-        "build",
-        "--locked",
-        "--offline",
-        "-j",
-        "1",
-        "-p",
-        "bureau_world",
-        "--no-default-features",
-        "--features",
-        "hero",
-        "--example",
-        "hero_inspect",
-    ]
-    if build_wrapper:
+    if executable is not None:
+        exe = Path(executable).resolve(strict=True)
+    else:
+        target = Path(target_dir).resolve() if target_dir is not None else cache / "target"
+        env = {
+            **os.environ,
+            "CARGO_TARGET_DIR": str(target),
+            "CARGO_INCREMENTAL": "0",
+            "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_BUILD_JOBS": "1",
+        }
         command = [
-            sys.executable,
-            "-I",
-            str(Path(build_wrapper).resolve(strict=True)),
-            "--who",
-            "codex-hero-export",
-            "--label",
-            "Inspect native DNA hero pack",
-            "--target",
-            str(target),
-            "--source-guard",
-            "--one-shot",
-            "--",
-            *command,
+            "cargo",
+            "build",
+            "--locked",
+            "--offline",
+            "-j",
+            "1",
+            "-p",
+            "bureau_world",
+            "--no-default-features",
+            "--features",
+            "hero",
+            "--example",
+            "hero_inspect",
         ]
-    subprocess.run(command, cwd=checkout, env=env, check=True, timeout=1800)
-    exe = (
-        target
-        / "debug/examples"
-        / ("hero_inspect.exe" if os.name == "nt" else "hero_inspect")
-    )
+        if build_wrapper:
+            command = [
+                sys.executable,
+                "-I",
+                str(Path(build_wrapper).resolve(strict=True)),
+                "--who",
+                who,
+                "--label",
+                "Inspect hero pack",
+                "--target",
+                str(target),
+                "--source-guard",
+                "--one-shot",
+                "--",
+                *command,
+            ]
+        subprocess.run(command, cwd=checkout, env=env, check=True, timeout=1800)
+        exe = (
+            target
+            / "debug/examples"
+            / ("hero_inspect.exe" if os.name == "nt" else "hero_inspect")
+        )
 
     def run(path):
         return subprocess.run(
@@ -94,6 +108,7 @@ def inspect(checkout, cache, pack, model, *, build_wrapper=None):
     if (
         meshes.returncode
         or "unreadable:" in result["raw_example"]
+        or (require_raw_clean and "meets the hero contract" not in result["raw_example"])
         or mounted.returncode
         or "0 refusal reasons;" not in result["pack_open"]
     ):

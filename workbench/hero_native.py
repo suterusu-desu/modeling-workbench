@@ -159,3 +159,56 @@ def locked_images(folder, names):
         image = bpy.data.images.get(name)
         if image and image.users and image.packed_file:
             (folder / name).write_bytes(image.packed_file.data)
+
+
+def mikkt_tangents(source, destination):
+    """Compute MikkTSpace corner tangents in Blender for a batch of indexed triangle meshes."""
+    import bpy
+
+    out = {}
+    with np.load(source, allow_pickle=False) as data:
+        count = int(data["count"])
+        for i in range(count):
+            positions = data[f"pos_{i}"]
+            normals = data[f"nrm_{i}"]
+            uvs = data[f"uv_{i}"]
+            indices = data[f"idx_{i}"].reshape(-1, 3)
+            mesh = bpy.data.meshes.new(f"Mikk_{i}")
+            mesh.from_pydata(positions.tolist(), [], indices.tolist())
+            mesh.update()
+            mesh.polygons.foreach_set("use_smooth", np.ones(len(mesh.polygons), bool))
+            loops = np.empty(len(mesh.loops), "i4")
+            mesh.loops.foreach_get("vertex_index", loops)
+            tex = mesh.uv_layers.new(name="UVMap")
+            # Blender uses bottom-left V while glTF uses top-left V.
+            bl_uv = uvs[loops].astype("f4", copy=True)
+            bl_uv[:, 1] = 1.0 - bl_uv[:, 1]
+            tex.uv.foreach_set("vector", bl_uv.ravel())
+            mesh.normals_split_custom_set(normals[loops].tolist())
+            mesh.calc_tangents(uvmap=tex.name)
+            tangent = np.empty((len(loops), 3), "f4")
+            signs = np.empty(len(loops), "f4")
+            mesh.loops.foreach_get("tangent", tangent.ravel())
+            mesh.loops.foreach_get("bitangent_sign", signs)
+            # Degenerate UV triangles can yield zero tangents; fall back to an orthogonal frame.
+            lengths = np.linalg.norm(tangent, axis=1)
+            bad = ~np.isfinite(lengths) | (lengths < 1e-6)
+            if np.any(bad):
+                n = normals[loops[bad]]
+                n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+                ref = np.where(
+                    np.abs(n[:, 1:2]) < 0.9,
+                    np.array([0.0, 1.0, 0.0], dtype="f4"),
+                    np.array([1.0, 0.0, 0.0], dtype="f4"),
+                )
+                t = np.cross(ref, n)
+                t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-12)
+                tangent[bad] = t
+                signs[bad] = 1.0
+            else:
+                tangent /= lengths[:, None]
+            signs = np.where(signs < 0.0, -1.0, 1.0).astype("f4")
+            out[f"loops_{i}"] = loops
+            out[f"tangent_{i}"] = np.column_stack((tangent, signs)).astype("<f4")
+            bpy.data.meshes.remove(mesh)
+    np.savez(destination, count=count, **out)

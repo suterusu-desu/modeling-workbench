@@ -290,7 +290,7 @@ def assemble(source, capture, registered, body_maps, out, *, scene, skin):
     }
 
 
-def inspect_model(path):
+def inspect_model(path, *, require_hair=True):
     """Read back geometry, binding and material data independently of the writer."""
     import hashlib
 
@@ -377,30 +377,37 @@ def inspect_model(path):
                     view = doc["bufferViews"][image["bufferView"]]
                     i = view.get("byteOffset", 0)
                     hair.update(blob[i : i + view["byteLength"]])
-    if "Body" not in parts or "Hair" not in parts or abs(floor) > 0.001:
+    if "Body" not in parts or (require_hair and "Hair" not in parts) or floor is None or abs(floor) > 0.001:
         raise ValueError("Headless body and cards must stand on the metre floor")
     return {
         "parts": parts,
         "weight_sum_max_error": max_error,
-        "card_payload_sha256": hair.hexdigest(),
+        "card_payload_sha256": hair.hexdigest() if "Hair" in parts else None,
         "floor_y_m": floor,
         "glb_morph_targets": 0,
         "materials": [m["extras"]["bureau"]["response"] for m in doc["materials"]],
     }
 
 
-def dressed_model(source, base, baseline):
+def dressed_model(source, base, baseline, *, garment_parts=None):
     """Accept the wardrobe team's completed headless GLB on the existing bind skeleton."""
     import shutil
 
     from .shape_rig import read_glb
 
-    delivered = inspect_model(source)
-    if (
-        "Garment.Poncho" not in delivered["parts"]
-        or delivered["card_payload_sha256"] != baseline["card_payload_sha256"]
-    ):
-        raise ValueError("Dressed model needs Garment.Poncho and the signed hair cards")
+    has_hair = "Hair" in baseline["parts"]
+    delivered = inspect_model(source, require_hair=has_hair)
+    garments = sorted(p for p in delivered["parts"] if p.startswith("Garment."))
+    if garment_parts is not None:
+        required = set(garment_parts)
+        if not required <= set(garments):
+            raise ValueError(
+                f"Dressed model missing required garment parts: {sorted(required - set(garments))}"
+            )
+    elif not garments:
+        raise ValueError("Dressed model needs at least one Garment.* mesh")
+    if has_hair and delivered["card_payload_sha256"] != baseline["card_payload_sha256"]:
+        raise ValueError("Dressed model modified the signed hair cards")
 
     def bind(path):
         doc, buf = read_glb(path)

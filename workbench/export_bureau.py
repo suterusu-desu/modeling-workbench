@@ -95,15 +95,46 @@ def inventory(root):
     }
 
 
-def _case(path):
-    path = Path(path).resolve(strict=True)
-    data = _read(path)
-    if data.get("format") != "workbench.hero-export/1" or not re.fullmatch(
-        r"[a-z0-9]+(?:-[a-z0-9]+)*", data["slug"]
-    ):
+def _validate_outside_git(paths, label="The private pack"):
+    repo_root = Path(__file__).resolve().parents[1]
+    for p in paths:
+        if p.is_relative_to(repo_root) or any(
+            (parent / ".git").exists() for parent in (p, *p.parents)
+        ):
+            raise ValueError(f"{label} must be outside any Git working tree")
+
+
+def _validate_non_overlapping(writes, inputs):
+    for k, dest in writes.items():
+        if any((parent / ".git").exists() for parent in (dest, *dest.parents)):
+            raise ValueError(f"{k} must be outside Git")
+        for source_key, p in inputs.items():
+            if source_key in (k, "project"):
+                continue
+            if dest.is_relative_to(p) or p.is_relative_to(dest):
+                raise ValueError(f"{k} overlaps {source_key}")
+
+
+def _validate_common_fields(data):
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", data["slug"]):
         raise ValueError("Expected a hero-export case with a lowercase slug")
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_ -]*", data["name"]):
         raise ValueError("Invalid scene name")
+    for k in ("mass_kg", "radius_m"):
+        if not math.isfinite(data[k]) or data[k] <= 0:
+            raise ValueError(f"{k} must be finite and positive")
+    floor = float(data.get("morph_floor", 1e-6))
+    if not math.isfinite(floor) or not 0.0 <= floor <= 1e-4:
+        raise ValueError("morph_floor must lie between 0 and 1e-4 metres")
+    data["morph_floor"] = floor
+
+
+def _case(path):
+    path = Path(path).resolve(strict=True)
+    data = _read(path)
+    if data.get("format") != "workbench.hero-export/1":
+        raise ValueError("Expected a hero-export case with a lowercase slug")
+    _validate_common_fields(data)
     inputs = {
         k: (path.parent / data[k]).resolve(strict=True)
         for k in (
@@ -118,14 +149,21 @@ def _case(path):
             "consumer",
         )
     }
-    if bool(data.get("prep")) != bool(data.get("poncho")):
+    garment_ref = data.get("garment") or data.get("poncho")
+    if bool(data.get("prep")) != bool(garment_ref):
         raise ValueError(
             "Pass 4 preparation takes both a reference donor and a separate destination"
         )
-    if data.get("poncho"):
-        inputs["poncho"] = (path.parent / data["poncho"]).resolve(strict=True)
+    if garment_ref:
+        inputs["poncho"] = (path.parent / garment_ref).resolve(strict=True)
     for k in ("output", "cache", *(["prep"] if data.get("prep") else [])):
         inputs[k] = (path.parent / data[k]).resolve()
+    if data.get("target_dir"):
+        inputs["target_dir"] = (path.parent / data["target_dir"]).resolve()
+    if data.get("hero_inspect_exe"):
+        data["hero_inspect_exe"] = str(
+            (path.parent / data["hero_inspect_exe"]).resolve(strict=True)
+        )
     if data.get("dressed_model"):
         inputs["dressed_model"] = (path.parent / data["dressed_model"]).resolve(
             strict=True
@@ -139,7 +177,6 @@ def _case(path):
     project = inputs["project"]
     for k in (
         "locked",
-        "material_graph",
         "body_dna",
         "head_dna",
         "dcc",
@@ -149,27 +186,59 @@ def _case(path):
     ):
         if not inputs[k].is_relative_to(project) or inputs[k] == project:
             raise ValueError(f"{k} must be inside the private project")
-    output = inputs["output"]
-    if output.is_relative_to(Path(__file__).resolve().parents[1]) or any(
-        (p / ".git").exists()
-        for p in (project, *project.parents, output, *output.parents)
-    ):
-        raise ValueError("The private pack must be outside any Git working tree")
-    writes = {k: inputs[k] for k in ("output", "cache", "prep") if k in inputs}
-    for k, dest in writes.items():
-        if any((parent / ".git").exists() for parent in (dest, *dest.parents)):
-            raise ValueError(f"{k} must be outside Git")
-        for source_key, p in inputs.items():
-            if source_key in (k, "project"):
-                continue
-            if dest.is_relative_to(p) or p.is_relative_to(dest):
-                raise ValueError(f"{k} overlaps {source_key}")
-    for k in ("mass_kg", "radius_m"):
-        if not math.isfinite(data[k]) or data[k] <= 0:
-            raise ValueError(f"{k} must be finite and positive")
+    _validate_outside_git((project, inputs["output"], inputs["material_graph"]))
+    writes = {
+        k: inputs[k]
+        for k in ("output", "cache", "prep", "target_dir")
+        if k in inputs
+    }
+    _validate_non_overlapping(writes, inputs)
     for key in ("build_wrapper", "control_map"):
         if data.get(key):
             data[key] = str((path.parent / data[key]).resolve(strict=True))
+    return data, inputs
+
+
+def _arkit_case(path):
+    path = Path(path).resolve(strict=True)
+    data = _read(path)
+    if data.get("format") != "workbench.hero-arkit-export/1":
+        raise ValueError("Expected a workbench.hero-arkit-export/1 case")
+    _validate_common_fields(data)
+    inputs = {
+        k: (path.parent / data[k]).resolve(strict=True)
+        for k in ("project", "source_glb", "ict_license", "consumer")
+    }
+    for k in ("output", "cache"):
+        inputs[k] = (path.parent / data[k]).resolve()
+    if data.get("target_dir"):
+        inputs["target_dir"] = (path.parent / data["target_dir"]).resolve()
+    if data.get("hero_inspect_exe"):
+        data["hero_inspect_exe"] = str(
+            (path.parent / data["hero_inspect_exe"]).resolve(strict=True)
+        )
+    if data.get("build_wrapper"):
+        data["build_wrapper"] = str(
+            (path.parent / data["build_wrapper"]).resolve(strict=True)
+        )
+    project = inputs["project"]
+    for k in ("source_glb", "ict_license", "output"):
+        if not inputs[k].is_relative_to(project) or inputs[k] == project:
+            raise ValueError(f"{k} must be inside the private project")
+    _validate_outside_git((project, inputs["output"]))
+    writes = {k: inputs[k] for k in ("output", "cache", "target_dir") if k in inputs}
+    _validate_non_overlapping(writes, inputs)
+    roles = data.get(
+        "roles",
+        {
+            "hips": "mixamorig:Hips",
+            "neck": "mixamorig:Neck",
+            "head": "mixamorig:Head",
+        },
+    )
+    if not {"hips", "neck", "head"} <= set(roles):
+        raise ValueError("Rig roles must bind hips, neck and head")
+    data["roles"] = roles
     return data, inputs
 
 
@@ -196,6 +265,7 @@ def _declarations(root, case, body, common, head, controls_origin):
     name = case["slug"]
     actor = case["name"]
     model = f"../models/{name}-body.glb"
+    seam = case.get("seam", {"kind": "collar", "inside_mm": 2.0})
     write(
         root / "pack.json",
         {
@@ -238,7 +308,7 @@ def _declarations(root, case, body, common, head, controls_origin):
                 "joints": {j: j for j in common},
                 "followers": "parent",
                 "neck_split": {},
-                "seam": {"kind": "collar", "inside_mm": 2.0},
+                "seam": seam,
             },
         },
     )
@@ -264,8 +334,160 @@ def _declarations(root, case, body, common, head, controls_origin):
     )
 
 
+def _arkit_declarations(root, case, stats, ict_license_path):
+    import shutil
+
+    from .hero_arkit import ARKIT_52
+    from .hero_prep import write
+
+    name = case["slug"]
+    actor = case["name"]
+    model = f"../models/{name}.glb"
+    write(
+        root / "pack.json",
+        {
+            "format": "sandbox.pack/1",
+            "id": "hero-" + name,
+            "name": actor,
+            "version": "0.1.0",
+            "provenance": case.get("provenance", "ict-facekit-arkit"),
+            "requires": [{"id": "sandbox", "version": "^1.1"}],
+            "characters": [f"characters/{name}.character.json"],
+            "licenses": ["licenses/ICT-LICENSE.txt", "licenses/ART.md"],
+        },
+    )
+    write(
+        root / f"characters/{name}.character.json",
+        {
+            "format": "sandbox.character/1",
+            "name": actor,
+            "model": f"{model}#scene/{actor}",
+            "rig": f"../rigs/{name}.rig.json",
+            "face": f"../face/{name}.face.json",
+            "body": {
+                "height": stats["height"],
+                "eye_height": stats["eye_height"],
+                "radius": case["radius_m"],
+                "mass": case["mass_kg"],
+            },
+        },
+    )
+    write(
+        root / f"rigs/{name}.rig.json",
+        {
+            "format": "sandbox.rig/1",
+            "skeleton": f"{model}#skin/{actor}Rig",
+            "roles": dict(case["roles"]),
+            "reference_pose": "bind",
+            "forward": "+z",
+        },
+    )
+    write(
+        root / f"face/{name}.face.json",
+        {
+            "format": "bureau.face/1",
+            "space": "arkit",
+            "morph_floor": case["morph_floor"],
+            "channels": list(ARKIT_52),
+            "meshes": ["Head", "Mouth"],
+        },
+    )
+    dest = root / "licenses"
+    dest.mkdir()
+    shutil.copyfile(ict_license_path, dest / "ICT-LICENSE.txt")
+    (dest / "ART.md").write_text(
+        f"# Character art\n\n{actor}'s private ARKit-52 hero pack exported from local workbench source SHA-256 `{stats['source_sha256']}`.\n",
+        encoding="utf8",
+    )
+
+
+def export_arkit_hero(path, threads=2):
+    """Export an existing ARKit-52 hero GLB into a bureau.face/1 pack and run live Bureau admission."""
+    from . import hero_arkit, hero_inspection
+    from .hero_prep import write
+
+    if not 1 <= threads <= 8:
+        raise ValueError("Use between one and eight Blender CPU threads")
+    case, d = _arkit_case(path)
+    name = case["slug"]
+    actor = case["name"]
+    output = d["output"]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    d["cache"].mkdir(parents=True, exist_ok=True)
+    with (
+        FileLock(d["cache"] / ("publish-" + name + ".lock"), timeout=1),
+        TemporaryDirectory(dir=output.parent, prefix=f".{name}-export-") as directory,
+    ):
+        tmp = Path(directory)
+        root = tmp / "pack"
+        models = root / "models"
+        models.mkdir(parents=True)
+        prior_manifest = output / "reports/file-hashes.json"
+        if output.exists() and (
+            not prior_manifest.is_file() or inventory(output) != _read(prior_manifest)
+        ):
+            raise ValueError("Existing pack contains unowned or modified files")
+        model = models / (name + ".glb")
+        stats = hero_arkit.package(
+            d["source_glb"],
+            model,
+            scene=actor,
+            skin=actor + "Rig",
+            hair_joint=case["roles"]["head"],
+            part_map=case.get("part_map"),
+            material_responses=case.get("material_responses"),
+            scale_override=case.get("scale"),
+            threads=threads,
+        )
+        _arkit_declarations(root, case, stats, d["ict_license"])
+        receipt = hero_inspection.inspect(
+            d["consumer"],
+            d["cache"],
+            root,
+            model,
+            build_wrapper=case.get("build_wrapper"),
+            target_dir=d.get("target_dir"),
+            executable=case.get("hero_inspect_exe"),
+            require_raw_clean=True,
+        )
+        receipt["raw_example"] = receipt["raw_example"].replace(
+            str(model), model.relative_to(root).as_posix()
+        )
+        receipt["pack_open"] = receipt["pack_open"].replace(str(root), ".")
+        stats.update(
+            face_format="bureau.face/1",
+            floor_m=case["morph_floor"],
+            missing_dna_inputs=case.get("missing_dna_inputs", []),
+            wardrobe_status=case.get(
+                "wardrobe_status",
+                "pre-dna ARKit trial export; UE 5.8 MetaHuman head.dna/body.dna, artist hair cards/groom, and rigged outerwear pending",
+            ),
+        )
+        write(root / "reports/hero-inspect.json", receipt)
+        write(root / "reports/export.json", stats)
+        write(root / "reports/file-hashes.json", inventory(root))
+        previous = tmp / "previous"
+        if output.exists():
+            os.replace(output, previous)
+        try:
+            os.replace(root, output)
+        except OSError:
+            if previous.exists():
+                os.replace(previous, output)
+            raise
+    return {
+        "output": str(output),
+        "inspection": str(output / "reports/hero-inspect.json"),
+        "triangles": stats["total_triangles"],
+        "pack_open": receipt["pack_open"],
+        "globe_diameters_mm": stats["globe_diameters_mm"],
+    }
+
+
 def export_hero(path, threads=2):
     """Build beside the destination, admit with the live consumer, then publish atomically."""
+    if _read(Path(path).resolve(strict=True)).get("format") == "workbench.hero-arkit-export/1":
+        return export_arkit_hero(path, threads=threads)
     from . import (
         hero_inspection,
         hero_model,
@@ -334,7 +556,12 @@ def export_hero(path, threads=2):
         )
         readback = hero_model.inspect_model(model)
         if "dressed_model" in d:
-            readback = hero_model.dressed_model(d["dressed_model"], model, readback)
+            readback = hero_model.dressed_model(
+                d["dressed_model"],
+                model,
+                readback,
+                garment_parts=case.get("garment_parts"),
+            )
             stats["total_triangles"] = sum(readback["parts"].values())
         stats["readback"] = readback
         stats["border_vertices"] = native["border_vertices"]
@@ -375,6 +602,7 @@ def export_hero(path, threads=2):
             ctrl,
             origin,
             embedded,
+            morph_floor=case["morph_floor"],
         )
         stats["control_sources"] = len(ctrl["map"])
         stats["control_map_origin"] = origin
@@ -397,6 +625,8 @@ def export_hero(path, threads=2):
             root,
             model,
             build_wrapper=case.get("build_wrapper"),
+            target_dir=d.get("target_dir"),
+            executable=case.get("hero_inspect_exe"),
         )
         receipt["raw_example"] = receipt["raw_example"].replace(
             str(model), model.relative_to(root).as_posix()
@@ -407,7 +637,7 @@ def export_hero(path, threads=2):
             body_sha256=body_hash,
             scene_sha256=signed["scene"],
             model_sha256=fingerprint(model),
-            floor_m=1e-6,
+            floor_m=case["morph_floor"],
             wardrobe_status="dressed model supplied"
             if "dressed_model" in d
             else "native base body; garment assembly pending",
@@ -422,6 +652,7 @@ def export_hero(path, threads=2):
                 stats,
                 d["body_dna"],
                 d["head_dna"],
+                wardrobe=case.get("wardrobe"),
             )
         write(root / "reports/file-hashes.json", inventory(root))
         previous = tmp / "previous"
