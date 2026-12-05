@@ -300,6 +300,8 @@ def test_occluded_orientation_and_raster_adjoint():
 )
 def test_analytic_clearance_rejects_skull_ear_and_neck(obstacle):
     rest = scalp()
+    # This intentionally remote domain cannot supply native collision evidence.
+    rest.update(exterior_xyz=rest["xyz"] + 1, exterior_triangles=rest["triangles"])
     data = known_strands(rest)
     data["Guides"][0, -1] = obstacle
     with pytest.raises(ValueError, match="swept clearance"):
@@ -368,3 +370,83 @@ def test_overlapping_shells_retain_independent_guide_families():
         assert np.all(data["Guides_layer"][data[n + "_guides"]] == layer[:, None])
         for i, mesh in enumerate((bang, back)):
             assert Solid(mesh).contains(data[n][layer == i].reshape(-1, 3)).all()
+
+
+def test_calibrated_sculpt_registration_handles_recentered_studio_export():
+    from workbench.hair_author.clay_cage import register
+
+    target = np.array(list(np.ndindex(2, 2, 2)), dtype=float) * [0.06, 0.08, 0.1]
+    source = target * 12 + [2.0, -4.0, 3.0]
+    cameras, masks = {}, {}
+    for name, screen in (("front", 0), ("left", 1)):
+        matrix = np.eye(3)[[screen, 2]] * 1000
+        cameras[name] = {"projection": np.c_[matrix, [10, 10]]}
+        xy = target @ matrix.T + 10
+        mask = np.zeros((128, 128), dtype=bool)
+        right, bottom = np.rint(xy.max(0)).astype(int)
+        mask[10 : bottom + 1, 10 : right + 1] = True
+        masks[name] = mask
+    fitted, receipt = register(source, cameras, masks)
+    np.testing.assert_allclose(fitted, target, atol=1e-6)
+    assert receipt["scale"] == pytest.approx(1 / 12, abs=1e-6)
+
+
+def test_front_and_nape_follow_native_head_basis():
+    from workbench.hair_author.hair_shell import blue_roots
+
+    rng = np.random.default_rng(141)
+    pool = rng.random((300, 7))
+    for name, front in (("BabyHairFront", True), ("BabyHairBack", False)):
+        ids = blue_roots(pool, 20, 1, name, rng, anterior=(1, 0, 0))
+        assert np.all((pool[ids, 0] >= np.median(pool[:, 0])) == front)
+
+
+def test_carved_sculpt_becomes_closed_volume():
+    pytest.importorskip("skimage")
+    from workbench.hair_author.clay_cage import close_hair_volume
+    from workbench.hair_author.hair_shell import audited_solid
+
+    bust = slab(
+        np.linspace(-0.025, 0.025, 6),
+        np.linspace(-0.025, 0.025, 6),
+        lambda x, y: 0 * x + 0.025,
+        -0.025,
+    )
+    v, f, receipt = close_hair_volume(
+        bust.vertices, bust.faces, bust.vertices[:, 2] > 0, 0.002
+    )
+    mesh = audited_solid(MeshData("Sculpt", v, f))
+    assert mesh.contains(np.array([[0, 0, 0.012], [0, 0, -0.020]])).tolist() == [
+        True,
+        False,
+    ]
+    assert receipt["retained_voxels"] > 0
+
+
+def test_closed_domain_is_optional_but_requires_both_arrays():
+    from workbench.hair_author.hair_shell import domain_head
+
+    rest = scalp()
+    rest["exterior_xyz"] = rest["xyz"] + 1
+    with pytest.raises(ValueError, match="both exterior"):
+        domain_head(rest)
+    rest["exterior_triangles"] = rest["triangles"]
+    solid = domain_head(rest)
+    assert solid.contains(np.array([[1, 1, 0.99], [0, 0, -0.01]])).tolist() == [
+        True,
+        False,
+    ]
+
+
+def test_resampled_chord_stops_before_concave_exit():
+    from workbench.hair_author.hair_shell import stop_at_shell_exit
+
+    mesh = parted()
+    solid = Solid(mesh)
+    endpoints = np.array([[-0.02, 0, 0.016], [0.02, 0, 0.016]], dtype="f4")
+    assert solid.contains(endpoints).all()
+    curve = endpoints[None].copy()
+    assert stop_at_shell_exit(curve, solid) == 1
+    assert not strand_binding.contacts(curve, mesh.vertices, mesh.faces).any()
+    np.testing.assert_array_equal(curve[0, 0], endpoints[0])
+    assert curve[0, 0, 0] < curve[0, 1, 0] < 0

@@ -263,6 +263,75 @@ def audited_solid(mesh):
     return Solid(mesh)
 
 
+def closed_isosurface(occupied, origin, pitch):
+    """Extract the outward isosurface of the principal connected occupied region."""
+    from skimage.measure import marching_cubes
+
+    # A sub-voxel Gaussian regularizes the isosurface at touching cells. Keep
+    # disconnected scan debris out of the registered principal layer.
+    smooth = ndimage.gaussian_filter(occupied.astype("f4"), 0.8)
+    labels, count = ndimage.label(smooth > 0.5)
+    if not count:
+        raise ValueError("No occupied volume at this voxel pitch")
+    sizes = np.bincount(labels.ravel())[1:]
+    largest = np.argmax(sizes) + 1
+    smooth[(labels != largest) & (labels != 0)] = 0
+    occupied = labels == largest
+    cavities = ndimage.binary_fill_holes(occupied) & ~occupied
+    smooth[cavities] = 1
+    # Keep isovertex feet clear of lattice corners. At metric scale tiny
+    # corner slivers otherwise collapse under the interchange weld tolerance.
+    smooth = np.where(smooth > 0.5, np.maximum(smooth, 0.52), np.minimum(smooth, 0.48))
+    v, t, _, _ = marching_cubes(
+        smooth, 0.5, spacing=(pitch,) * 3, allow_degenerate=False
+    )
+    v = (v + origin).astype("f4")
+    a, b, c = v[t].transpose(1, 0, 2)
+    if np.einsum("ij,ij->", a, np.cross(b, c)) < 0:
+        t = t[:, ::-1].copy()
+    return (
+        v,
+        t,
+        {
+            "pitch_m": pitch,
+            "grid": list(map(int, occupied.shape)),
+            "components": int(count),
+            "retained_voxels": int(sizes.max()),
+            "omitted_voxels": int(sizes.sum() - sizes.max()),
+        },
+    )
+
+
+def prepare_head_exterior(rest, pitch):
+    """Build a neutral solver domain while preserving native face IDs for clearance."""
+    if not np.isfinite(pitch) or pitch <= 0:
+        raise ValueError("Exterior pitch must be positive")
+    mesh = collision_mesh(rest)
+    origin = mesh.vertices.min(0) - 3 * pitch
+    shape = np.ceil(np.ptp(mesh.vertices, axis=0) / pitch).astype(int) + 7
+    if np.prod(shape) > 32_000_000:
+        raise ValueError("Exterior pitch exceeds the CPU grid budget")
+    mask = voxelize(Solid(mesh), origin, pitch, tuple(shape))
+    # A native open neck can see an outward first hit from below the body.
+    # End the volume at the lowest measured section and keep a background collar.
+    for axis in range(3):
+        np.swapaxes(mask, 0, axis)[:3] = False
+        np.swapaxes(mask, 0, axis)[-3:] = False
+    return closed_isosurface(mask, origin, pitch)
+
+
+def domain_head(rest):
+    """Use an audited solver surface; all physical checks keep native triangle order."""
+    keys = {"exterior_xyz", "exterior_triangles"}
+    if keys.intersection(rest):
+        if not keys.issubset(rest):
+            raise ValueError("Supply both exterior vertices and faces")
+        return audited_solid(
+            MeshData("Head exterior", rest["exterior_xyz"], rest["exterior_triangles"])
+        )
+    return audited_solid(collision_mesh(rest))
+
+
 def clearance_probe():
     return strand_clearance.Probe(
         Path(tempfile.gettempdir()) / "workbench-strand-probe"
@@ -292,7 +361,7 @@ def certify(data, rest, *, repair):
     return counts
 
 
-def root_candidates(rest, mask, shell, flow, count, rng):
+def root_candidates(rest, mask, shell, head, flow, count, rng):
     tri = rest["xyz"][rest["triangles"]]
     normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
     region = (tri.max(1) >= shell.v.min(0)).all(1) & (tri.min(1) <= shell.v.max(0)).all(
@@ -323,7 +392,10 @@ def root_candidates(rest, mask, shell, flow, count, rng):
         host, bar = sample_faces(area, batch, rng)
         p = np.einsum("ni,nij->nj", bar, tri[host])
         n = unit(normal[host])
-        valid = shell.contains(p) & shell.contains(p + n * 0.00015)
+        launch = 0.65 * flow.pitch
+        hit, _, to_shell = shell.ray(p, n)
+        valid = shell.contains(p) & (hit >= 0) & (to_shell > launch + 2e-6)
+        valid &= ~head.contains(p + n * launch)
         p, n = p[valid], n[valid]
         depth = flow.sample(flow.depth, p)
         if rim_tree is not None:
@@ -336,13 +408,13 @@ def root_candidates(rest, mask, shell, flow, count, rng):
     return np.vstack(pool), area.sum() * accepted / (2 * draws)
 
 
-def blue_roots(pool, count, area, name, rng):
+def blue_roots(pool, count, area, name, rng, anterior=(0, -1, 0)):
     """Random sequential inhibition on area-uniform proposals."""
     feather = pool[:, 6]
     weight = 0.12 + 0.88 * feather
     if name.startswith("Baby"):
-        y = pool[:, 1]
-        front = y <= np.median(y)
+        coordinate = pool[:, :3] @ anterior
+        front = coordinate >= np.median(coordinate)
         weight = (1.05 - feather) * (front if name.endswith("Front") else ~front)
     order = np.argsort(
         -np.log(rng.uniform(1e-12, 1, len(pool))) / np.maximum(weight, 1e-30)
@@ -372,12 +444,12 @@ def trace(flow, head, samples, steps, rng, name, guides=None):
     step = flow.pitch * 0.65
     _, _, thickness = flow.shell.ray(points, normals)
     depth = np.minimum(thickness * rng.uniform(0.12, 0.92, len(points)), 12 * step)
-    path = [points.copy()]
+    path = [points.copy(), points + normals * step]
     length = np.ptp(flow.shell.v, axis=0)
     limit = np.linalg.norm(length) * (0.35 + 1.4 * feather)
     if name.startswith("Baby"):
         limit *= rng.uniform(0.06, 0.18, len(points))
-    moved = np.zeros(len(points))
+    moved = np.full(len(points), step)
     live = np.ones(len(points), bool)
     if guides is not None:
         nearest = cKDTree(guides[:, 0]).query(points)[1]
@@ -418,6 +490,45 @@ def trace(flow, head, samples, steps, rng, name, guides=None):
     return np.stack([resample(p, steps) for p in paths]).astype("f4")
 
 
+def stop_at_shell_exit(strands, shell):
+    """Clip the first exiting chord, including chords spanning a concave fold."""
+    trimmed = 0
+    for start in range(0, len(strands), 1024):
+        batch = strands[start : start + 1024]
+        rows = np.arange(len(batch))
+        for _ in range(batch.shape[1]):
+            p = batch[rows]
+            edge = np.diff(p, axis=1)
+            length = np.linalg.norm(edge, axis=2)
+            direction = unit(edge)
+            origin = p[:, :-1].reshape(-1, 3)
+            rays = direction.reshape(-1, 3)
+            # Match both the boundary ray and the deployment intersection probe.
+            # At grazing incidence a float32 origin offset changes the first hit.
+            hit, _, distance = shell.ray(origin, rays)
+            shifted_hit, _, shifted = shell.ray(origin + rays * 1e-6, rays)
+            distance = np.minimum(
+                np.where(hit >= 0, distance, np.inf),
+                np.where(shifted_hit >= 0, shifted + 1e-6, np.inf),
+            ).reshape(length.shape)
+            outside = distance < length
+            affected = np.flatnonzero(outside.any(1))
+            if not len(affected):
+                break
+            rows = rows[affected]
+            trimmed += len(rows)
+            exits = outside[affected].argmax(1)
+            for row, curve, col in zip(rows, affected, exits, strict=True):
+                tip = p[curve, col] + direction[curve, col] * max(
+                    0, distance[curve, col] - 2e-6
+                )
+                prefix = np.vstack((p[curve, : col + 1], tip))
+                batch[row] = resample(prefix, batch.shape[1])
+        else:
+            raise ValueError("Unable to retain an interior shell prefix")
+    return trimmed
+
+
 def welded(mesh):
     ids = weld_vertex_positions(mesh.vertices)
     first = np.unique(ids, return_index=True)[1]
@@ -447,9 +558,15 @@ def from_shell(
         raise ValueError(
             "Need a positive budget per layer, three guides and 16–32 samples"
         )
-    head_mesh = collision_mesh(rest)
+    anterior = np.asarray(rest.get("anterior", (0, -1, 0)), dtype=float)
+    if (
+        anterior.shape != (3,)
+        or not np.isfinite(anterior).all()
+        or np.linalg.norm(anterior) == 0
+    ):
+        raise ValueError("anterior must be a finite nonzero rest-frame direction")
     # Audit each solid separately: the overlap of shell and scalp is intentional.
-    head = audited_solid(head_mesh)
+    head = domain_head(rest)
     centres = rest["xyz"][rest["triangles"][mask]].mean(1)
     rng = np.random.default_rng(seed)
     layers = []
@@ -458,7 +575,7 @@ def from_shell(
         shell = audited_solid(mesh)
         flow = FlowVolume(shell, head, centres, resolution)
         pool, area = root_candidates(
-            rest, mask, shell, flow, max(1024, 5 * max(counts)), rng
+            rest, mask, shell, head, flow, max(1024, 5 * max(counts)), rng
         )
         layers.append((flow, pool, area))
     weights = [layer[2] for layer in layers]
@@ -470,7 +587,7 @@ def from_shell(
     for layer, (flow, pool, area) in enumerate(layers):
         guides = None
         for name in ("Guides", *GROUPS[:-1]):
-            selected = blue_roots(pool, budgets[name][layer], area, name, rng)
+            selected = blue_roots(pool, budgets[name][layer], area, name, rng, anterior)
             roots = pool[selected]
             pool = np.delete(pool, selected, axis=0)
             strands = np.concatenate(
@@ -502,16 +619,22 @@ def from_shell(
             data[name + "_lock"] = layer_id
             data[name + "_subclump"] = np.zeros_like(layer_id)
         data.update(guide_bindings(data))
+    trims = {}
     for name in GROUPS:
+        trims[name] = 0
         for strands, (flow, _, _) in zip(
             np.split(data[name], np.cumsum(budgets[name])[:-1]), layers, strict=True
         ):
+            trims[name] += stop_at_shell_exit(strands, flow.shell)
             if (
                 not flow.shell.contains(strands.reshape(-1, 3)).all()
                 or strand_binding.contacts(strands, flow.shell.v, flow.shell.t).any()
             ):
                 raise ValueError("A cleared shaft left its assigned shell")
+    if any(trims.values()):
+        clearance = certify(data, rest, repair=False)
     return data, {
+        "exit_clips": trims,
         "layers": [flow.stats for flow, _, _ in layers],
         "clearance": clearance,
     }

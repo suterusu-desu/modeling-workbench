@@ -9,14 +9,13 @@ from scipy.spatial import cKDTree
 
 from ..strand_binding import GROUPS, rooted, unit
 from .hair_shell import (
-    audited_solid,
     certify,
-    collision_mesh,
+    domain_head,
     grid_for,
     sample_grid,
     voxelize,
 )
-from .projection import project
+from .projection import Mesh, project
 
 VIEWS = ("front", "back", "left", "right")
 
@@ -279,7 +278,8 @@ def refine(data, rest, views, *, grid_size=5, iterations=35, seconds=120):
         )
     start = monotonic()
     layout = Layout(data)
-    head = audited_solid(collision_mesh(rest))
+    head = domain_head(rest)
+    occluder = Mesh(rest["xyz"], rest["triangles"])
     cameras = []
     for name in VIEWS:
         view = views[name]
@@ -300,7 +300,7 @@ def refine(data, rest, views, *, grid_size=5, iterations=35, seconds=120):
             or conf.max() > 1
         ):
             raise ValueError(f"Invalid observations for {name}")
-        cameras.append(Splatter(view["camera"], mask.shape, head))
+        cameras.append(Splatter(view["camera"], mask.shape, occluder))
     f, b, l, r = (cam.toward for cam in cameras)
     if f @ b > -0.9 or l @ r > -0.9 or abs(f @ l) > 0.3:
         raise ValueError("Expected opposite front/back and left/right camera pairs")

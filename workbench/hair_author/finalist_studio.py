@@ -182,7 +182,7 @@ def render(
     camera_set=None,
     crop=None,
     denoiser=None,
-    sample_count=384,
+    sample_count=None,
     seed=None,
     scalp_groups=None,
 ):
@@ -231,9 +231,10 @@ def render(
         scene.cycles.samples = 128
     tree, skin = shade_head(head, root)
     if damp and not eye_probe:
+        from mathutils import Vector
+
         from ..metahuman.portrait_polish import posed_lid_shadow, smooth
         from ..metahuman.scan_portraits import point_attribute
-        from mathutils import Vector
 
         def pigment(obj, shader, attr_name, values, color, *, multiply=True):
             point_attribute(obj, attr_name, values)
@@ -588,12 +589,14 @@ def render(
             scene.cycles.denoiser = "OPTIX"
             scene.cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
             scene.cycles.filter_width = 0.75
+            scene.cycles.samples = 384
+            scene.cycles.adaptive_threshold = 0.003
+        if sample_count is not None:
             if sample_count < 1:
                 raise ValueError("Positive sample count required")
-            if seed is not None:
-                scene.cycles.seed = seed
             scene.cycles.samples = sample_count
-            scene.cycles.adaptive_threshold = 0.003
+        if seed is not None:
+            scene.cycles.seed = seed
         if preview:
             scene.render.resolution_percentage = 45
             scene.cycles.samples = 12

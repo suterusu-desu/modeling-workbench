@@ -32,7 +32,22 @@ def register(points, cameras, masks):
     axes = np.array(axes)
     target = np.array(observed) - offsets
     # Re-estimate the active support vertices after each similarity update.
-    state = np.zeros(7)
+    # Studio exports can use a different origin and unit scale for each generation.
+    # For a fixed orientation, h(sX + t, a) = s h(X, a) + a.t is linear.
+    centre = sample.mean(0)
+    sample = sample - centre
+    supports = np.max(sample @ axes.T, axis=0)
+    seed, _, rank, _ = np.linalg.lstsq(
+        np.column_stack((supports, axes)), target, rcond=None
+    )
+    if rank < 4 or seed[0] <= 0:
+        raise ValueError(
+            "Turnaround silhouettes do not determine a positive metric similarity"
+        )
+    state = np.r_[np.zeros(3), np.log(seed[0]), seed[1:]]
+    extent = np.linalg.norm(np.ptp(sample, axis=0)) * seed[0]
+    radius = np.r_[[0.20] * 3, 0.35, [extent * 0.4] * 3]
+    bounds = (state - radius, state + radius)
 
     def transform(p, q):
         return Rotation.from_rotvec(q[:3]).apply(p) * np.exp(q[3]) + q[4:]
@@ -48,10 +63,7 @@ def register(points, cameras, masks):
             residual,
             state,
             args=(sample[extreme],),
-            bounds=(
-                [-0.20] * 3 + [-0.35] + [-0.09] * 3,
-                [0.20] * 3 + [0.35] + [0.09] * 3,
-            ),
+            bounds=bounds,
             loss="soft_l1",
             f_scale=5.0,
         )
@@ -59,17 +71,100 @@ def register(points, cameras, masks):
         state = fitted.x
         if change < 1e-5:
             break
-    return transform(points, state).astype("f4"), {
+    translation = state[4:] - Rotation.from_rotvec(state[:3]).apply(centre) * np.exp(
+        state[3]
+    )
+    return transform(points - centre, state).astype("f4"), {
         "rotation_vector": state[:3].tolist(),
         "scale": float(np.exp(state[3])),
-        "translation_m": state[4:].tolist(),
+        "translation_m": translation.tolist(),
         "support_errors_px": (
             np.max(transform(sample, state) @ axes.T, axis=0) - target
         ).tolist(),
     }
 
 
-def extract(root, floor, camera_file, prior):
+def register_turnaround(points, triangles, cameras, masks):
+    """Resolve Studio's yaw from visible relief in the four calibrated hair mattes."""
+    names = ("front", "back", "left", "right")
+    scores = []
+    best = None
+    for degrees in range(0, 360, 45):
+        turn = Rotation.from_euler("z", degrees, degrees=True)
+        fitted, receipt = register(turn.apply(points), cameras, masks)
+        mesh = Mesh(fitted, triangles)
+        tri = fitted[triangles]
+        norm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        norm /= np.maximum(1e-12, np.linalg.norm(norm, axis=1, keepdims=True))
+        per_view = {}
+        for name in names:
+            ids, _ = raster_small(mesh, cameras[name], 0.20)
+            valid = ids >= 0
+            normals = norm[ids]
+            normals[~valid] = 0
+            # Curved locks have local relief, while the untextured mannequin is smooth.
+            relief = np.linalg.norm(
+                normals - cv2.GaussianBlur(normals, (0, 0), 1.6), axis=2
+            )
+            relief = cv2.GaussianBlur(np.minimum(relief, 1), (0, 0), 1.5)
+            mask = cv2.resize(
+                masks[name].astype("f4"), ids.shape[::-1], interpolation=cv2.INTER_AREA
+            )
+            roi = valid | (mask > 0.5)
+            a, b = relief[roi], mask[roi]
+            a, b = a - a.mean(), b - b.mean()
+            per_view[name] = float(
+                a @ b / max(1e-10, np.linalg.norm(a) * np.linalg.norm(b))
+            )
+        score = float(np.mean(list(per_view.values())))
+        scores.append(
+            {"initial_yaw_deg": degrees, "correlation": per_view, "mean": score}
+        )
+        if best is None or score > best[0]:
+            combined = Rotation.from_rotvec(receipt["rotation_vector"]) * turn
+            receipt["rotation_vector"] = combined.as_rotvec().tolist()
+            receipt["initial_yaw_deg"] = degrees
+            best = score, fitted, receipt
+    best[2]["yaw_search"] = scores
+    return best[1], best[2]
+
+
+def close_hair_volume(xyz, triangles, hair_vertices, pitch):
+    """Partition the filled sculpt at the equidistance surface of hair and skin.
+
+    The labelled outer triangles carry the measured hairstyle. Extending their
+    labels inward closes the unobserved cut through the mannequin and gives
+    scalp follicles a genuine overlap volume. Return only the connected mass.
+    """
+
+    from ..mesh_untangle import MeshData
+    from .hair_shell import Solid, closed_isosurface, voxelize
+
+    if (
+        not np.isfinite(pitch)
+        or pitch <= 0
+        or not hair_vertices.any()
+        or hair_vertices.all()
+    ):
+        raise ValueError("Need positive voxel pitch and both hair and skin labels")
+    origin = xyz.min(0) - 3 * pitch
+    shape = tuple(np.ceil(np.ptp(xyz, axis=0) / pitch).astype(int) + 7)
+    if np.prod(shape) > 32_000_000:
+        raise ValueError("Requested pitch exceeds the closed-volume CPU grid budget")
+    solid = Solid(MeshData("Sculpt", xyz, triangles))
+    inside = voxelize(solid, origin, pitch, shape)
+    trees = [cKDTree(xyz[label]) for label in (hair_vertices, ~hair_vertices)]
+    active = np.flatnonzero(inside)
+    hair = np.zeros(shape, dtype=bool)
+    for batch in np.array_split(active, max(1, int(np.ceil(len(active) / 65536)))):
+        points = origin + pitch * np.array(np.unravel_index(batch, shape)).T
+        hair.flat[batch] = (
+            trees[0].query(points, workers=4)[0] < trees[1].query(points, workers=4)[0]
+        )
+    return closed_isosurface(hair, origin, pitch)
+
+
+def extract(root, floor, camera_file, prior, *, search_yaw=False, volume_pitch=None):
     root, floor, prior = map(Path, (root, floor, prior))
     folder = root / "cage/carved"
     refs = folder / "refs"
@@ -91,7 +186,11 @@ def extract(root, floor, camera_file, prior):
         ):
             raise ValueError("Source photo changed")
     xyz, _, tri = scan(native, packs.read(floor / "input/export.json")["frame"])
-    xyz, fit = register(xyz, cams, masks)
+    xyz, fit = (
+        register_turnaround(xyz, tri, cams, masks)
+        if search_yaw
+        else register(xyz, cams, masks)
+    )
     mesh = Mesh(xyz, tri)
     yes = np.zeros(len(xyz), "f4")
     no = yes.copy()
@@ -117,6 +216,11 @@ def extract(root, floor, camera_file, prior):
     for batch in np.array_split(hidden, max(1, len(hidden) // 70000)):
         dist, idx = bank.query(xyz[batch], workers=6)
         labels[batch] = (dist < 0.013) & labels[known][::3][idx]
+    if volume_pitch is not None:
+        solid_v, solid_t, receipt = close_hair_volume(xyz, tri, labels, volume_pitch)
+        np.savez(root / "closed-shell.npz", xyz=solid_v, triangles=solid_t)
+        shell_glb(root / "closed-shell.glb", solid_v, solid_t)
+        packs.write(root / "volume.json", receipt)
     kept = tri[np.all(labels[tri], axis=1)]
     ids, indices = np.unique(kept, return_inverse=True)
     v, t = xyz[ids], indices.reshape(-1, 3).astype("i4")
