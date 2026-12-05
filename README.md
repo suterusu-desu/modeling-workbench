@@ -11,7 +11,8 @@ Each project lives in its own private directory outside this repository. Art, re
 | **Ingest & review** | Import GLB/FBX into isolated headless Blender, measure actual topology/UVs/materials/rig weights, and inspect candidates side-by-side in a local browser board (`workbench review`). |
 | **Turnarounds & assembly** | Manage multi-view reference packs, slot-based `body` / `head` / `garment` candidates, proportion fitting, pose captures, overlays, and mesh-intersection checks. |
 | **Realistic human faces** | Evaluate MetaHuman head DNA via MIT OpenRigLogic, bake 4K PBR maps, and verify gaze, blink closure, wrinkles, and dialogue motion (`workbench/metahuman/`). |
-| **Realistic scalp and facial hair** | Import artist-authored cards and grooms, shape them on a private actor, verify five poses, and deploy card meshes and bound strands with `workbench hero-hair`. |
+| **Sculpted scalp hair** | Trace follicles through an aligned shell with `workbench hair-from-shell`, fit four calibrated views with `workbench hair-refine-4view`, and export validated `bureau.groom/1` strands. |
+| **Imported scalp and facial hair** | Import artist-authored cards and grooms, shape them on a private actor, verify five poses, and deploy card meshes and bound strands with `workbench hero-hair`. |
 | **Authoring skills** | Bundled MIT workflows for `image-to-sculpt`, `image-to-lowpoly`, `blockout-to-real`, and `multiview-to-real` (`workbench skill`). |
 | **MCP server** | Workspace-bound stdio server exposing inspection, editing, and skill tools to local agents (`workbench-mcp`). |
 

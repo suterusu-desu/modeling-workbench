@@ -201,3 +201,151 @@ def run(root, stage, case=DEFAULT_CASE, operation=None):
         else:
             raise ValueError(f"Unknown hair authoring stage {stage}")
     return {"stage": stage, "folder": str(folder)}
+
+
+def add_shell_cli(commands):
+    for name in ("hair-from-shell", "hair-refine-4view"):
+        p = commands.add_parser(
+            name,
+            help={
+                "hair-from-shell": "Trace a bound groom inside aligned sculpted hair layers on CPU",
+                "hair-refine-4view": "Fit a bound groom to four calibrated views on CPU",
+            }[name],
+        )
+        p.add_argument("rest", type=Path, help="Native Z-up metre head NPZ")
+        p.add_argument(
+            "config", type=Path, help="Existing strand_lss export configuration JSON"
+        )
+        p.add_argument("output", type=Path, help="New output directory")
+        if name == "hair-from-shell":
+            p.add_argument(
+                "shells",
+                type=Path,
+                nargs="+",
+                help="Aligned closed shell layer(s), NPZ, OBJ or GLB",
+            )
+            p.add_argument("--resolution", type=int, default=96)
+            p.add_argument(
+                "--counts", type=int, nargs=4, default=(50000, 1000, 1000, 1500)
+            )
+            p.add_argument("--points", type=int, default=24)
+            p.add_argument("--seed", type=int, default=715)
+        else:
+            p.add_argument("groom", type=Path, help="Source bound.npz")
+            p.add_argument("views", type=Path, help="Calibrated four-view JSON packet")
+            p.add_argument("--seconds", type=float, default=120)
+            p.add_argument("--iterations", type=int, default=35)
+            p.add_argument("--grid-size", type=int, default=5)
+
+
+def load_shell(path):
+    import numpy as np
+
+    from ..mesh_untangle import MeshData, load_mesh_file
+
+    if path.suffix.lower() == ".npz":
+        with np.load(path) as src:
+            return MeshData("Shell", src["xyz"], src["triangles"])
+    parts = load_mesh_file(path)
+    if len(parts) != 1:
+        raise ValueError("Supply one aligned shell mesh per layer")
+    mesh = parts[0]
+    xyz = mesh.vertices
+    if path.suffix.lower() == ".glb":
+        xyz = xyz[:, [0, 2, 1]] * [1, -1, 1]
+    return MeshData("Shell", xyz, mesh.faces)
+
+
+def read_observations(path):
+    import numpy as np
+    from PIL import Image
+
+    from .fields import gabor_field
+    from .hair_refine_4view import VIEWS
+
+    views = json.loads(path.read_text(encoding="utf8"))
+    if set(views) != set(VIEWS):
+        raise ValueError("Expected front, back, left and right observations")
+    observations = {}
+    for name, item in views.items():
+        with Image.open(path.parent / item["alpha"]) as image:
+            alpha = np.asarray(image.convert("L"), dtype=float) / 255
+        if "field" in item:
+            with np.load(path.parent / item["field"]) as field:
+                angle, confidence = field["angle"], field["confidence"]
+        else:
+            with Image.open(path.parent / item["rgb"]) as image:
+                rgb = np.asarray(image.convert("RGB"))
+            if rgb.shape[:2] != alpha.shape or not np.any(alpha > 0):
+                raise ValueError(
+                    f"RGB and nonempty alpha must share a pixel grid in {name}"
+                )
+            angle, confidence = gabor_field(rgb, alpha > 0, item["head_width_px"])
+        observations[name] = {
+            "camera": item["camera"],
+            "alpha": alpha,
+            "confidence": confidence,
+            "axial": np.stack((np.cos(2 * angle), np.sin(2 * angle)), axis=-1),
+        }
+    return observations
+
+
+def run_shell_cli(args):
+    from tempfile import TemporaryDirectory
+
+    import numpy as np
+
+    from .. import strand_lss, strand_validate
+    from ..strand_binding import GROUPS
+    from .hair_refine_4view import refine
+    from .hair_shell import from_shell
+
+    dest = args.output.resolve()
+    if dest.exists():
+        raise ValueError("Choose a new groom output directory")
+    config = json.loads(args.config.read_text(encoding="utf8"))
+    with np.load(args.rest) as source:
+        rest = dict(source)
+    if args.cmd == "hair-from-shell":
+        data, receipt = from_shell(
+            rest,
+            [load_shell(p) for p in args.shells],
+            counts=args.counts,
+            resolution=args.resolution,
+            points=args.points,
+            seed=args.seed,
+        )
+    else:
+        with np.load(args.groom) as source:
+            data, receipt = refine(
+                dict(source),
+                rest,
+                read_observations(args.views),
+                grid_size=args.grid_size,
+                iterations=args.iterations,
+                seconds=args.seconds,
+            )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=dest.parent) as tmp:
+        arm = Path(tmp) / "groom"
+        arm.mkdir()
+        np.savez(arm / "bound.npz", **data)
+        bindings = None
+        if any(
+            n + "_guides" in data or n + "_guide_weights" in data for n in GROUPS[:-1]
+        ):
+            bindings = {
+                n: (data[n + "_guides"], data[n + "_guide_weights"])
+                for n in GROUPS[:-1]
+            }
+            config.setdefault(
+                "guideInterpolation", "authored rest guide indices and weights"
+            )
+        strand_lss.export(arm, rest, config, bindings=bindings)
+        layers = GROUPS[:-1] if "physicalLayers" in config else None
+        checked = strand_validate.validate(
+            arm, rest, patch_layers=layers, expected_guides=bindings
+        )
+        strand_lss.json_file(arm / "authoring.json", receipt)
+        arm.rename(dest)
+    return {"output": str(dest), "validation": checked}

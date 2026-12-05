@@ -74,6 +74,15 @@ def sample_uv(image, uv):
     return map_coordinates(image, xy, order=1, mode="nearest")
 
 
+def sample_faces(area, count, rng):
+    """Draw uniform-area barycentric points from weighted triangles."""
+    host = rng.choice(len(area), count, p=area / area.sum())
+    a, b = rng.random((2, count))
+    r = np.sqrt(a)
+    bary = np.stack([1 - r, r * (1 - b), r * b], axis=1)
+    return host, bary
+
+
 class Follicles:
     """Area-weighted scalp triangle samples with exact barycentrics, independent of UV texel area."""
 
@@ -94,10 +103,7 @@ class Follicles:
         )
         if area.sum() <= 0:
             raise ValueError("The hairline atlas has no occupied scalp triangles")
-        host = rng.choice(len(tri), count, p=area / area.sum())
-        a, b = rng.random((2, count))
-        r = np.sqrt(a)
-        bary = np.stack([1 - r, r * (1 - b), r * b], axis=1)
+        host, bary = sample_faces(area, count, rng)
         root_uv = np.einsum("ni,nij->nj", bary, uv[host])
         weight = sample_uv(density, root_uv)
         valid = np.flatnonzero(weight > 0.01)

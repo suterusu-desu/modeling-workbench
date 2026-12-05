@@ -1,0 +1,466 @@
+"""Weight-free four-camera inverse rendering on CPU. Image coordinates are pixel centres."""
+
+from time import monotonic
+
+import numpy as np
+from scipy import ndimage, sparse
+from scipy.optimize import minimize
+from scipy.spatial import cKDTree
+
+from ..strand_binding import GROUPS, rooted, unit
+from .hair_shell import (
+    audited_solid,
+    certify,
+    collision_mesh,
+    grid_for,
+    sample_grid,
+    voxelize,
+)
+from .projection import project
+
+VIEWS = ("front", "back", "left", "right")
+
+
+class Splatter:
+    """Integrate segment opacity and depth-weighted shaft direction in each pixel."""
+
+    def __init__(self, camera, shape, head):
+        self.camera = camera
+        self.shape = shape
+        self.matrix = np.asarray(camera["projection"], dtype=float)
+        self.toward = np.asarray(camera["toward_camera"], dtype=float)
+        if self.matrix.shape != (2, 4) or self.toward.shape != (3,):
+            raise ValueError(
+                "Expected a 2x4 orthographic projection and a view direction"
+            )
+        if (
+            not np.isfinite(self.matrix).all()
+            or np.linalg.matrix_rank(self.matrix[:, :3]) != 2
+            or not np.isclose(np.linalg.norm(self.toward), 1)
+            or not np.allclose(unit(self.matrix[:, :3]) @ self.toward, 0, atol=1e-5)
+        ):
+            raise ValueError("Invalid orthographic calibration")
+        self.head_z = head.raster(camera, (0, 0, shape[1], shape[0]))[1].ravel()
+        self.depth_band = 0.5 / np.linalg.norm(self.matrix[:, :3], axis=1).max()
+
+    def fragments(self, uv, depth, ends, zbuffer=None):
+        """Bilinear footprint and soft nearest-depth weights for the visible orientation."""
+        height, width = self.shape
+        for start in range(0, len(ends), 8192):
+            first = ends[start : start + 8192]
+            delta = uv[first + 1] - uv[first]
+            length = np.linalg.norm(delta, axis=1)
+            count = np.maximum(1, np.ceil(length * 1.5).astype(int))
+            if count.max(initial=0) > 4 * max(self.shape):
+                raise ValueError(
+                    "Projected segment exceeds the calibrated image extent"
+                )
+            local = np.repeat(np.arange(len(first)), count)
+            along = (
+                np.arange(len(local)) - np.repeat(count.cumsum() - count, count) + 0.5
+            ) / count[local]
+            seg = first[local]
+            xy = uv[seg] + along[:, None] * delta[local]
+            z = depth[seg] + along * (depth[seg + 1] - depth[seg])
+            cell = np.floor(xy).astype(int)
+            frac = xy - cell
+            for ox, oy in ((0, 0), (0, 1), (1, 0), (1, 1)):
+                x, y = cell[:, 0] + ox, cell[:, 1] + oy
+                index = np.clip(y * width + x, 0, width * height - 1)
+                fx = frac[:, 0] if ox else 1 - frac[:, 0]
+                fy = frac[:, 1] if oy else 1 - frac[:, 1]
+                weight = fx * fy
+                keep = (
+                    (x >= 0)
+                    & (x < width)
+                    & (y >= 0)
+                    & (y < height)
+                    & (weight > 1e-10)
+                    & (length[local] > 1e-7)
+                    & (z >= self.head_z[index] - 1e-6)
+                )
+                if zbuffer is None:
+                    yield index[keep], z[keep]
+                    continue
+                visibility = np.exp(
+                    np.minimum(0, (z[keep] - zbuffer[index[keep]]) / self.depth_band)
+                )
+                row = local[keep]
+                derivative = np.column_stack(
+                    ((2 * ox - 1) * fy[keep], (2 * oy - 1) * fx[keep])
+                )
+                tangent = delta[row] / length[row, None]
+                tx, ty = tangent.T
+                axial = np.column_stack((tx * tx - ty * ty, 2 * tx * ty))
+                yield (
+                    index[keep],
+                    seg[keep],
+                    along[keep],
+                    weight[keep],
+                    derivative,
+                    length[row],
+                    count[row],
+                    tangent,
+                    axial,
+                    visibility,
+                )
+
+    def forward(self, xyz, ends):
+        uv = project(self.camera, xyz)
+        depth = xyz @ self.toward
+        zbuffer = np.full(self.head_z.shape, -np.inf)
+        for pix, z in self.fragments(uv, depth, ends):
+            np.maximum.at(zbuffer, pix, z)
+        accum = np.zeros((len(zbuffer), 4))
+        for pix, _, _, w, _, length, count, _, axial, vis in self.fragments(
+            uv, depth, ends, zbuffer
+        ):
+            mass = w * length / count
+            visible = mass * vis
+            for channel, contribution in enumerate(
+                (mass, visible, visible * axial[:, 0], visible * axial[:, 1])
+            ):
+                np.add.at(accum[:, channel], pix, contribution)
+        mass = accum[:, 0]
+        alpha = -np.expm1(-mass)
+        visible = np.maximum(accum[:, 1], 1e-15)
+        orient = accum[:, 2:] / visible[:, None]
+        return (
+            alpha.reshape(self.shape),
+            orient.reshape(*self.shape, 2),
+            (uv, depth, ends, zbuffer, visible),
+        )
+
+    def backward(self, state, alpha, orient, da, do):
+        uv, depth, ends, zbuffer, visible = state
+        moment_grad = do.reshape(-1, 2) / visible[:, None]
+        mass_grad = da.ravel() * (1 - alpha.ravel())
+        grad = np.zeros_like(uv)
+        depth_grad = np.zeros(len(uv))
+        for pix, seg, t, w, dw, length, count, tangent, axial, vis in self.fragments(
+            uv, depth, ends, zbuffer
+        ):
+            visible_gain = vis * (
+                moment_grad[pix] * (axial - orient.reshape(-1, 2)[pix])
+            ).sum(1)
+            gain = mass_grad[pix] + visible_gain
+            dz = visible_gain * w * length / (count * self.depth_band)
+            np.add.at(depth_grad, seg, dz * (1 - t))
+            np.add.at(depth_grad, seg + 1, dz * t)
+            position = dw * (gain * length / count)[:, None]
+            # d(cos 2a, sin 2a)/da and da/d(projected segment).
+            angular = (
+                2
+                * vis
+                * (
+                    moment_grad[pix, 1] * axial[:, 0]
+                    - moment_grad[pix, 0] * axial[:, 1]
+                )
+            )
+            perp = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+            direction = (gain[:, None] * tangent + angular[:, None] * perp) * (
+                w / count
+            )[:, None]
+            np.add.at(grad, seg, (1 - t[:, None]) * position - direction)
+            np.add.at(grad, seg + 1, t[:, None] * position + direction)
+        return grad @ self.matrix[:, :3] + depth_grad[:, None] * self.toward
+
+
+def image_loss(alpha, orient, target):
+    mask, axis, confidence = (target[k] for k in ("alpha", "axial", "confidence"))
+    den = max(1.0, mask.sum())
+    diff = alpha - mask
+    coverage = np.sum(diff**2) / den
+    # A low-pass silhouette supplies gradients across small gaps between projected shafts.
+    blur = ndimage.gaussian_filter(diff, 2)
+    silhouette = np.sum(blur**2) / den
+    da = 2 * (diff + ndimage.gaussian_filter(blur, 2)) / den
+    weight = mask * confidence
+    scale = max(weight.sum(), 1.0)
+    residual = orient - axis
+    angular = (residual**2).sum(2)
+    orientation = (weight * alpha * angular).sum() / scale
+    da += 0.25 * weight * angular / scale
+    do = (0.5 * weight * alpha / scale)[..., None] * residual
+    return (
+        {
+            "silhouette": float(silhouette),
+            "coverage": float(coverage),
+            "orientation": float(orientation),
+        },
+        da,
+        do,
+    )
+
+
+class Layout:
+    def __init__(self, data):
+        self.xyz = np.concatenate([data[n].reshape(-1, 3) for n in GROUPS]).astype(
+            float
+        )
+        roots, ends, owners, ramps = [], [], [], []
+        offset = nroot = 0
+        for name in GROUPS:
+            p = data[name]
+            n, k = p.shape[:2]
+            roots.extend(offset + np.arange(n) * k)
+            owners.append(np.repeat(np.arange(nroot, nroot + n), k))
+            if name != "Guides":
+                ends.append(
+                    (offset + np.arange(n)[:, None] * k + np.arange(k - 1)).ravel()
+                )
+            arc = np.c_[
+                np.zeros(n), np.linalg.norm(np.diff(p, axis=1), axis=2).cumsum(1)
+            ]
+            ramps.append((-np.expm1(-4 * arc / np.maximum(arc[:, -1:], 1e-12))).ravel())
+            nroot += n
+            offset += n * k
+        self.roots, self.ends = np.asarray(roots), np.concatenate(ends)
+        self.owner, self.ramp = np.concatenate(owners), np.concatenate(ramps)
+        self.offsets = self.xyz - self.xyz[self.roots[self.owner]]
+
+
+def lattice(xyz, size):
+    if not 2 <= size <= 16:
+        raise ValueError("Deformation grid side must be in [2, 16]")
+    low, high = xyz.min(0), xyz.max(0)
+    grid = (xyz - low) / np.maximum(high - low, 1e-9) * (size - 1)
+    base = np.minimum(np.floor(grid).astype(int), size - 2)
+    frac = grid - base
+    indices, weights = [], []
+    for corner in np.ndindex(2, 2, 2):
+        indices.append(np.ravel_multi_index((base + corner).T, (size,) * 3))
+        weights.append(np.prod(np.where(corner, frac, 1 - frac), axis=1))
+    return sparse.csr_matrix(
+        (
+            np.column_stack(weights).ravel(),
+            np.column_stack(indices).ravel(),
+            np.arange(0, len(xyz) * 8 + 1, 8),
+        ),
+        shape=(len(xyz), size**3),
+    )
+
+
+def root_graph(rest, data, roots):
+    """Scalp neighbours within a connected host component; no smoothing across detached meshes."""
+    from scipy.sparse.csgraph import connected_components
+
+    faces = rest["triangles"]
+    graph = sparse.coo_matrix(
+        (np.ones(3 * len(faces)), (faces.ravel(), np.roll(faces, 1, axis=1).ravel())),
+        shape=(len(rest["xyz"]),) * 2,
+    )
+    labels = connected_components(graph, directed=False)[1]
+    hosts = np.concatenate([data[n + "_host"] for n in GROUPS])
+    component = labels[faces[hosts, 0]]
+    edges = []
+    for group in np.unique(component):
+        ids = np.flatnonzero(component == group)
+        if len(ids) >= 2:
+            idx = cKDTree(roots[ids]).query(roots[ids], k=min(5, len(ids)))[1]
+            edges.extend(
+                zip(np.repeat(ids, idx.shape[1]), ids[idx.ravel()], strict=True)
+            )
+    return np.unique(
+        np.sort(np.asarray(edges, dtype=int).reshape(-1, 2), axis=1), axis=0
+    ).T
+
+
+def refine(data, rest, views, *, grid_size=5, iterations=35, seconds=120):
+    """Fit only a trilinear displacement and one log-length per follicle."""
+    if (
+        set(views) != set(VIEWS)
+        or iterations < 1
+        or not np.isfinite(seconds)
+        or seconds <= 0
+    ):
+        raise ValueError(
+            "Supply four calibrated orthographic views and a positive CPU budget"
+        )
+    start = monotonic()
+    layout = Layout(data)
+    head = audited_solid(collision_mesh(rest))
+    cameras = []
+    for name in VIEWS:
+        view = views[name]
+        mask, axial, conf = (
+            np.asarray(view[k]) for k in ("alpha", "axial", "confidence")
+        )
+        if (
+            mask.ndim != 2
+            or axial.shape != (*mask.shape, 2)
+            or conf.shape != mask.shape
+            or not np.isfinite(axial).all()
+            or not np.isfinite(mask).all()
+            or not np.isfinite(conf).all()
+            or mask.min() < 0
+            or mask.max() > 1
+            or not mask.any()
+            or conf.min() < 0
+            or conf.max() > 1
+        ):
+            raise ValueError(f"Invalid observations for {name}")
+        cameras.append(Splatter(view["camera"], mask.shape, head))
+    f, b, l, r = (cam.toward for cam in cameras)
+    if f @ b > -0.9 or l @ r > -0.9 or abs(f @ l) > 0.3:
+        raise ValueError("Expected opposite front/back and left/right camera pairs")
+    for name in GROUPS:
+        p = data[name]
+        attached = rooted(
+            rest["xyz"], rest["triangles"], data[name + "_host"], data[name + "_bind"]
+        )
+        if (
+            not np.isfinite(p).all()
+            or not np.isfinite(attached).all()
+            or np.any(data[name + "_bind"][:, 2] != 0)
+            or np.linalg.norm(attached - p[:, 0], axis=1).max() >= 1e-6
+        ):
+            raise ValueError(f"{name} requires a registered scalp binding")
+    before_clearance = certify(dict(data), rest, repair=False)
+    op = lattice(layout.xyz, grid_size)
+    pitch_scale = np.linalg.norm(np.ptp(layout.xyz, axis=0)) * 0.12
+    a, b = root_graph(rest, data, layout.xyz[layout.roots])
+    origin, pitch, shape = grid_for(head.v, 96)
+    inside = voxelize(head, origin, pitch, shape)
+    sdf = (
+        ndimage.distance_transform_edt(~inside) - ndimage.distance_transform_edt(inside)
+    ) * pitch
+    ngrid = grid_size**3 * 3
+    history = []
+    best_loss, best_params = np.inf, None
+
+    def warp(params):
+        grid = params[:ngrid].reshape(-1, 3)
+        scale = np.exp(params[ngrid:])[layout.owner, None]
+        xyz = layout.xyz + layout.ramp[:, None] * (
+            pitch_scale * (op @ grid) + (scale - 1) * layout.offsets
+        )
+        return xyz, grid, scale
+
+    def evaluate(params, *, stored=None):
+        nonlocal best_loss, best_params
+        xyz, grid, scale = warp(params)
+        if stored is not None:
+            xyz = stored
+        grad = np.zeros_like(xyz) if stored is None else None
+        scores = {}
+        cost = 0.0
+        for name, cam in zip(VIEWS, cameras, strict=True):
+            alpha, axis, state = cam.forward(xyz, layout.ends)
+            terms, da, do = image_loss(alpha, axis, views[name])
+            scores[name] = terms
+            cost += (
+                terms["silhouette"] + terms["coverage"] + 0.25 * terms["orientation"]
+            ) / 4
+            if grad is not None:
+                grad += cam.backward(state, alpha, axis, da, do) / 4
+        penetration = np.minimum(0, sample_grid(sdf, xyz, origin, pitch) + 0.00005)
+        penetration[layout.roots] = 0
+        norm = 1 / (len(xyz) * pitch_scale**2)
+        cost += 8 * norm * penetration @ penetration
+        grid4 = grid.reshape(grid_size, grid_size, grid_size, 3)
+        lap = np.stack(
+            [
+                ndimage.laplace(col, mode="reflect")
+                for col in grid4.transpose(3, 0, 1, 2)
+            ],
+            axis=-1,
+        )
+        cost += 0.01 * np.mean(lap**2)
+        diff = params[ngrid + a] - params[ngrid + b]
+        cost += 0.03 * (diff @ diff) / max(1, len(diff))
+        if stored is not None:
+            return {"objective": float(cost), "views": scores}
+        active = penetration < 0
+        # Differentiate the same trilinear SDF reconstruction used in the barrier.
+        coords = ((xyz[active] - origin) / pitch).T
+        for axis in range(3):
+            low = coords.copy()
+            low[axis] = np.floor(coords[axis])
+            high = low.copy()
+            high[axis] += 1
+            derivative = (
+                ndimage.map_coordinates(sdf, high, order=1, mode="nearest")
+                - ndimage.map_coordinates(sdf, low, order=1, mode="nearest")
+            ) / pitch
+            grad[active, axis] += (16 * norm) * penetration[active] * derivative
+        grad *= layout.ramp[:, None]
+        grid_grad = pitch_scale * (op.T @ grad)
+        length_grad = np.bincount(
+            layout.owner,
+            weights=(grad * layout.offsets * scale).sum(1),
+            minlength=len(layout.roots),
+        )
+        for axis in range(3):
+            grid_grad[:, axis] += (0.02 / grid.size) * ndimage.laplace(
+                lap[..., axis], mode="reflect"
+            ).ravel()
+        np.add.at(length_grad, a, 0.06 * diff / max(1, len(diff)))
+        np.add.at(length_grad, b, -0.06 * diff / max(1, len(diff)))
+        history.append({"objective": float(cost), "views": scores})
+        if cost < best_loss:
+            best_loss, best_params = cost, params.copy()
+        return cost, np.r_[grid_grad.ravel(), length_grad]
+
+    zero = np.zeros(ngrid + len(layout.roots))
+
+    def bounded(params):
+        if history and monotonic() - start >= seconds:
+            raise TimeoutError
+        return evaluate(params)
+
+    try:
+        result = minimize(
+            bounded,
+            zero,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=[(-1, 1)] * len(zero),
+            options={"maxiter": iterations, "maxls": 12, "ftol": 1e-9, "gtol": 1e-7},
+        )
+        reason = str(result.message)
+    except TimeoutError:
+        reason = "CPU time budget"
+    # Test actual swept tubes; reduce the parameter step on contact, retaining root identity.
+    for factor in (*0.5 ** np.arange(10), 0.0):
+        xyz, _, _ = warp(best_params * factor)
+        candidate = dict(data)
+        offset = 0
+        for name in GROUPS:
+            count = data[name].size // 3
+            candidate[name] = (
+                xyz[offset : offset + count]
+                .reshape(data[name].shape)
+                .astype(data[name].dtype)
+            )
+            offset += count
+        try:
+            after_clearance = certify(candidate, rest, repair=False)
+        except ValueError:
+            continue
+        stored = np.concatenate([candidate[n].reshape(-1, 3) for n in GROUPS]).astype(
+            float
+        )
+        final = evaluate(best_params * factor, stored=stored)
+        if final["objective"] <= history[0]["objective"] + 1e-12:
+            break
+    else:
+        raise ValueError(
+            "No physically admissible refinement within the input objective"
+        )
+    root_error = max(
+        np.linalg.norm(candidate[n][:, 0] - data[n][:, 0], axis=1).max() for n in GROUPS
+    )
+    return candidate, {
+        "history": history,
+        "initial": history[0],
+        "final": final,
+        "evaluations": len(history),
+        "stop": reason,
+        "seconds": float(monotonic() - start),
+        "budget_seconds": seconds,
+        "accepted_fraction": float(factor),
+        "root_max_mm": float(root_error * 1000),
+        "before_clearance": before_clearance,
+        "after_clearance": after_clearance,
+    }

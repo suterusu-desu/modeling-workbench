@@ -118,3 +118,48 @@ Python entry points for reversible rig/expression trials on an isolated Blender 
 - `workbench.study_extract.extract` / `workbench.study` — measure margin loops, blink band, jaw axis, and skin weights.
 - `workbench.reopen_poses.evaluate` / `workbench.reopen_poses.verify` — capture and verify posed states in an independent Blender process.
 - `workbench.checks.run_checks`, `workbench.polygon_diagnostics.compare_polygon_shapes`, `workbench.overlap_views.render`, `workbench.review_sheets`, `workbench.motion.encode`.
+## Sculpted shell to bound scalp hair
+
+Use `hair-from-shell` followed by `hair-refine-4view` for a sculpted scalp hairstyle. Both commands run locally on CPU with the `hair-author` extra and the C++17 clearance probe. Each writes a new arm containing `bound.npz`, the `bureau.groom/1` manifest and GLB, portable line assets, `authoring.json` and the independent `export-check.json` readback. The output directory appears only after clearance and readback succeed.
+
+### Acquire and align a shell
+
+For an authorized cloud generation, give the connected personal Tripo Studio MCP original, non-MetaHuman hair concept art. Keep MetaHuman geometry, photographs of the MetaHuman, DNA renders and their derivatives local. Record the source of each concept view in the private case before upload.
+
+1. Upload each approved image with `tripo_create_image_upload_grant` and complete its signed PUT. An existing personal uploaded image ID also works.
+2. Call `tripo_multiview_to_model` with front and the available calibrated turnaround references, or `tripo_image_to_model` for a single concept. Select `family="hd"`, `model_version="v3.5-20261108"`, `geometry_quality="detailed"`, and `texture=false`. Use one stable idempotency key per approved job.
+3. Poll `tripo_get_model_task` to success. Read the resulting model ID with `tripo_get_model_asset` and save the native geometry privately. For compressed geometry, decode locally in the DCC or obtain an uncompressed OBJ from the Studio export tool.
+4. Isolate the hair, align it locally on the head, apply transforms and close each sculpted volume. Give each crossing layer its own solid. The shell must overlap its follicle region on the native scalp.
+
+### Author and refine
+
+```console
+workbench hair-from-shell rest.npz groom-config.json shell-arm main-shell.glb bangs.obj
+workbench hair-refine-4view rest.npz groom-config.json refined-arm shell-arm/bound.npz views.json --seconds 120
+```
+
+The native rest packet stores `xyz[V,3]` in Z-up metres, `triangles[F,3]` in native face order, and per-corner `uv[F,3,2]`. Stage 1 also reads boolean `scalp_mask[F]`. Supply skull, ear and neck collision surfaces. For an open neck, `cap_triangles[C,3]` can close the collision volume using existing vertices while preserving native host indices. Solids must be consistently outward-wound. Shell NPZ uses `xyz` and `triangles`; OBJ uses the rest frame and GLB uses glTF Y-up metres. Mesh QA runs on each solid separately because overlap defines the active region.
+
+The default 96-cell longest grid dimension can be changed with `--resolution 128`. The solver orients the surface curvature field using geodesic distance, gravity, concave valleys and crown winding. Six-neighbour relaxation extends it through the shell-minus-head volume. A projected update constrains inward velocity at the head boundary. Seeded area sampling with minimum-distance rejection places real follicles in the shell/cap intersection. Short border hairs, variable emergence depth and attraction to same-layer guides populate the underside. CPU clearance measures complete segments and tapered radii with the existing 0.50 mm follicle seating allowance.
+
+Default counts are 50,000 main shafts, 1,000 front and 1,000 back baby hairs and 1,500 guides, with 24 samples each. `--counts MAIN FRONT BACK GUIDES` and `--points` change these. Each closed layer needs at least three guides. Use the existing strand export configuration with `dnaSHA256`, `lod`, `simulation` and `collisionCapsules` for the actual host. Normal production budgets apply. For a smaller explicitly layered asset, provide the existing `physicalLayers` declaration with matching group names, IDs, counts and mesh names. Both profiles use the shared validator.
+
+The four-view JSON has exactly `front`, `back`, `left` and `right` entries. Each entry has the following shape (shown for one front camera).
+
+```json
+{
+  "camera": {
+    "projection": [[1800, 0, 0, 255.5], [0, 0, -1800, 255.5]],
+    "toward_camera": [0, -1, 0]
+  },
+  "alpha": "front-mask.png",
+  "rgb": "front-rgb.png",
+  "head_width_px": 260
+}
+```
+
+The affine 2×4 matrix maps rest-frame XYZ to pixel centres, with image Y increasing down. The unit vector points toward that camera. The grayscale mask encodes coverage in [0, 255]. Input paths resolve relative to the packet. Supply either matching RGB and head width for local quadrature Gabor measurement, or `field` naming an NPZ with `angle` (radians modulo π in image coordinates) and `confidence` in [0, 1].
+
+The refiner accepts a standard bound four-group workbench groom. It fits a trilinear displacement lattice and one log-length per root using all four images in each objective evaluation. At normalized arc length s, the displacement and root-relative extension are multiplied by `1 − exp(−4s)`. Segment splats integrate opacity, use the head depth buffer, and use soft nearest-depth weighting for axial orientation. Lattice Laplacian, neighbouring follicle lengths and the head signed distance regularize the fit. A failed exact swept-tube check reduces the parameter step before export. Existing bound metadata and authored guide weights accompany the accepted curves.
+
+`--grid-size` defaults to 5 and `--iterations` to 35. The default 120-second optimization budget is checked between complete joint evaluations. Initialization, an in-flight evaluation and final clearance/readback can extend elapsed time. Inspect `authoring.json` for the stop reason, trial history, accepted fraction, actual stored-curve losses per view, elapsed seconds and measured root shift. Mechanical acceptance covers the neutral host; native posed photography and artistic approval require their own evidence.

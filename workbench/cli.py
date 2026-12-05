@@ -62,6 +62,8 @@ def parser():
     from .tripo_workflow.commands import add_cli as add_pack_cli
     add_pack_cli(commands)
     add_hair_cli(commands)
+    from .hair_author.pipeline import add_shell_cli
+    add_shell_cli(commands)
     add_hero_qa(commands)
     add_mesh_untangle(commands)
     prototype = commands.add_parser(
@@ -233,6 +235,9 @@ def execute(args):
         case "likeness-audit":
             from .likeness_audit.__main__ import execute as likeness
             return likeness(args)
+        case "hair-from-shell" | "hair-refine-4view":
+            from .hair_author.pipeline import run_shell_cli
+            return run_shell_cli(args)
         case "hero-qa":
             from .hero_qa import run_cli as run_hero_qa
             return run_hero_qa(args)

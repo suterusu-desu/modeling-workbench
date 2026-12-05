@@ -10,7 +10,8 @@ description: Ingest a local Studio GLB or FBX, build an eight-view concept turna
 | Input and intended deliverable | Lane | Evidence for review |
 | --- | --- | --- |
 | `realistic-human` face or head | `workbench/metahuman/` | Canonical UE 5.8 DNA, direct 4K transfer, matched-camera diff and standalone replay |
-| Realistic scalp or facial hair | `workbench hero-hair` on privately imported artist cards or curves | Editable fit, photographic trim, CPU six-view comparisons, five-pose clearance and deployment readback |
+| Aligned sculpted scalp hair shell | `hair-from-shell` followed by `hair-refine-4view` | Native root and swept-clearance readback, four-view convergence and separate real-hero photography |
+| Imported scalp or facial hair | `workbench hero-hair` on privately imported artist cards or curves | Editable fit, photographic trim, CPU six-view comparisons, five-pose clearance and deployment readback |
 | Single image of a prop, garment, poncho or stylized creature | [image-to-sculpt](skills/image-to-sculpt/SKILL.md) | Registered views, recorded sculpt steps, held-out silhouette and map residuals |
 | Single image to an exact triangle-budget mesh, proxy or LOD | [image-to-lowpoly](skills/image-to-lowpoly/SKILL.md) | Silhouette against the input and four agreeing counts from mesh JSON, evaluated Blender geometry, reimported GLB and parsed GLB |
 | Greybox with a fixed lookdev camera | [blockout-to-real](skills/blockout-to-real/SKILL.md) | Projected PBR maps, fitted lights, object-level residuals and a relight |
