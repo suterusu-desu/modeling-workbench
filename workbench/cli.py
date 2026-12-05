@@ -57,10 +57,12 @@ def parser():
     from .hair_import.facial_pipeline import add_cli as add_facial_wardrobe
     add_facial_wardrobe(commands)
     from .hair_author.pipeline import add_cli as add_hair_cli
+    from .hero_qa import add_cli as add_hero_qa
     from .mesh_untangle import add_cli as add_mesh_untangle
     from .tripo_workflow.commands import add_cli as add_pack_cli
     add_pack_cli(commands)
     add_hair_cli(commands)
+    add_hero_qa(commands)
     add_mesh_untangle(commands)
     prototype = commands.add_parser(
         "hair-engine", help="Deprecated procedural scalp trials; use hero-hair for realistic characters",
@@ -176,6 +178,11 @@ def parser():
     p = commands.add_parser("export-hero", help="Write a private DNA hero pack and run Bureau's CPU admission")
     p.add_argument("case", help="Private workbench.hero-export/1 JSON")
     p.add_argument("--threads", type=int, choices=range(1, 9), default=2)
+    p.add_argument(
+        "--strict-qa",
+        action="store_true",
+        help="Fail export before publication if exact CPU mesh QA exceeds configured defect thresholds",
+    )
     p = commands.add_parser("export-plan", help="Inspect Bureau export contracts")
     p.add_argument("kind", choices=export_bureau.CONTRACTS)
     p = commands.add_parser(
@@ -226,6 +233,9 @@ def execute(args):
         case "likeness-audit":
             from .likeness_audit.__main__ import execute as likeness
             return likeness(args)
+        case "hero-qa":
+            from .hero_qa import run_cli as run_hero_qa
+            return run_hero_qa(args)
         case "mesh-untangle":
             from .mesh_untangle import run_cli as run_mesh_untangle
             return run_mesh_untangle(args)
@@ -338,7 +348,9 @@ def execute(args):
         case "review":
             return review_ui.serve(args.root, args.port, not args.no_browser)
         case "export-hero":
-            return export_bureau.export_hero(args.case, args.threads)
+            return export_bureau.export_hero(
+                args.case, args.threads, strict_qa=args.strict_qa
+            )
         case "export-plan":
             return export_bureau.plan(args.kind)
         case "api":
@@ -355,6 +367,7 @@ def main():
             args.cmd in ("tripo-qa", "likeness-audit")
             or (args.cmd == "hair" and args.hair_stage == "photo")
             or (args.cmd == "mesh-untangle" and args.untangle_op in ("audit", "repair"))
+            or (args.cmd == "hero-qa" and args.strict_qa)
         )
         if (gated or (args.cmd=="hair-engine" and args.stage in ("review","all"))) and not result["passed"]:
             sys.exit(2)

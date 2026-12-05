@@ -16,6 +16,9 @@ Detailed commands and module entry points for `modeling-workbench`. See [workben
 | `workbench pose PROJECT --rig ARMATURE --bone BONE --axis X\|Y\|Z --degrees DEG` | Capture a reversible bone-rotation check |
 | `workbench overlay PROJECT GUIDE.glb` | Overlay a registered guide mesh on the selected candidate |
 | `workbench contact PROJECT OBJ_A OBJ_B` | Count evaluated triangle intersections between two objects |
+| `workbench hero-qa TARGET [--strict-qa] [--report PATH]` | Run exact CPU intersection, winding, and topology QA on a mesh or `sandbox.pack/1` directory |
+| `workbench mesh-untangle doctor\|audit\|repair ...` | Run exact CPU triangle-intersection audit or pinned `Untangling26` repair with CPU post-verification |
+| `workbench export-hero CASE.json [--threads N] [--strict-qa]` | Export a private hero pack, write `reports/mesh-qa.json`, and run Bureau CPU admission |
 | `workbench edit PROJECT spec.json` | Apply explicit scale, material, bake, weld, origin, or offset edits to an isolated copy |
 | `workbench assemble PROJECT fit.json [--body SHA] [--head SHA] [--garment SHA]` | Combine independent slot candidates and check collar/seam alignment |
 | `workbench concept PROJECT IMAGE` / `workbench turnaround PROJECT VIEWS_DIR` | Register concept art and 4-view cardinal turnarounds |

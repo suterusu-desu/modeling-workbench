@@ -61,7 +61,7 @@ Install only what your workflow needs (`uv pip install -e ".[extra]"`):
 
 ## Export a private Bureau DNA hero
 
-Run `workbench export-hero /private/character/export-case.json --threads 2` with Blender 5.2, local OpenRigLogic Python bindings, the `metahuman` extra, Rust and a Bureau checkout supporting pack-directory inspection. The exporter reads the actual head and body DNA, registers the approved scene, gathers its packed face textures, and writes the native headless skinned body, hair cards, paired bound groom, face and rig declarations. It runs Bureau's own `hero_inspect` on the model and the finished pack before publication. Pass the **directory** to inspect a DNA hero. The raw GLB inspection uses the ARKit mesh contract.
+Run `workbench export-hero /private/character/export-case.json --threads 2` with Blender 5.2, local OpenRigLogic Python bindings, the `metahuman` extra, Rust and a Bureau checkout supporting pack-directory inspection. The exporter reads the actual head and body DNA, registers the approved scene, gathers its packed face textures, and writes the native headless skinned body, hair cards, paired bound groom, face and rig declarations. Before admission, it runs exact CPU mesh intersection, flipped-winding, and topology QA (`reports/mesh-qa.json`); pass `--strict-qa` (or set `"strict_qa": true` in the case JSON) to fail publication whenever defects exceed configured thresholds. It runs Bureau's own `hero_inspect` on the model and the finished pack before publication. Pass the **directory** to inspect a DNA hero. The raw GLB inspection uses the ARKit mesh contract.
 
 Use `format = workbench.hero-export/1` in the private JSON case. Supply `name`, `slug`, `mass_kg`, `radius_m`, `head_sha256`, `body_sha256` and `creator_version` (the MetaHuman Creator plugin’s `VersionName`). Paths resolve beside the case. Set `project`, `locked` (signed hero-hair directory), `head_dna`, `body_dna`, `dcc` (native Maps and Masks), `lookdev`, `material_graph` (exported wrinkle functions and mask array), `bindings`, `consumer` (Bureau checkout), `cache` and `output`. Supply `build_wrapper` for a coordinated Bureau checkout. Optional `control_map` supplies an extracted private ARKit mapping. Otherwise the exporter reads the checked-out Bureau table and verifies the target controls against the DNA.
 
@@ -97,5 +97,6 @@ Blender-backed tests run automatically when a supported Blender executable is av
 ## Documentation & License
 
 - [CLI & workflow reference](docs/REFERENCE.md) — subcommands, provider boundaries, facial DNA, strand grooming, and reversible trials
+- [Garment simulation integration & prune plan](docs/GARMENT-SIM-PRUNE-PLAN.md) — D90 Gate 6 `BS-Cloth` + `Untangling26` replacement boundary and legacy prune matrix
 - [Operator skill manual](workbench/SKILL.md) — lane routing and inspection gates for agent workflows
 - [LICENSE](LICENSE) — MIT License ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for vendored MIT skills)

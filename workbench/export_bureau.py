@@ -35,6 +35,7 @@ CONTRACTS = {
             "floor",
             "rest pose and binding",
             "skin/hair/eyes/cloth material separation",
+            "exact CPU mesh intersection and winding QA (reports/mesh-qa.json)",
         ],
     },
     "anymachine": {
@@ -115,7 +116,20 @@ def _validate_non_overlapping(writes, inputs):
                 raise ValueError(f"{k} overlaps {source_key}")
 
 
+def _merge_qa_thresholds(case_thresholds, override_thresholds):
+    from . import hero_qa
+
+    merged = {}
+    if case_thresholds is not None:
+        merged.update(hero_qa.resolve_thresholds(case_thresholds))
+    if override_thresholds is not None:
+        merged.update(override_thresholds)
+    return hero_qa.resolve_thresholds(merged or None)
+
+
 def _validate_common_fields(data):
+    from . import hero_qa
+
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", data["slug"]):
         raise ValueError("Expected a hero-export case with a lowercase slug")
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_ -]*", data["name"]):
@@ -127,6 +141,12 @@ def _validate_common_fields(data):
     if not math.isfinite(floor) or not 0.0 <= floor <= 1e-4:
         raise ValueError("morph_floor must lie between 0 and 1e-4 metres")
     data["morph_floor"] = floor
+    strict_qa = data.get("strict_qa", False)
+    if not isinstance(strict_qa, bool):
+        raise ValueError("strict_qa must be a boolean")  # noqa: TRY004
+    data["strict_qa"] = strict_qa
+    if "qa_thresholds" in data and data["qa_thresholds"] is not None:
+        data["qa_thresholds"] = hero_qa.resolve_thresholds(data["qa_thresholds"])
 
 
 def _case(path):
@@ -401,14 +421,16 @@ def _arkit_declarations(root, case, stats, ict_license_path):
     )
 
 
-def export_arkit_hero(path, threads=2):
+def export_arkit_hero(path, threads=2, *, strict_qa=False, qa_thresholds=None):
     """Export an existing ARKit-52 hero GLB into a bureau.face/1 pack and run live Bureau admission."""
-    from . import hero_arkit, hero_inspection
+    from . import hero_arkit, hero_inspection, hero_qa
     from .hero_prep import write
 
     if not 1 <= threads <= 8:
         raise ValueError("Use between one and eight Blender CPU threads")
     case, d = _arkit_case(path)
+    effective_strict = bool(strict_qa or case.get("strict_qa", False))
+    merged_thresholds = _merge_qa_thresholds(case.get("qa_thresholds"), qa_thresholds)
     name = case["slug"]
     actor = case["name"]
     output = d["output"]
@@ -439,6 +461,13 @@ def export_arkit_hero(path, threads=2):
             scale_override=case.get("scale"),
             threads=threads,
         )
+        qa_report = hero_qa.audit_hero_model(
+            model,
+            strict_qa=effective_strict,
+            thresholds=merged_thresholds,
+            report_path=root / "reports/mesh-qa.json",
+            model_label=model.relative_to(root).as_posix(),
+        )
         _arkit_declarations(root, case, stats, d["ict_license"])
         receipt = hero_inspection.inspect(
             d["consumer"],
@@ -457,6 +486,7 @@ def export_arkit_hero(path, threads=2):
         stats.update(
             face_format="bureau.face/1",
             floor_m=case["morph_floor"],
+            mesh_qa=hero_qa.compact_summary(qa_report),
             missing_dna_inputs=case.get("missing_dna_inputs", []),
             wardrobe_status=case.get(
                 "wardrobe_status",
@@ -478,21 +508,30 @@ def export_arkit_hero(path, threads=2):
     return {
         "output": str(output),
         "inspection": str(output / "reports/hero-inspect.json"),
+        "mesh_qa": str(output / "reports/mesh-qa.json"),
+        "mesh_qa_passed": qa_report["passed"],
+        "mesh_qa_summary": qa_report["summary"],
         "triangles": stats["total_triangles"],
         "pack_open": receipt["pack_open"],
         "globe_diameters_mm": stats["globe_diameters_mm"],
     }
 
 
-def export_hero(path, threads=2):
+def export_hero(path, threads=2, *, strict_qa=False, qa_thresholds=None):
     """Build beside the destination, admit with the live consumer, then publish atomically."""
     if _read(Path(path).resolve(strict=True)).get("format") == "workbench.hero-arkit-export/1":
-        return export_arkit_hero(path, threads=threads)
+        return export_arkit_hero(
+            path,
+            threads=threads,
+            strict_qa=strict_qa,
+            qa_thresholds=qa_thresholds,
+        )
     from . import (
         hero_inspection,
         hero_model,
         hero_payload,
         hero_prep,
+        hero_qa,
         hero_registration,
     )
     from .hero_prep import write
@@ -500,6 +539,8 @@ def export_hero(path, threads=2):
     if not 1 <= threads <= 8:
         raise ValueError("Use between one and eight Blender CPU threads")
     case, d = _case(path)
+    effective_strict = bool(strict_qa or case.get("strict_qa", False))
+    merged_thresholds = _merge_qa_thresholds(case.get("qa_thresholds"), qa_thresholds)
     name = case["slug"]
     actor = case["name"]
     signed, hair_case = _verify_lock(d)
@@ -575,6 +616,14 @@ def export_hero(path, threads=2):
         stats["native_globes_within_24_plus_minus_1_mm"] = all(
             23 <= max(v) <= 25 for v in stats["native_eye_extents_mm"]
         )
+        qa_report = hero_qa.audit_hero_model(
+            model,
+            strict_qa=effective_strict,
+            thresholds=merged_thresholds,
+            report_path=root / "reports/mesh-qa.json",
+            model_label=model.relative_to(root).as_posix(),
+        )
+        stats["mesh_qa"] = hero_qa.compact_summary(qa_report)
         embedded = tmp / "packed-images"
         names = sorted(
             {
@@ -671,6 +720,9 @@ def export_hero(path, threads=2):
     return {
         "output": str(output),
         "inspection": str(output / "reports/hero-inspect.json"),
+        "mesh_qa": str(output / "reports/mesh-qa.json"),
+        "mesh_qa_passed": qa_report["passed"],
+        "mesh_qa_summary": qa_report["summary"],
         "pass4": str(d["prep"] / "pass4-export-manifest.json") if "prep" in d else None,
         "triangles": stats["total_triangles"],
         "pack_open": receipt["pack_open"],

@@ -226,8 +226,12 @@ def classify_triangles(
     # Orientation / winding consistency over manifold edges in welded vertex space.
     inverted_mask = np.zeros(n_tris, dtype=bool)
     non_orientable_components = 0
+    closed_components = 0
     negative_volume_closed_components = 0
     inconsistent_manifold_edges = 0
+    open_boundary_edges = 0
+    manifold_edges = 0
+    non_manifold_edges = 0
 
     if len(valid_ids) > 0:
         wf = wfaces[valid_ids]
@@ -256,11 +260,17 @@ def classify_triangles(
             ends = np.r_[starts[1:], len(lo_s)]
             run_lengths = ends - starts
 
+            open_boundary_edges = int(np.count_nonzero(run_lengths == 1))
+
             # Manifold interior edges have degree == 2 between two distinct triangles.
             deg2 = starts[run_lengths == 2]
             t_a = tri_s[deg2]
             t_b = tri_s[deg2 + 1]
             distinct = t_a != t_b
+            manifold_edges = int(np.count_nonzero(distinct))
+            non_manifold_edges = int(np.count_nonzero(run_lengths > 2)) + int(
+                np.count_nonzero(~distinct)
+            )
             t_a = t_a[distinct]
             t_b = t_b[distinct]
             # Consistent orientation across shared edge => opposite directed edges.
@@ -305,6 +315,12 @@ def classify_triangles(
                             conflict_nodes.add(nxt)
 
                 comp_arr = np.asarray(comp, dtype=np.int64)
+                is_closed = bool(
+                    len(comp_arr) >= 4
+                    and not non_manifold_or_boundary[comp_arr].any()
+                )
+                if is_closed:
+                    closed_components += 1
                 if conflict_nodes:
                     non_orientable_components += 1
                     inverted_mask[valid_ids[list(conflict_nodes)]] = True
@@ -314,28 +330,38 @@ def classify_triangles(
                     neg_mask = comp_signs < 0
                     n_pos = int(np.count_nonzero(pos_mask))
                     n_neg = int(np.count_nonzero(neg_mask))
-                    if n_pos > 0 and n_neg > 0:
+                    if is_closed:
+                        c_verts = safe_tv[valid_ids[comp_arr]]
+                        origin = c_verts[:, 0].mean(axis=0)
+                        rel_v = c_verts - origin
+                        tri_vol6 = np.einsum(
+                            "ij,ij->i",
+                            rel_v[:, 0],
+                            np.cross(rel_v[:, 1], rel_v[:, 2]),
+                        )
+                        if n_pos > 0 and n_neg > 0:
+                            # Align all faces with pos_mask to determine which partition is outward.
+                            vol_pos = (
+                                float(np.sum(np.where(pos_mask, tri_vol6, -tri_vol6)))
+                                / 6.0
+                            )
+                            if vol_pos > area_eps:
+                                inward_mask = neg_mask
+                            elif vol_pos < -area_eps:
+                                inward_mask = pos_mask
+                            else:
+                                inward_mask = neg_mask if n_neg <= n_pos else pos_mask
+                            inverted_mask[valid_ids[comp_arr[inward_mask]]] = True
+                            if int(np.count_nonzero(inward_mask)) > len(comp_arr) // 2:
+                                negative_volume_closed_components += 1
+                        else:
+                            signed_vol = float(tri_vol6.sum()) / 6.0
+                            if signed_vol < -area_eps:
+                                negative_volume_closed_components += 1
+                                inverted_mask[valid_ids[comp_arr]] = True
+                    elif n_pos > 0 and n_neg > 0:
                         minority = neg_mask if n_neg <= n_pos else pos_mask
                         inverted_mask[valid_ids[comp_arr[minority]]] = True
-                    elif (
-                        len(comp_arr) >= 4
-                        and not non_manifold_or_boundary[comp_arr].any()
-                    ):
-                        # Closed manifold shell: negative signed volume means inverted.
-                        c_verts = safe_tv[valid_ids[comp_arr]]
-                        signed_vol = (
-                            float(
-                                np.einsum(
-                                    "ij,ij->i",
-                                    c_verts[:, 0],
-                                    np.cross(c_verts[:, 1], c_verts[:, 2]),
-                                ).sum()
-                            )
-                            / 6.0
-                        )
-                        if signed_vol < -area_eps:
-                            negative_volume_closed_components += 1
-                            inverted_mask[valid_ids[comp_arr]] = True
 
     # Reference deformation normal-reversal check (when auditing post-repair).
     normal_reversed = 0
@@ -366,7 +392,11 @@ def classify_triangles(
         "duplicate_face_pairs": duplicate_face_pairs,
         "inconsistent_manifold_edges": inconsistent_manifold_edges,
         "non_orientable_components": non_orientable_components,
+        "closed_components": closed_components,
         "negative_volume_closed_components": negative_volume_closed_components,
+        "open_boundary_edges": open_boundary_edges,
+        "manifold_edges": manifold_edges,
+        "non_manifold_edges": non_manifold_edges,
     }
 
 
@@ -1382,9 +1412,13 @@ def audit_mesh(
         "duplicate_face_pairs": topo["duplicate_face_pairs"],
         "inconsistent_manifold_edges": topo["inconsistent_manifold_edges"],
         "non_orientable_components": topo["non_orientable_components"],
+        "closed_components": topo["closed_components"],
         "negative_volume_closed_components": topo[
             "negative_volume_closed_components"
         ],
+        "open_boundary_edges": topo["open_boundary_edges"],
+        "manifold_edges": topo["manifold_edges"],
+        "non_manifold_edges": topo["non_manifold_edges"],
         "obstacle": obstacle_summary,
         "displacement": displacement,
         "silhouette_iou_proxy": (
@@ -1696,9 +1730,13 @@ def audit_scene_parts(
             "duplicate_face_pairs": topo["duplicate_face_pairs"],
             "inconsistent_manifold_edges": topo["inconsistent_manifold_edges"],
             "non_orientable_components": topo["non_orientable_components"],
+            "closed_components": topo["closed_components"],
             "negative_volume_closed_components": topo[
                 "negative_volume_closed_components"
             ],
+            "open_boundary_edges": topo["open_boundary_edges"],
+            "manifold_edges": topo["manifold_edges"],
+            "non_manifold_edges": topo["non_manifold_edges"],
             "bounds_min": bmin.tolist(),
             "bounds_max": bmax.tolist(),
         }
@@ -1759,7 +1797,25 @@ def audit_scene_parts(
         }
 
     total_self = sum(r["self_intersections"] for r in part_reports.values())
+    total_degen = sum(r["degenerate_triangles"] for r in part_reports.values())
+    total_inv = sum(r["inverted_triangles"] for r in part_reports.values())
     total_degen_inv = sum(r["degenerate_or_inverted"] for r in part_reports.values())
+    total_neg_closed = sum(
+        r["negative_volume_closed_components"] for r in part_reports.values()
+    )
+    total_closed = sum(r["closed_components"] for r in part_reports.values())
+    total_open_edges = sum(r["open_boundary_edges"] for r in part_reports.values())
+    total_manifold_edges = sum(r["manifold_edges"] for r in part_reports.values())
+    total_non_manifold_edges = sum(
+        r["non_manifold_edges"] for r in part_reports.values()
+    )
+    total_dup_faces = sum(r["duplicate_face_pairs"] for r in part_reports.values())
+    total_inconsistent_edges = sum(
+        r["inconsistent_manifold_edges"] for r in part_reports.values()
+    )
+    total_non_orientable = sum(
+        r["non_orientable_components"] for r in part_reports.values()
+    )
     total_tris = sum(r["triangles"] for r in part_reports.values())
     return {
         "parts": part_reports,
@@ -1769,7 +1825,17 @@ def audit_scene_parts(
             "total_triangles": total_tris,
             "self_intersections": total_self,
             "cross_penetrations": total_cross,
+            "degenerate_triangles": total_degen,
+            "inverted_triangles": total_inv,
             "degenerate_or_inverted": total_degen_inv,
+            "closed_components": total_closed,
+            "negative_volume_closed_components": total_neg_closed,
+            "open_boundary_edges": total_open_edges,
+            "manifold_edges": total_manifold_edges,
+            "non_manifold_edges": total_non_manifold_edges,
+            "duplicate_face_pairs": total_dup_faces,
+            "inconsistent_manifold_edges": total_inconsistent_edges,
+            "non_orientable_components": total_non_orientable,
         },
         "passed": total_self == 0 and total_cross == 0 and total_degen_inv == 0,
         "elapsed_seconds": time.perf_counter() - t0,
