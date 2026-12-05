@@ -57,9 +57,11 @@ def parser():
     from .hair_import.facial_pipeline import add_cli as add_facial_wardrobe
     add_facial_wardrobe(commands)
     from .hair_author.pipeline import add_cli as add_hair_cli
+    from .mesh_untangle import add_cli as add_mesh_untangle
     from .tripo_workflow.commands import add_cli as add_pack_cli
     add_pack_cli(commands)
     add_hair_cli(commands)
+    add_mesh_untangle(commands)
     prototype = commands.add_parser(
         "hair-engine", help="Deprecated procedural scalp trials; use hero-hair for realistic characters",
         description="Replay a legacy procedural scalp trial. Use workbench hero-hair to fit artist assets on realistic heroes."
@@ -224,6 +226,9 @@ def execute(args):
         case "likeness-audit":
             from .likeness_audit.__main__ import execute as likeness
             return likeness(args)
+        case "mesh-untangle":
+            from .mesh_untangle import run_cli as run_mesh_untangle
+            return run_mesh_untangle(args)
         case "hair-engine":
             from .hair_engine.pipeline import run as prototype
             return prototype(args.root,args.stage,args.device)
@@ -346,8 +351,10 @@ def main():
         result = execute(args)
         if result is not None:
             print(json.dumps(result, indent=2, ensure_ascii=True))
-        gated = args.cmd in ("tripo-qa", "likeness-audit") or (
-            args.cmd == "hair" and args.hair_stage == "photo"
+        gated = (
+            args.cmd in ("tripo-qa", "likeness-audit")
+            or (args.cmd == "hair" and args.hair_stage == "photo")
+            or (args.cmd == "mesh-untangle" and args.untangle_op in ("audit", "repair"))
         )
         if (gated or (args.cmd=="hair-engine" and args.stage in ("review","all"))) and not result["passed"]:
             sys.exit(2)
