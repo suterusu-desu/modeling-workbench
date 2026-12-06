@@ -846,7 +846,9 @@ LAYER_RADIUS_UM = {
 }
 
 
-def replant_exposed_underfill(rest, previous, observations, *, seed=715, extra=0):
+def replant_exposed_underfill(
+    rest, previous, observations, *, seed=715, extra=0, feather_front=False
+):
     """Redistribute low-impact undercoat roots to photographed gaps at native pixel scale."""
     from scipy.spatial import cKDTree
 
@@ -860,7 +862,11 @@ def replant_exposed_underfill(rest, previous, observations, *, seed=715, extra=0
         raise ValueError(
             "Additional underfill requires an existing undercoat and a nonnegative count"
         )
-    budget = extra or len(slots) // 3
+    if feather_front and extra:
+        raise ValueError("Feathering uses existing anterior baby follicles")
+    if feather_front:
+        slots = np.flatnonzero(previous["render_group"] == 1)
+    budget = len(slots) // 2 if feather_front else extra or len(slots) // 3
     points, importance = [], []
     for camera, opacity, target, box in observations:
         alpha = np.asarray(opacity, dtype=float)
@@ -934,6 +940,33 @@ def replant_exposed_underfill(rest, previous, observations, *, seed=715, extra=0
         if not extra:
             packet[key] = previous[key].copy()
         packet[key][move] = previous[key][donor]
+    if feather_front:
+        # The cap border is an oriented edge of its sole incident native triangle.
+        # Its in-plane outward and edge tangent give short baby hairs a feathered,
+        # oblique emergence before turning back into the parent lock.
+        cap = native.tri[rest["scalp_mask"]]
+        edges = cap[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+        _, first, counts = np.unique(
+            np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True
+        )
+        border = first[counts == 1]
+        if not len(border):
+            raise ValueError("A feathered hairline requires a native scalp boundary")
+        segment = native.xyz[edges[border]]
+        nearest = cKDTree(segment.mean(1)).query(new)[1]
+        tangent = unit(segment[nearest, 1] - segment[nearest, 0])
+        face = native.xyz[cap[border[nearest] // 3]]
+        normal = unit(np.cross(face[:, 1] - face[:, 0], face[:, 2] - face[:, 0]))
+        outward = unit(np.cross(tangent, normal))
+        heading = previous["guides"][micro, 2] - previous["guides"][micro, 0]
+        tangent *= np.where((heading * tangent).sum(1) < 0, -1.0, 1.0)[:, None]
+        launch = unit(
+            0.85 * tangent + 0.52 * outward + np.tan(np.deg2rad(28.0)) * normal
+        )
+        packet["fringe_launch"] = previous.get(
+            "fringe_launch", np.zeros_like(roots)
+        ).copy()
+        packet["fringe_launch"][move] = launch
     return packet, budget
 
 

@@ -298,6 +298,22 @@ def authored_modifier(guides, roots, skin, origin, k, *, layered=False):
         shape = legacy_clumps(
             g, inter, root_geo, index, spline, input_pos, large, small, origin
         )
+    if layered and roots.data.attributes.get("fringe_launch") is not None:
+        g.section("Feather the first millimetres along the measured hairline", 5150)
+        direction = g.sample(root_geo, "fringe_launch", "FLOAT_VECTOR", index)
+        arc = g.node(
+            "GeometryNodeSplineParameter", "Distance from the planted root"
+        ).outputs["Length"]
+        root = g.sample(root_geo, "position", "FLOAT_VECTOR", index)
+        desired = g.vec("ADD", root, g.vec("SCALE", direction, arc))
+        blend = g.math(
+            "MULTIPLY",
+            g.vec("DOT_PRODUCT", direction, direction),
+            g.math("SUBTRACT", 1, g.ramp(arc, 0.004, 0.015)),
+        )
+        shape = g.place(
+            shape, g.vec("SCALE", g.vec("SUBTRACT", desired, input_pos), blend)
+        )
     finish_modifier(
         g, guides, skin, origin, k, shape, root_geo, index, spline, input_pos, layered
     )
@@ -481,6 +497,8 @@ def author(case_path):
                 "FLOAT_VECTOR" if key == "wave_axis" else "FLOAT",
                 data[key],
             )
+    if "fringe_launch" in data:
+        attribute(roots_m,"fringe_launch","POINT","FLOAT_VECTOR",data["fringe_launch"])
     roots = bpy.data.objects.new("HairMain • scalp follicles", roots_m)
     bpy.context.scene.collection.objects.link(roots)
     roots.hide_render = True

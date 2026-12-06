@@ -819,3 +819,11 @@ def test_pixel_replant_keeps_other_layers_and_stays_inside_native_cap():
         np.testing.assert_array_equal(expanded[key][:-12], planted[key])
     assert expanded["underfill"][-12:].all()
     assert len(expanded["guides"]) == len(g)
+    fringe, count = replant_exposed_underfill(rest, planted, obs, feather_front=True)
+    changed = np.linalg.norm(fringe["fringe_launch"], axis=1) > 0
+    assert changed.sum() == count == 2
+    assert np.all(planted["render_group"][changed] == 1)
+    np.testing.assert_allclose(
+        np.linalg.norm(fringe["fringe_launch"][changed], axis=1), 1, atol=1e-6
+    )
+    np.testing.assert_array_equal(fringe["roots"][~changed], planted["roots"][~changed])
