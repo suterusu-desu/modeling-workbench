@@ -846,7 +846,7 @@ LAYER_RADIUS_UM = {
 }
 
 
-def replant_exposed_underfill(rest, previous, observations, *, seed=715):
+def replant_exposed_underfill(rest, previous, observations, *, seed=715, extra=0):
     """Redistribute low-impact undercoat roots to photographed gaps at native pixel scale."""
     from scipy.spatial import cKDTree
 
@@ -856,7 +856,11 @@ def replant_exposed_underfill(rest, previous, observations, *, seed=715):
     native = Mesh(rest["xyz"], rest["triangles"])
     rng = np.random.default_rng(seed)
     slots = np.flatnonzero(previous["underfill"])
-    budget = len(slots) // 3
+    if type(extra) is not int or extra < 0 or (extra and not len(slots)):
+        raise ValueError(
+            "Additional underfill requires an existing undercoat and a nonnegative count"
+        )
+    budget = extra or len(slots) // 3
     points, importance = [], []
     for camera, opacity, target, box in observations:
         alpha = np.asarray(opacity, dtype=float)
@@ -901,15 +905,25 @@ def replant_exposed_underfill(rest, previous, observations, *, seed=715):
     bary = np.maximum(bary, 0.0002)
     new = np.einsum("ni,nij->nj", bary / bary.sum(1, keepdims=True), triangles)
     roots = previous["roots"]
-    # Retain the roots near exposed areas. Move crowded, well-covered roots first.
-    nearest_gap = cKDTree(world).query(roots[slots])[0]
-    spacing = cKDTree(roots).query(roots[slots], k=3)[0][:, -1]
-    priority = np.minimum(nearest_gap, 0.012) / np.maximum(spacing, 0.00015)
-    move = slots[np.argsort(priority)[-budget:]]
+    if extra:
+        # Inherit the physical and length distributions of the existing undercoat.
+        # Append to preserve the input indices of all already evaluated curves.
+        donors = rng.choice(slots, extra)
+        for key, value in previous.items():
+            if key not in ("guides", "group"):
+                packet[key] = np.concatenate((value, value[donors]))
+        move = np.arange(len(roots), len(roots) + extra)
+    else:
+        # Retain the roots near exposed areas. Move crowded, well-covered roots first.
+        nearest_gap = cKDTree(world).query(roots[slots])[0]
+        spacing = cKDTree(roots).query(roots[slots], k=3)[0][:, -1]
+        priority = np.minimum(nearest_gap, 0.012) / np.maximum(spacing, 0.00015)
+        move = slots[np.argsort(priority)[-budget:]]
     micro = cKDTree(previous["guides"][:, 0]).query(new)[1]
     owner = previous["group"][micro]
     for key, values in (("roots", new), ("micro", micro), ("child_group", owner)):
-        packet[key] = previous[key].copy()
+        if not extra:
+            packet[key] = previous[key].copy()
         packet[key][move] = values
     # Carry each receiving macro lock's shared wave into its new members.
     keys, first = np.unique(previous["child_group"], return_index=True)
@@ -917,7 +931,8 @@ def replant_exposed_underfill(rest, previous, observations, *, seed=715):
     index = np.searchsorted(keys, owner).clip(0, len(keys) - 1)
     donor = np.where(keys[index] == owner, first[index], donor)
     for key in ("wave_phase", "wave_axis"):
-        packet[key] = previous[key].copy()
+        if not extra:
+            packet[key] = previous[key].copy()
         packet[key][move] = previous[key][donor]
     return packet, budget
 

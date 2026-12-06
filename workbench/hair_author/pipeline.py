@@ -357,10 +357,13 @@ def read_underfill_repair(path, rest):
     if not observations:
         raise ValueError("Supply measured opacity for at least one scalp region")
     with np.load(source / "synthesis" / "follicles.npz") as f:
-        follicles, moved = replant_exposed_underfill(rest, dict(f), observations)
+        follicles, moved = replant_exposed_underfill(
+            rest, dict(f), observations, extra=packet.get("extra_underfill", 0)
+        )
     with np.load(source / "refined-guides.npz") as f:
         guides = dict(f)
-    return guides, follicles, {"source": str(source), "replanted_underfill": moved}
+    key = "added_underfill" if packet.get("extra_underfill") else "replanted_underfill"
+    return guides, follicles, {"source": str(source), key: moved}
 
 
 def run_shell_cli(args):

@@ -813,3 +813,9 @@ def test_pixel_replant_keeps_other_layers_and_stays_inside_native_cap():
     )
     assert rest["scalp_mask"][hosts].all()
     np.testing.assert_array_equal(edited["guides"], planted["guides"])
+    expanded, added = replant_exposed_underfill(rest, planted, obs, extra=12)
+    assert added == 12
+    for key in ("roots", "micro", "child_group", "wave_axis", "wave_phase"):
+        np.testing.assert_array_equal(expanded[key][:-12], planted[key])
+    assert expanded["underfill"][-12:].all()
+    assert len(expanded["guides"]) == len(g)
