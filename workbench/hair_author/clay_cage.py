@@ -248,6 +248,8 @@ def extract(root, floor, camera_file, prior, *, search_yaw=False, volume_pitch=N
 
 
 def compare(root, floor, cams, masks, prior):
+    (root / "qa").mkdir(exist_ok=True)
+
     def geometry(folder):
         with np.load(folder / "geometry.npz") as f:
             return Mesh(f["hair_xyz"], f["hair_tri"])
@@ -256,7 +258,11 @@ def compare(root, floor, cams, masks, prior):
     with np.load(floor / "lookdev/surface.npz") as f:
         head = Mesh(f["xyz"], f["triangles"])
     result = {}
-    names = ["front", "left", "right", "front-left", "back"]
+    names = [
+        n
+        for n in ("front", "left", "right", "front-left", "front-right", "back")
+        if n in cams
+    ]
     grid = Image.new("RGB", (4 * 290, len(names) * 316), "#222528")
     for row, view in enumerate(names):
         cam = cams[view]

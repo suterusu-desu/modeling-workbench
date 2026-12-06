@@ -226,6 +226,23 @@ def add_shell_cli(commands):
             )
             p.add_argument("--resolution", type=int, default=96)
             p.add_argument(
+                "--length-reference",
+                type=Path,
+                help="Optional registered curve NPZ (xyz in metres, counts) for local main and guide arc budgets",
+            )
+            p.add_argument(
+                "--coverage-views",
+                type=Path,
+                help="Fit a single shell margin to four calibrated scalp mattes before tracing",
+            )
+            p.add_argument(
+                "--margin-pitch",
+                type=float,
+                default=0.0016,
+                help="Metric voxel pitch for local margin completion",
+            )
+
+            p.add_argument(
                 "--counts", type=int, nargs=4, default=(50000, 1000, 1000, 1500)
             )
             p.add_argument("--points", type=int, default=24)
@@ -283,6 +300,7 @@ def read_observations(path):
             angle, confidence = gabor_field(rgb, alpha > 0, item["head_width_px"])
         observations[name] = {
             "camera": item["camera"],
+            "physical_opacity": True,
             "alpha": alpha,
             "confidence": confidence,
             "axial": np.stack((np.cos(2 * angle), np.sin(2 * angle)), axis=-1),
@@ -298,7 +316,7 @@ def run_shell_cli(args):
     from .. import strand_lss, strand_validate
     from ..strand_binding import GROUPS
     from .hair_refine_4view import refine
-    from .hair_shell import from_shell
+    from .hair_shell import LockLengths, complete_scalp_margin, from_shell
 
     dest = args.output.resolve()
     if dest.exists():
@@ -307,14 +325,43 @@ def run_shell_cli(args):
     with np.load(args.rest) as source:
         rest = dict(source)
     if args.cmd == "hair-from-shell":
+        shells = [load_shell(p) for p in args.shells]
+        coverage = None
+        if args.coverage_views:
+            if len(shells) != 1:
+                raise ValueError("Fit a single shell to its own calibrated hair mask")
+            from PIL import Image
+
+            from .hair_refine_4view import VIEWS
+
+            packet = json.loads(args.coverage_views.read_text(encoding="utf8"))
+            if set(packet) != set(VIEWS):
+                raise ValueError("Supply the four calibrated scalp coverage views")
+            masks = {}
+            for name, item in packet.items():
+                with Image.open(args.coverage_views.parent / item["alpha"]) as image:
+                    masks[name] = {
+                        "camera": item["camera"],
+                        "alpha": np.asarray(image.convert("L")) > 127,
+                    }
+            shells[0], coverage = complete_scalp_margin(
+                shells[0], rest, masks, args.margin_pitch
+            )
+        lengths = None
+        if args.length_reference:
+            with np.load(args.length_reference) as reference:
+                lengths = LockLengths(reference["xyz"], reference["counts"])
         data, receipt = from_shell(
             rest,
-            [load_shell(p) for p in args.shells],
+            shells,
             counts=args.counts,
+            lock_lengths=lengths,
             resolution=args.resolution,
             points=args.points,
             seed=args.seed,
         )
+        if coverage is not None:
+            receipt["opaque_shell_coverage"] = coverage
     else:
         with np.load(args.groom) as source:
             data, receipt = refine(

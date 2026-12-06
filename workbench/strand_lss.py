@@ -101,13 +101,13 @@ def head_capsule(vertices, triangles, eyes):
     delta = samples - feet
     if np.any((delta * surface.normals[ids]).sum(1) >= 0):
         raise ValueError("Simulation capsule axis lies outside the native cranium")
-    return dict(
-        joint="head",
-        space="neutral mesh Y-up metres; apply joint skinning matrix",
-        a=yup(endpoints[0]).tolist(),
-        b=yup(endpoints[1]).tolist(),
-        radius_m=float(np.linalg.norm(delta, axis=1).min() * 0.92),
-    )
+    return {
+        "joint": "head",
+        "space": "neutral mesh Y-up metres; apply joint skinning matrix",
+        "a": yup(endpoints[0]).tolist(),
+        "b": yup(endpoints[1]).tolist(),
+        "radius_m": float(np.linalg.norm(delta, axis=1).min() * 0.92),
+    }
 
 
 def json_file(path, data):
@@ -306,7 +306,13 @@ def export(
     folder.mkdir(exist_ok=True)
     combined = LineAsset(materials)
 
+    tri_hash = hashlib.sha256(rest["triangles"].astype("<u4").tobytes()).hexdigest()
+
     def metadata(asset):
+        asset.doc["asset"]["extras"] = {
+            "dnaSHA256": config["dnaSHA256"],
+            "trianglesSHA256": tri_hash,
+        }
         if material_extras is not None:
             for item, extra in zip(
                 asset.doc["materials"], material_extras, strict=True
@@ -347,7 +353,6 @@ def export(
         if name != "Guides":
             offset += shape[0]
     combined.save(arm / "groom.glb")
-    tri_hash = hashlib.sha256(rest["triangles"].astype("<u4").tobytes()).hexdigest()
     manifest = {
         "schema": "bureau.groom/1",
         "geometry": "groom.glb",

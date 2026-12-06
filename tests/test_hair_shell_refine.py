@@ -251,7 +251,8 @@ def test_crown_requires_spiral_handedness():
     )
 
 
-def test_occluded_orientation_and_raster_adjoint():
+@pytest.mark.parametrize("physical_width", [False, True])
+def test_occluded_orientation_and_raster_adjoint(physical_width):
     rest = scalp()
     head = Solid(MeshData("Head", rest["xyz"], rest["triangles"]))
     camera = {
@@ -269,6 +270,8 @@ def test_occluded_orientation_and_raster_adjoint():
         ]
     )
     ends = np.array([0, 2])
+    if physical_width:
+        raster.diameter = np.array([0.18, 0.17, 0.12, 0.1])
     alpha, axis, state = raster.forward(xyz, ends)
     assert axis[21, 20, 0] > 0.99
     swapped = xyz.copy()
@@ -351,6 +354,16 @@ def test_four_view_cli_uses_fields_and_commits_validated_output(tmp_path):
     receipt = json.loads((tmp_path / "fit/authoring.json").read_text())
     assert set(receipt["final"]["views"]) == set(VIEWS)
     assert receipt["root_max_mm"] == 0.0
+    from workbench import strand_validate
+
+    portable = tmp_path / "fit/rtxcr/HairMain.gltf"
+    doc = json.loads(portable.read_text())
+    assert doc["asset"]["extras"]["dnaSHA256"] == config["dnaSHA256"]
+    doc["asset"]["extras"]["dnaSHA256"] = "1" * 64
+    portable.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match="RTXCR head provenance mismatch"):
+        strand_validate.validate(tmp_path / "fit", rest)
+
     with pytest.raises(ValueError, match="new groom output directory"):
         cli.execute(args)
 
@@ -450,3 +463,143 @@ def test_resampled_chord_stops_before_concave_exit():
     assert not strand_binding.contacts(curve, mesh.vertices, mesh.faces).any()
     np.testing.assert_array_equal(curve[0, 0], endpoints[0])
     assert curve[0, 0, 0] < curve[0, 1, 0] < 0
+
+
+@pytest.mark.parametrize("force_grazing", [False, True])
+def test_curved_lock_survives_grazing_the_outer_surface(force_grazing):
+    from workbench.hair_author.hair_shell import FlowVolume, trace
+
+    # A circular lock swept through a quarter turn. Its roof is low enough for
+    # the launch normal to hit it within the first few millimetres.
+    theta = np.linspace(0, 1.25, 50)
+    sections = np.array(
+        [(0.080, -0.003), (0.092, -0.003), (0.092, 0.007), (0.080, 0.007)]
+    )
+    vertices = np.stack(
+        [
+            np.c_[r * np.cos(theta), r * np.sin(theta), np.full(len(theta), z)]
+            for r, z in sections
+        ],
+        axis=1,
+    ).reshape(-1, 3)
+    faces = []
+    for i in range(len(theta) - 1):
+        for j in range(4):
+            a, b = i * 4 + j, i * 4 + (j + 1) % 4
+            faces.extend(((a, a + 4, b + 4), (a, b + 4, b)))
+    last = 4 * (len(theta) - 1)
+    faces.extend(
+        ((0, 1, 2), (0, 2, 3), (last, last + 2, last + 1), (last, last + 3, last + 2))
+    )
+    shell = Solid(MeshData("Curved lock", vertices, np.asarray(faces)))
+    scalp_mesh = slab([-0.1, 0.1], [-0.1, 0.1], lambda x, y: 0 * x, -0.02)
+    head = Solid(scalp_mesh)
+    roots = np.array([[0.086 * np.cos(0.03), 0.086 * np.sin(0.03), 0]])
+    flow = FlowVolume(shell, head, roots, 80)
+    if force_grazing:
+        # Isolate transport from field estimation using the known sculpt tangent
+        # with an outward component that would cross the roof without projection.
+        xyz = (
+            flow.origin
+            + np.moveaxis(np.indices(flow.field.shape[:3]), 0, -1) * flow.pitch
+        )
+        angle = np.arctan2(xyz[..., 1], xyz[..., 0])
+        flow.field = np.stack(
+            (-np.sin(angle), np.cos(angle), np.full_like(angle, 0.45)), axis=-1
+        )
+    p = trace(
+        flow,
+        head,
+        np.c_[roots, [[0, 0, 1]], [[1]]],
+        32,
+        np.random.default_rng(33),
+        "Guides",
+    )[0]
+    angles = np.arctan2(p[:, 1], p[:, 0])
+    # Infer longitudinal progress from the known arc parameter, so backtracking
+    # or motion around the lock cross section cannot inflate the scored length.
+    target = (theta[-1] - angles[0]) * 0.086
+    assert (angles[-1] - angles[0]) * 0.086 > 0.8 * target
+    directions = np.diff(p, axis=0)
+    mid = (angles[:-1] + angles[1:]) * 0.5
+    tangents = np.c_[-np.sin(mid), np.cos(mid), np.zeros_like(mid)]
+    moving = (angles[:-1] > 0.12) & (angles[:-1] < theta[-1] - 0.08)
+    cosine = np.sum(directions * tangents, axis=1) / np.maximum(
+        np.linalg.norm(directions, axis=1), 1e-12
+    )
+    assert np.degrees(np.arccos(cosine[moving].clip(-1, 1))).mean() < 15
+    assert shell.contains(p).all()
+
+
+def test_projected_native_step_preserves_unaffected_fibres_and_roots():
+    from workbench.hair_author.hair_refine_4view import project_native_step
+    from workbench.hair_author.hair_shell import clearance_probe, collision_mesh
+
+    rest = scalp()
+    data = known_strands(rest)
+    original = data["HairMain"]
+    proposed = original.copy()
+    proposed[1:, -1, 2] += 0.004
+    proposed[0, -1, 2] = -0.002
+    expected = proposed.copy()
+    count = project_native_step(
+        proposed,
+        original,
+        data["HairMain_radius"],
+        data["HairMain_host"],
+        collision_mesh(rest),
+        clearance_probe(),
+    )
+    assert count == 1
+    np.testing.assert_array_equal(proposed[1:], expected[1:])
+    np.testing.assert_array_equal(proposed[:, 0], original[:, 0])
+    data["HairMain"] = proposed
+    certify(data, rest, repair=False)
+
+
+def test_margin_completion_covers_missing_native_hairline():
+    pytest.importorskip("skimage")
+    from workbench.hair_author.hair_shell import complete_scalp_margin
+
+    rest = scalp()
+    cam = {
+        "projection": [[1000, 0, 0, 64], [0, 1000, 0, 64]],
+        "toward_camera": [0, 0, 1],
+    }
+    mask = np.zeros((128, 128), bool)
+    mask[48:80, 24:103] = True
+    observations = {"overhead": {"camera": cam, "alpha": mask}}
+    shell = slab([-0.025, 0.025], [-0.025, 0.025], lambda x, y: 0 * x + 0.01, -0.004)
+    _, receipt = complete_scalp_margin(shell, rest, observations, 0.0015)
+    assert receipt["before"]["overhead"]["exposed_percent"] > 20
+    assert receipt["after"]["overhead"]["exposed_percent"] <= 2
+    assert receipt["completed_faces"] > 0
+
+
+def test_fixed_station_resampling_preserves_a_tip_across_a_concave_fold():
+    from workbench.hair_author.hair_shell import sample_lock_paths
+
+    shell = Solid(parted())
+    x = np.linspace(-0.02, 0.02, 121)
+    surface_x = np.linspace(-0.045, 0.045, 19)
+    surface_z = 0.021 - 0.010 * np.exp(-((surface_x / 0.012) ** 2)) - 1.7 * surface_x**2
+    roof = np.interp(x, surface_x, surface_z) - 0.000025
+    dense = np.stack((x, x * 0, roof), axis=-1)[None]
+    assert not strand_binding.contacts(dense, shell.v, shell.t).any()
+    from workbench.hair_author.edits import resample
+
+    assert strand_binding.contacts(resample(dense[0], 12)[None], shell.v, shell.t).any()
+    sampled = sample_lock_paths(dense, 12, shell)
+    np.testing.assert_array_equal(sampled[:, [0, -1]], dense[:, [0, -1]].astype("f4"))
+    assert not strand_binding.contacts(sampled, shell.v, shell.t).any()
+
+
+def test_registered_length_reference_uses_local_arc_and_excludes_intercurve_gaps():
+    from workbench.hair_author.hair_shell import LockLengths
+
+    x = np.r_[np.arange(5), np.arange(10, 15)]
+    roots = np.c_[x, x * 0, x * 0]
+    tips = roots.astype(float)
+    tips[:, 2] = np.where(x < 5, 0.06, 0.12)
+    ref = LockLengths(np.stack((roots, tips), axis=1).reshape(-1, 3), np.full(10, 2))
+    np.testing.assert_allclose(ref.at(roots[[0, -1]]), [0.06, 0.12])

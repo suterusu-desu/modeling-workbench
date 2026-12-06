@@ -93,6 +93,15 @@ def validate(
             == [v for _, v in materials],
             "Calibrated material parameters changed",
         )
+    # Older geometry predates per-file provenance. For stamped geometry,
+    # require the same native head and triangle order on every exchange file.
+    provenance = doc["asset"].get("extras", {})
+    keys = ("dnaSHA256", "trianglesSHA256")
+    if any(k in provenance for k in keys):
+        require(
+            all(provenance.get(k) == manifest["head"][k] for k in keys),
+            "Groom head provenance mismatch",
+        )
     reports = {}
     with np.load(arm / "bound.npz") as disk:
         for mesh in doc["meshes"]:
@@ -121,6 +130,12 @@ def validate(
                     pure["materials"] == doc["materials"],
                     "RTXCR material response differs from Bureau",
                 )
+                stamp = pure["asset"].get("extras", {})
+                if any(k in provenance or k in stamp for k in keys):
+                    require(
+                        all(stamp.get(k) == manifest["head"][k] for k in keys),
+                        "RTXCR head provenance mismatch",
+                    )
                 binary = (pp.parent / pure["buffers"][0]["uri"]).read_bytes()
                 require(
                     len(binary) == pure["buffers"][0]["byteLength"],
@@ -304,7 +319,7 @@ def validate(
         require(
             manifest["physicalLayers"]
             == [
-                dict(id=i, name=k, curves=reports[k]["strands"], mesh=k)
+                {"id": i, "name": k, "curves": reports[k]["strands"], "mesh": k}
                 for i, k in enumerate(patch_layers)
             ],
             "Patch layer layout",

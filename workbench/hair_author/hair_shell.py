@@ -131,7 +131,10 @@ def surface_flow(shell, scalp_centres, pitch, head):
     np.maximum.at(peak, i[across], valley[j[across]])
     crease = strong & (valley >= 0.92 * peak)
     whorls = crown_centres(v, axis, eligible & (normal[:, 2] > 0.65), pitch)
-    seeds = np.union1d(np.flatnonzero(crease), whorls)
+    # A transverse groove lower on a side lock is a direction cue, not another
+    # follicle part. Select sources along the upper envelope of the crease network.
+    crown_band = np.max(v[crease, 2]) - 3 * pitch if crease.any() else np.inf
+    seeds = np.union1d(np.flatnonzero(crease & (v[:, 2] >= crown_band)), whorls)
     if not len(seeds):
         # The high point above the active scalp is the source on unparted shells.
         score = v[:, 2] - cKDTree(scalp_centres).query(v)[0]
@@ -147,7 +150,11 @@ def surface_flow(shell, scalp_centres, pitch, head):
     )
     gravity = np.array([0, 0, -1.0])
     target = grad + 0.45 * (gravity - normal * (normal @ gravity)[:, None])
-    aligned = axis * (target * axis).sum(1)[:, None]
+    # The larger absolute principal curvature runs across a raised ridge or
+    # recessed groove. Follow the other principal direction along the lock.
+    longitudinal = np.argmin(np.abs(curvature), axis=1)
+    along = np.einsum("ni,nij->nj", vectors[np.arange(len(v)), :, longitudinal], basis)
+    aligned = along * (target * along).sum(1)[:, None]
     anisotropy = np.diff(curvature, axis=1) / (abs(curvature).sum(1)[:, None] + 1e-8)
     tangent = unit(target + 2 * anisotropy * aligned)
     return tangent, whorls, crease
@@ -163,6 +170,9 @@ class FlowVolume:
         if not domain.any():
             raise ValueError("Empty shell minus head at this resolution")
         self.depth = ndimage.distance_transform_edt(inside) * self.pitch
+        signed = self.depth - self.pitch * ndimage.distance_transform_edt(~inside)
+        self.wall_distance = ndimage.gaussian_filter(signed, 0.8)
+        self.inward = unit(np.stack(np.gradient(self.wall_distance), axis=-1))
         skin_dist = ndimage.distance_transform_edt(
             ~skull
         ) - ndimage.distance_transform_edt(skull)
@@ -302,6 +312,82 @@ def closed_isosurface(occupied, origin, pitch):
     )
 
 
+def shell_coverage(shell, rest, observations):
+    """Measure exact visible, concept-supported scalp and collect uncovered native faces."""
+    head = Mesh(rest["xyz"], rest["triangles"])
+    missing = np.zeros(len(head.tri), bool)
+    report = {}
+    for name, view in observations.items():
+        camera, target = view["camera"], view["alpha"]
+        box = (0, 0, target.shape[1], target.shape[0])
+        faces, depth = head.raster(camera, box)
+        material, outer = shell.raster(camera, box)
+        supported = (faces >= 0) & rest["scalp_mask"][faces] & (target > 0.5)
+        uncovered = supported & ((material < 0) | (outer < depth))
+        count = int(supported.sum())
+        if not count:
+            raise ValueError(f"No visible concept-supported scalp in {name}")
+        missing[faces[uncovered]] = True
+        report[name] = {
+            "supported_pixels": count,
+            "uncovered_pixels": int(uncovered.sum()),
+            "exposed_percent": 100 * float(uncovered.sum()) / count,
+        }
+    return report, missing
+
+
+def complete_scalp_margin(mesh, rest, observations, pitch, threshold=2.0):
+    """Union a thin scalp-following layer with the shell where calibrated views expose follicles."""
+    if not np.isfinite(pitch) or pitch <= 0 or not 0 <= threshold <= 100:
+        raise ValueError("Expected positive metric pitch and percentage in [0,100]")
+    shell = audited_solid(welded(mesh))
+    before, missing = shell_coverage(shell, rest, observations)
+    if max(v["exposed_percent"] for v in before.values()) <= threshold:
+        return mesh, {"before": before, "after": before, "completed_faces": 0}
+    triangles = rest["xyz"][rest["triangles"][missing]]
+    vertices = np.vstack((shell.v, triangles.reshape(-1, 3)))
+    # Allow a four-voxel tracing corridor outside skin, including oblique silhouettes.
+    margin = 4 * pitch
+    origin = vertices.min(0) - margin - 3 * pitch
+    shape = tuple(np.ceil((vertices.max(0) + margin - origin) / pitch).astype(int) + 4)
+    if np.prod(shape) > 32_000_000:
+        raise ValueError("Margin completion exceeds CPU grid budget")
+    volume = voxelize(shell, origin, pitch, shape)
+    near = np.zeros(shape, bool)
+    for tri in triangles:
+        a, b, c = tri
+        divisions = max(
+            1,
+            int(
+                np.ceil(
+                    np.linalg.norm(tri - np.roll(tri, 1, axis=0), axis=1).max() / pitch
+                )
+            )
+            * 2,
+        )
+        i, j = np.tril_indices(divisions + 1)
+        points = (
+            a
+            + (i - j)[:, None] * (b - a) / divisions
+            + j[:, None] * (c - a) / divisions
+        )
+        near[tuple(np.rint((points - origin) / pitch).astype(int).T)] = True
+    volume |= ndimage.distance_transform_edt(~near) <= margin / pitch
+    xyz, faces, grid = closed_isosurface(volume, origin, pitch)
+    completed = MeshData("Completed shell", xyz, faces)
+    after, _ = shell_coverage(audited_solid(completed), rest, observations)
+    if max(v["exposed_percent"] for v in after.values()) > threshold:
+        raise ValueError(
+            f"Completed shell still misses concept-supported scalp: {after}"
+        )
+    return completed, {
+        "before": before,
+        "after": after,
+        "completed_faces": int(missing.sum()),
+        "grid": grid,
+    }
+
+
 def prepare_head_exterior(rest, pitch):
     """Build a neutral solver domain while preserving native face IDs for clearance."""
     if not np.isfinite(pitch) or pitch <= 0:
@@ -353,7 +439,15 @@ def certify(data, rest, *, repair):
                 break
             if not repair or iteration == 6:
                 raise ValueError(f"{name} fails swept clearance: {stats}")
-            p = strand_clearance.adjust(probe, p, *args, bad, 0.00012 * 1.55**iteration)
+            if iteration >= 4:
+                from ..hair_engine.capillary_fibres import _trim_before_contact
+
+                p = p.copy()
+                _trim_before_contact(p, bad)
+            else:
+                p = strand_clearance.adjust(
+                    probe, p, *args, bad, 0.00012 * 1.55**iteration
+                )
         if not np.array_equal(roots, p[:, 0]):
             raise ValueError("Clearance moved a follicle")
         data[name] = p
@@ -439,14 +533,158 @@ def blue_roots(pool, count, area, name, rng, anterior=(0, -1, 0)):
     raise ValueError("Unable to separate sampled follicles")
 
 
-def trace(flow, head, samples, steps, rng, name, guides=None):
+def advance_in_layer(flow, head, current, velocity, stride, clearance):
+    """Advect along an interior offset of the sculpt, reprojecting grazing steps."""
+    inward = unit(flow.sample(flow.inward, current))
+    depth = flow.sample(flow.wall_distance, current)
+    # Fade the normal component as a strand approaches its own outer layer.
+    tangent = velocity - inward * (velocity * inward).sum(1)[:, None]
+    weight = np.clip(1 - (depth - clearance) / (2 * flow.pitch), 0, 1)
+    velocity = unit(
+        (1 - weight[:, None]) * velocity
+        + weight[:, None]
+        * (
+            tangent
+            + inward * np.clip((clearance - depth) / flow.pitch, -0.4, 0.8)[:, None]
+        )
+    )
+    hit, _, distance = flow.shell.ray(current, velocity)
+    crossed = (hit >= 0) & (distance <= stride + 1e-6)
+    if crossed.any():
+        # The exact first hit supplies the tangent plane at a subgrid ridge.
+        outward = flow.shell.normal[hit[crossed]]
+        slide = velocity[crossed]
+        slide -= outward * (np.maximum(0, (slide * outward).sum(1)) + 0.18)[:, None]
+        velocity[crossed] = unit(slide)
+    hit, _, distance = flow.shell.ray(current, velocity)
+    travel = np.where(
+        hit >= 0, np.minimum(stride, np.maximum(0, distance - 3e-6)), stride
+    )
+    proposal = current + velocity * travel[:, None]
+    collided = head.contains(proposal)
+    if collided.any():
+        skin = unit(flow.sample(flow.skin_normal, current[collided]))
+        slide = velocity[collided]
+        slide += skin * (0.35 - np.minimum(0, (slide * skin).sum(1)))[:, None]
+        slide = unit(slide)
+        hit, _, distance = flow.shell.ray(current[collided], slide)
+        length = np.where(
+            hit >= 0,
+            np.minimum(stride[collided], np.maximum(0, distance - 3e-6)),
+            stride[collided],
+        )
+        proposal[collided] = current[collided] + slide * length[:, None]
+    good = ~head.contains(proposal) & flow.shell.contains(proposal)
+    return np.where(good[:, None], proposal, current)
+
+
+def crossing_chords(shell, points):
+    edge = np.diff(points, axis=1)
+    length = np.linalg.norm(edge, axis=2)
+    direction = unit(edge).reshape(-1, 3)
+    origin = points[:, :-1].reshape(-1, 3)
+    hits = np.zeros(length.size, bool)
+    for shift in (0.0, 1e-6):
+        face, _, distance = shell.ray(origin + shift * direction, direction)
+        hits |= (face >= 0) & (distance + shift < length.ravel())
+    return hits.reshape(length.shape)
+
+
+def sample_lock_paths(paths, steps, shell):
+    """Retain bend stations where a regular arc-length chord cuts across a fold."""
+    sampled = np.stack([resample(p, steps) for p in paths]).astype("f4")
+    affected = crossing_chords(shell, sampled).any(1)
+    if not affected.any():
+        return sampled
+    dense = paths[affected].astype("f4")
+    arc = np.pad(
+        np.linalg.norm(np.diff(dense, axis=1), axis=2).cumsum(1), ((0, 0), (1, 0))
+    )
+    rows = np.arange(len(dense))[:, None]
+    nodes = np.arange(dense.shape[1])
+    last = np.argmax(arc, axis=1)
+    indices = np.column_stack((np.zeros_like(last), last))
+    for _ in range(steps - 2):
+        selected = dense[rows, indices]
+        bad = crossing_chords(shell, selected)
+        # Map every traced station to the two retained endpoints of its interval.
+        owner = np.zeros(arc.shape, dtype=int)
+        owner[rows, indices] = np.arange(indices.shape[1])
+        owner = np.minimum(np.maximum.accumulate(owner, axis=1), indices.shape[1] - 2)
+        left, right = indices[rows, owner], indices[rows, owner + 1]
+        span = arc[rows, right] - arc[rows, left]
+        fraction = (arc - arc[rows, left]) / np.maximum(span, 1e-20)
+        interp = dense[rows, left] + fraction[..., None] * (
+            dense[rows, right] - dense[rows, left]
+        )
+        error = np.linalg.norm(dense - interp, axis=2)
+        # In a safe interval split for curvature and even spacing. In an
+        # intersecting interval first spend a station at the greatest bend.
+        priority = error + 0.25 * span * np.minimum(fraction, 1 - fraction)
+        priority += bad[rows, owner] * (arc[:, -1:] + 8 * error)
+        interior = (nodes > left) & (nodes < right)
+        split = np.argmax(np.where(interior, priority, -np.inf), axis=1)
+        indices = np.sort(np.column_stack((indices, split)), axis=1)
+    curves = dense[rows, indices]
+    for row in np.flatnonzero(last + 1 < steps):
+        curve = dense[row, : last[row] + 1]
+        while len(curve) < steps:
+            i = np.linalg.norm(np.diff(curve, axis=0), axis=1).argmax()
+            curve = np.insert(curve, i + 1, 0.5 * (curve[i] + curve[i + 1]), axis=0)
+        curves[row] = curve
+    sampled[affected] = curves
+    return sampled
+
+
+class LockLengths:
+    """Optional measured arc budget from registered reference follicles in metres."""
+
+    def __init__(self, xyz, counts):
+        counts = np.asarray(counts)
+        xyz = np.asarray(xyz)
+        if (
+            counts.ndim != 1
+            or counts.dtype.kind not in "iu"
+            or not len(counts)
+            or np.any(counts < 2)
+            or xyz.shape != (int(counts.sum()), 3)
+            or not np.isfinite(xyz).all()
+        ):
+            raise ValueError(
+                "Expected packed finite XYZ curves and integer station counts"
+            )
+        end = np.cumsum(counts, dtype=np.intp)
+        start = np.r_[0, end[:-1]]
+        segment = np.linalg.norm(np.diff(xyz, axis=0, append=xyz[-1:]), axis=1)
+        segment[end - 1] = 0
+        self.lengths = np.add.reduceat(segment, start)
+        if not np.all(self.lengths > 0):
+            raise ValueError("Reference curves must have positive arc length")
+        self.roots = cKDTree(xyz[start])
+
+    def at(self, roots):
+        k = min(5, len(self.lengths))
+        _, ids = self.roots.query(roots, k=np.arange(1, k + 1))
+        return np.median(self.lengths[ids], axis=1)
+
+
+def trace(flow, head, samples, steps, rng, name, guides=None, lock_lengths=None):
     points, normals, feather = samples[:, :3], samples[:, 3:6], samples[:, 6]
     step = flow.pitch * 0.65
     _, _, thickness = flow.shell.ray(points, normals)
     depth = np.minimum(thickness * rng.uniform(0.12, 0.92, len(points)), 12 * step)
     path = [points.copy(), points + normals * step]
     length = np.ptp(flow.shell.v, axis=0)
-    limit = np.linalg.norm(length) * (0.35 + 1.4 * feather)
+    clearance = np.clip(
+        thickness * rng.uniform(0.05, 0.32, len(points)), step, 5 * step
+    )
+    # Allow travel to the fall or the distal rim, including shallow horizontal locks.
+    fall = points[:, 2] - np.quantile(flow.shell.v[:, 2], 0.04)
+    limit = np.maximum(
+        (length.max() - 0.6 * min(length[2], length.max())), 1.25 * fall
+    ) * (0.8 + 0.4 * feather)
+    if lock_lengths is not None and name in ("HairMain", "Guides"):
+        limit = np.minimum(limit, lock_lengths.at(points))
     if name.startswith("Baby"):
         limit *= rng.uniform(0.06, 0.18, len(points))
     moved = np.full(len(points), step)
@@ -474,20 +712,24 @@ def trace(flow, head, samples, steps, rng, name, guides=None):
         direction -= n * np.minimum(0, (direction * n).sum(1) * near)[:, None]
         direction = unit(direction)
         stride = np.minimum(step, np.maximum(0, limit - moved))
-        # Cap finite segments at the first exact exit, including thin concave walls.
-        hit, _, distance = flow.shell.ray(current, direction)
-        stride = np.where(
-            hit >= 0, np.minimum(stride, np.maximum(0, distance - 1e-6)), stride
+        previous = unit(path[-1] - path[-2])
+        # Parallel transport the previous heading into the local tangent plane.
+        # This prevents voxel-scale ridge features from reversing a growing lock.
+        inward = unit(flow.sample(flow.inward, current))
+        previous -= inward * (previous * inward).sum(1)[:, None]
+        follow = np.clip(
+            1 - flow.sample(flow.wall_distance, current) / (4 * step), 0, 1
         )
-        proposal = current + direction * stride[:, None]
-        live &= ~head.contains(proposal) & (stride > 1e-7)
+        direction = unit(direction + 1.6 * follow[:, None] * previous)
+        proposal = advance_in_layer(flow, head, current, direction, stride, clearance)
+        travelled = np.linalg.norm(proposal - current, axis=1)
+        live &= (travelled > 1e-7) & (stride > 1e-7)
         path.append(np.where(live[:, None], proposal, current))
-        moved += live * stride
-        live &= stride >= step * 0.999
+        moved += live * travelled
         if not np.any(live):
             break
     paths = np.stack(path, axis=1)
-    return np.stack([resample(p, steps) for p in paths]).astype("f4")
+    return sample_lock_paths(paths, steps, flow.shell)
 
 
 def stop_at_shell_exit(strands, shell):
@@ -543,6 +785,7 @@ def from_shell(
     points=24,
     resolution=96,
     seed=715,
+    lock_lengths=None,
 ):
     """Return a standard bound groom plus CPU field and clearance measurements."""
     mask = np.asarray(rest["scalp_mask"])
@@ -592,7 +835,7 @@ def from_shell(
             pool = np.delete(pool, selected, axis=0)
             strands = np.concatenate(
                 [
-                    trace(flow, head, part, points, rng, name, guides)
+                    trace(flow, head, part, points, rng, name, guides, lock_lengths)
                     for part in np.array_split(
                         roots, max(1, int(np.ceil(len(roots) / 512)))
                     )
@@ -619,20 +862,30 @@ def from_shell(
             data[name + "_lock"] = layer_id
             data[name + "_subclump"] = np.zeros_like(layer_id)
         data.update(guide_bindings(data))
-    trims = {}
-    for name in GROUPS:
-        trims[name] = 0
-        for strands, (flow, _, _) in zip(
-            np.split(data[name], np.cumsum(budgets[name])[:-1]), layers, strict=True
-        ):
-            trims[name] += stop_at_shell_exit(strands, flow.shell)
-            if (
-                not flow.shell.contains(strands.reshape(-1, 3)).all()
-                or strand_binding.contacts(strands, flow.shell.v, flow.shell.t).any()
+    trims = dict.fromkeys(GROUPS, 0)
+    for _ in range(4):
+        clipped = 0
+        for name in GROUPS:
+            for strands, (flow, _, _) in zip(
+                np.split(data[name], np.cumsum(budgets[name])[:-1]), layers, strict=True
             ):
-                raise ValueError("A cleared shaft left its assigned shell")
-    if any(trims.values()):
-        clearance = certify(data, rest, repair=False)
+                count = stop_at_shell_exit(strands, flow.shell)
+                trims[name] += count
+                clipped += count
+                if (
+                    not flow.shell.contains(strands.reshape(-1, 3)).all()
+                    or strand_binding.contacts(
+                        strands, flow.shell.v, flow.shell.t
+                    ).any()
+                ):
+                    raise ValueError("A cleared shaft left its assigned shell")
+        if not clipped:
+            break
+        # Resampling a clipped arc can introduce a head chord. Recheck both
+        # surfaces after a repair, including the final float32 curve stations.
+        clearance = certify(data, rest, repair=True)
+    else:
+        raise ValueError("Head and shell clearance did not converge")
     return data, {
         "exit_clips": trims,
         "layers": [flow.stats for flow, _, _ in layers],
