@@ -98,6 +98,6 @@ Blender-backed tests run automatically when a supported Blender executable is av
 ## Documentation & License
 
 - [CLI & workflow reference](docs/REFERENCE.md) — subcommands, provider boundaries, facial DNA, strand grooming, and reversible trials
-- [Garment simulation integration & prune plan](docs/GARMENT-SIM-PRUNE-PLAN.md) — D90 Gate 6 `BS-Cloth` + `Untangling26` replacement boundary and legacy prune matrix
+- [Garment simulation integration & prune plan](docs/GARMENT-SIM-PRUNE-PLAN.md) — D90/D94 Gate 6 `NeDO` (`zhojyu/nedo`) unified cloth/deformable boundary and legacy prune matrix (retiring `BS-Cloth` & `Untangling26`)
 - [Operator skill manual](workbench/SKILL.md) — lane routing and inspection gates for agent workflows
 - [LICENSE](LICENSE) — MIT License ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for vendored MIT skills)
