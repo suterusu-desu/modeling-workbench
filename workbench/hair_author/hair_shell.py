@@ -97,7 +97,45 @@ def crown_centres(vertices, axis, eligible, pitch):
     return np.asarray(centres, dtype=int)
 
 
-def surface_flow(shell, scalp_centres, pitch, head):
+def fused_tangents(vertices, normal, ridge, observations, anterior, shell):
+    """Lift unoriented image lines into the sculpt tangent plane at visible vertices."""
+    from .projection import project
+
+    up = np.array([0.0, 0.0, 1.0])
+    back = -unit(np.asarray(anterior, float))
+    # Frontal growth climbs away from the hairline, crown growth combs back,
+    # and posterior growth falls to the nape.
+    facing = normal @ -back
+    comb = back + (1.5 * facing - 0.3)[:, None] * up
+    comb = unit(comb - normal * (comb * normal).sum(1)[:, None])
+    ridge = np.where((ridge * comb).sum(1)[:, None] < 0, -ridge, ridge)
+    anchor = unit(1.5 * comb + 0.5 * ridge)
+    tensor = np.zeros((len(vertices), 3, 3))
+    for view in observations.values():
+        cam = view["camera"]
+        h, w = view["alpha"].shape
+        uv = np.rint(project(cam, vertices)).astype(int)
+        x, y = np.clip(uv.T, 0, np.array([[w - 1], [h - 1]]))
+        visible = np.all(uv == np.column_stack((x, y)), axis=1)
+        toward = np.asarray(cam["toward_camera"])
+        _, depth = shell.raster(cam, (0, 0, w, h))
+        matrix = np.array(cam["projection"])[:, :3]
+        visible &= vertices @ toward >= depth[y, x] - 2 / np.linalg.norm(matrix[0])
+        weight = visible * view["alpha"][y, x] * view["confidence"][y, x]
+        weight *= np.maximum(0, normal @ toward)
+        axis = view["axial"][y, x]
+        angle = 0.5 * np.arctan2(axis[:, 1], axis[:, 0])
+        plane = -np.sin(angle)[:, None] * matrix[0] + np.cos(angle)[:, None] * matrix[1]
+        direction = unit(np.cross(normal, plane))
+        tensor += weight[:, None, None] * direction[:, :, None] * direction[:, None, :]
+    tensor += 0.14 * anchor[:, :, None] * anchor[:, None, :]
+    line = np.linalg.eigh(tensor)[1][:, :, -1]
+    return unit(
+        line * np.where((line * anchor).sum(1) < 0, -1, 1)[:, None] + 0.15 * anchor
+    )
+
+
+def surface_flow(shell, scalp_centres, pitch, head, observations=None, anterior=None):
     """Fit the normal derivative in each vertex tangent plane, then orient the line field."""
     v, t = shell.v, shell.t
     normal = np.zeros_like(v)
@@ -157,11 +195,23 @@ def surface_flow(shell, scalp_centres, pitch, head):
     aligned = along * (target * along).sum(1)[:, None]
     anisotropy = np.diff(curvature, axis=1) / (abs(curvature).sum(1)[:, None] + 1e-8)
     tangent = unit(target + 2 * anisotropy * aligned)
+    if observations is not None:
+        tangent = fused_tangents(v, normal, tangent, observations, anterior, shell)
     return tangent, whorls, crease
 
 
 class FlowVolume:
-    def __init__(self, shell, head, scalp_centres, resolution):
+    def __init__(
+        self,
+        shell,
+        head,
+        scalp_centres,
+        resolution,
+        *,
+        observations=None,
+        anterior=None,
+        ridge_shell=None,
+    ):
         self.shell = shell
         self.origin, self.pitch, shape = grid_for(shell.v, resolution)
         inside = voxelize(shell, self.origin, self.pitch, shape)
@@ -179,16 +229,22 @@ class FlowVolume:
         skin_n = unit(np.stack(np.gradient(skin_dist), axis=-1))
         outer = domain & ~ndimage.binary_erosion(inside)
         inner = domain & ndimage.binary_dilation(skull)
-        tangent, whorls, crease = surface_flow(shell, scalp_centres, self.pitch, head)
-        self.part_vertices = shell.v[crease]
+        outer_sculpt = shell if ridge_shell is None else ridge_shell
+        self.combed = observations is not None
+        tangent, whorls, crease = surface_flow(
+            outer_sculpt, scalp_centres, self.pitch, head, observations, anterior
+        )
+        self.part_vertices = outer_sculpt.v[crease]
         boundary = self.origin + np.argwhere(outer) * self.pitch
         if not len(boundary):
             raise ValueError("Hair volume lacks an exposed outer boundary")
         # A nearest triangle query on the actual sculpt preserves grooves between vertices.
         probe = clearance_probe()
-        face = probe.query(shell.v, shell.t, boundary[:, None])[:, 0]
-        _, bary = strand_binding.triangle_feet(boundary, shell.v[shell.t[face]])
-        values = unit(np.einsum("ij,ijk->ik", bary, tangent[shell.t[face]]))
+        face = probe.query(outer_sculpt.v, outer_sculpt.t, boundary[:, None])[:, 0]
+        _, bary = strand_binding.triangle_feet(
+            boundary, outer_sculpt.v[outer_sculpt.t[face]]
+        )
+        values = unit(np.einsum("ij,ijk->ik", bary, tangent[outer_sculpt.t[face]]))
         ids = np.full(shape, -1, dtype=np.int32)
         ids[domain] = np.arange(domain.sum())
         cell = np.argwhere(domain)
@@ -424,12 +480,12 @@ def clearance_probe():
     )
 
 
-def certify(data, rest, *, repair):
+def certify(data, rest, *, repair, groups=GROUPS):
     """Use the same physical follicle exception and swept segment test as deployment."""
     probe = clearance_probe()
     mesh = collision_mesh(rest)
     counts = {}
-    for name in GROUPS:
+    for name in groups:
         p = data[name]
         roots = p[:, 0].copy()
         args = (data[name + "_radius"], data[name + "_host"], mesh.vertices, mesh.faces)
@@ -673,7 +729,13 @@ def trace(flow, head, samples, steps, rng, name, guides=None, lock_lengths=None)
     step = flow.pitch * 0.65
     _, _, thickness = flow.shell.ray(points, normals)
     depth = np.minimum(thickness * rng.uniform(0.12, 0.92, len(points)), 12 * step)
-    path = [points.copy(), points + normals * step]
+    launch = normals
+    if flow.combed:
+        initial = flow.sample(flow.field, points)
+        flat = unit(initial - normals * (initial * normals).sum(1)[:, None])
+        angle = np.deg2rad(rng.uniform(25, 35, len(points)))[:, None]
+        launch = unit(flat * np.cos(angle) + normals * np.sin(angle))
+    path = [points.copy(), points + launch * step]
     length = np.ptp(flow.shell.v, axis=0)
     clearance = np.clip(
         thickness * rng.uniform(0.05, 0.32, len(points)), step, 5 * step
@@ -702,7 +764,10 @@ def trace(flow, head, samples, steps, rng, name, guides=None, lock_lengths=None)
         # Lift through a sampled fraction of the local thickness before following the
         # harmonic field. Different streamlines then occupy different depths.
         lift = np.exp(-moved / np.maximum(depth, 1e-6))
-        direction += normals * (2.4 * lift[:, None])
+        if flow.combed:
+            direction = unit(direction * (1 - lift[:, None]) + launch * lift[:, None])
+        else:
+            direction += normals * (2.4 * lift[:, None])
         if guides is not None:
             col = np.minimum((guide_arc < (moved + step)[:, None]).sum(1), steps - 1)
             toward = guide[np.arange(len(guide)), col] - current
@@ -891,3 +956,64 @@ def from_shell(
         "layers": [flow.stats for flow, _, _ in layers],
         "clearance": clearance,
     }
+
+
+def shell_guides(
+    rest,
+    domain_mesh,
+    ridge_mesh,
+    observations,
+    *,
+    count=2200,
+    points=28,
+    resolution=96,
+    seed=715,
+    lengths=None,
+):
+    """Trace and fair only sculpt guides. Child follicles are planted separately."""
+    if count < 4 or not 16 <= points <= 32:
+        raise ValueError("Expected at least four guides and 16–32 stations")
+    if set(observations) != {"front", "back", "left", "right"}:
+        raise ValueError("Supply the four calibrated guide observations")
+    mask = rest["scalp_mask"]
+    head = domain_head(rest)
+    shell = audited_solid(welded(domain_mesh))
+    sculpt = audited_solid(welded(ridge_mesh))
+    centres = rest["xyz"][rest["triangles"][mask]].mean(1)
+    flow = FlowVolume(
+        shell,
+        head,
+        centres,
+        resolution,
+        observations=observations,
+        anterior=rest["anterior"],
+        ridge_shell=sculpt,
+    )
+    rng = np.random.default_rng(seed)
+    pool, area = root_candidates(
+        rest, mask, shell, head, flow, max(4096, count * 8), rng
+    )
+    ids = blue_roots(pool, count, area, "Guides", rng, rest["anterior"])
+    curves = np.concatenate(
+        [
+            trace(flow, head, roots, points, rng, "Guides", lock_lengths=lengths)
+            for roots in np.array_split(pool[ids], max(1, int(np.ceil(count / 512))))
+        ]
+    )
+    # Pin launch and tip. Only accept smoothing where both adjoining chords
+    # stay inside the sculpted volume.
+    for _ in range(3):
+        smooth = curves.copy()
+        smooth[:, 2:-1] += 0.30 * (
+            0.5 * (curves[:, 1:-2] + curves[:, 3:]) - curves[:, 2:-1]
+        )
+        safe = ~crossing_chords(shell, smooth).any(1)
+        curves[safe] = smooth[safe]
+    data, _ = strand_binding.bind_groups(
+        {"Guides": curves}, rest, seed, names=("Guides",)
+    )
+    data["Guides"][:, 0] = strand_binding.rooted(
+        rest["xyz"], rest["triangles"], data["Guides_host"], data["Guides_bind"]
+    )
+    audit = certify(data, rest, repair=True, groups=("Guides",))
+    return data, {"harmonic": flow.stats, "neutral": audit, "guides": count}

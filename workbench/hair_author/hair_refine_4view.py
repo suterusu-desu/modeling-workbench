@@ -274,11 +274,11 @@ def root_graph(rest, data, roots):
     ).T
 
 
-def orientation_displacement(layout, data, cameras, views):
+def orientation_displacement(layout, data, cameras, views, groups=GROUPS):
     """Integrate a length-preserving tangent adjustment inferred from visible image axes."""
     out = np.zeros_like(layout.xyz)
     offset = 0
-    for name in GROUPS:
+    for name in groups:
         curves = data[name]
         group = out[offset : offset + curves.size // 3].reshape(curves.shape)
         offset += curves.size // 3
@@ -615,4 +615,281 @@ def refine(data, rest, views, *, grid_size=5, iterations=35, seconds=120):
         "root_max_mm": float(root_error * 1000),
         "before_clearance": before_clearance,
         "after_clearance": after_clearance,
+    }
+
+
+def projected_guide_direction(points, camera, view):
+    """Confidence-weighted axial residual at visible guide segment midpoints.
+
+    Weight by projected length so almost end-on segments contribute little.
+    The local derivative holds pixel correspondences fixed for a solver step.
+    """
+    matrix = camera.matrix[:, :3]
+    starts, ends = points[:, :-1], points[:, 1:]
+    mid = (starts + ends) * 0.5
+    pixel = np.rint(project(camera.camera, mid.reshape(-1, 3))).astype(int)
+    h, w = camera.shape
+    x, y = pixel.T
+    visible = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+    x, y = x.clip(0, w - 1), y.clip(0, h - 1)
+    visible &= (
+        mid.reshape(-1, 3) @ camera.toward
+        >= camera.head_z[y * w + x] - camera.depth_band
+    )
+    weight = visible * view["alpha"][y, x] * view["confidence"][y, x]
+    target = view["axial"][y, x]
+    theta = 0.5 * np.arctan2(target[:, 1], target[:, 0])
+    normal = np.column_stack((-np.sin(theta), np.cos(theta)))
+    edge = (ends - starts).reshape(-1, 3) @ matrix.T
+    length = np.sqrt(np.sum(edge**2, axis=1) + 0.25)
+    signed = (edge * normal).sum(1)
+    # Quotient of integrated perpendicular energy and visible arc length.
+    denom = max(float(weight @ length), 1e-9)
+    ratio = signed / length
+    cost = float(weight @ (signed * ratio)) / denom
+    derivative = (
+        2 * ratio[:, None] * normal
+        - (ratio**2 + cost)[:, None] * edge / length[:, None]
+    )
+    force = ((weight[:, None] / denom * derivative) @ matrix).reshape(starts.shape)
+    grad = np.zeros_like(points, dtype=float)
+    grad[:, :-1] -= force
+    grad[:, 1:] += force
+    return cost, grad
+
+
+def guide_basis(k):
+    t = np.linspace(0, 1, k)
+    # A pinned launch and four free Bernstein controls per guide. No shared spatial lattice.
+    t = np.maximum(0, (t - t[1]) / (1 - t[1]))
+    return np.stack(
+        [4 * t * (1 - t) ** 3, 6 * t**2 * (1 - t) ** 2, 4 * t**3 * (1 - t), t**4],
+        axis=1,
+    )
+
+
+def refine_guides(data, rest, observations, *, iterations=15, seconds=150):
+    """Fit independent quartic guide curves, sharing displacement across adjacent follicles."""
+    from types import SimpleNamespace
+
+    if set(observations) != set(VIEWS) or iterations < 1 or seconds <= 0:
+        raise ValueError("Supply four calibrated views and a positive solver budget")
+    source = data["Guides"]
+    n, k = source.shape[:2]
+    if n < 2 or k < 5:
+        raise ValueError("Guide refinement needs multiple sampled guides")
+    native = collision_mesh(rest)
+    head = Mesh(native.vertices, native.faces)
+    certify(data, rest, repair=False, groups=("Guides",))
+    roots = rooted(
+        rest["xyz"], rest["triangles"], data["Guides_host"], data["Guides_bind"]
+    )
+    if not np.array_equal(roots, source[:, 0]):
+        raise ValueError("Guide roots must match the native binding exactly")
+    neighbors = cKDTree(roots).query(roots, k=min(n, 5))[1][:, 1:]
+    tails = (np.arange(n)[:, None] * k + np.arange(k - 1)).ravel()
+    basis = guide_basis(k)
+    extent = np.linalg.norm(np.ptp(source.reshape(-1, 3), axis=0))
+    scale = 0.09 * extent
+    views = [dict(observations[name]) for name in VIEWS]
+    cams = [Splatter(v["camera"], v["alpha"].shape, head) for v in views]
+    scalp_faces = np.zeros(len(native.faces), dtype=bool)
+    scalp_faces[: len(rest["triangles"])] = rest["scalp_mask"]
+    for cam, v in zip(cams, views, strict=True):
+        h, w = v["alpha"].shape
+        face, _ = head.raster(cam.camera, (0, 0, w, h))
+        v["coverage_weight"] = 1 + 3 * (face >= 0) * scalp_faces[face] * v["alpha"]
+    target = orientation_displacement(
+        SimpleNamespace(xyz=source.reshape(-1, 3)),
+        data,
+        cams,
+        views,
+        groups=("Guides",),
+    ).reshape(source.shape)
+    comb = np.einsum("bk,nkd->nbd", np.linalg.pinv(basis), target) / scale
+    probe = clearance_probe()
+    best = [np.inf, source.copy(), None]
+    history = []
+    started = monotonic()
+
+    def evaluate(flat):
+        controls = flat.reshape(n, 4, 3)
+        trial = (source + scale * np.einsum("kb,nbd->nkd", basis, controls)).astype(
+            source.dtype
+        )
+        projected = project_native_step(
+            trial, source, data["Guides_radius"], data["Guides_host"], native, probe
+        )
+        xyz = trial.reshape(-1, 3)
+        cost = 0.0
+        grad = np.zeros_like(xyz, dtype=float)
+        scores = {}
+        for key, cam, view in zip(VIEWS, cams, views, strict=True):
+            alpha, axis, state = cam.forward(xyz, tails)
+            loss, da, do = image_loss(alpha, axis, view)
+            angular, local_grad = projected_guide_direction(trial, cam, view)
+            loss["visible_segment_direction"] = angular
+            cost += 8 * angular / len(cams)
+            grad += 8 * local_grad.reshape(xyz.shape) / len(cams)
+            scores[key] = loss
+            cost += (
+                loss["silhouette"] + loss["coverage"] + 0.25 * loss["orientation"]
+            ) / 4
+            grad += cam.backward(state, alpha, axis, da, do) / 4
+        g = scale * np.einsum("kb,nkd->nbd", basis, grad.reshape(source.shape))
+        # A guide is a section of an eventual lock. The image-line prior supplies
+        # a direction even where a sparse guide has no silhouette gradient.
+        residual = controls - comb
+        cost += 0.16 * np.mean(residual**2)
+        g += (0.32 / residual.size) * residual
+        diff = controls[:, None] - controls[neighbors]
+        cost += 0.12 * np.mean(diff**2)
+        dg = (0.24 / diff.size) * diff
+        g += dg.sum(1)
+        np.add.at(g, neighbors, -dg)
+        history.append(
+            {"loss": float(cost), "views": scores, "contacted_guides": projected}
+        )
+        if cost < best[0]:
+            best[:] = [cost, trial.copy(), flat.copy()]
+        return cost * n, g.ravel() * n
+
+    zero = np.zeros_like(comb)
+    evaluate(zero.ravel())
+    evaluate(np.clip(0.60 * comb, -1, 1).ravel())
+
+    def bounded(x):
+        if monotonic() - started > seconds:
+            raise TimeoutError
+        return evaluate(x)
+
+    try:
+        minimize(
+            bounded,
+            best[2],
+            jac=True,
+            method="L-BFGS-B",
+            bounds=[(-1, 1)] * zero.size,
+            options={"maxiter": iterations, "maxls": 8, "ftol": 1e-8},
+        )
+    except TimeoutError:
+        pass
+    result = dict(data, Guides=best[1])
+    certify(result, rest, repair=False, groups=("Guides",))
+    delta = np.linalg.norm(best[1] - source, axis=2) * 1000
+    return result, {
+        "history": history,
+        "best_loss": float(best[0]),
+        "root_mm": float(delta[:, 0].max()),
+        "max_mm": float(delta.max()),
+        "p95_mm": float(np.percentile(delta, 95)),
+        "seconds": monotonic() - started,
+    }
+
+
+def fit_measured_contours(data, rest, views, mattes):
+    """Transfer a measured child silhouette residual to root-pinned guide controls."""
+    if set(views) != set(VIEWS) or set(mattes) != set(VIEWS):
+        raise ValueError(
+            "Supply four calibrated target views and matching measured opacity"
+        )
+    points = data["Guides"]
+    count, knots = points.shape[:2]
+    if count < 4 or knots < 5:
+        raise ValueError("Contour feedback requires at least four sampled guides")
+    expected = rooted(
+        rest["xyz"], rest["triangles"], data["Guides_host"], data["Guides_bind"]
+    )
+    if not np.array_equal(points[:, 0], expected):
+        raise ValueError("Measured guides belong to a different native binding")
+    certify(data, rest, repair=False, groups=("Guides",))
+    basis = guide_basis(knots)
+    native = collision_mesh(rest)
+    mesh = Mesh(native.vertices, native.faces)
+    # Four displacement vectors (metres) per guide. Each visible camera
+    # constrains only motion in its image plane.
+    lhs = np.tile(0.15 * np.eye(12), (count, 1, 1))
+    rhs = np.zeros((count, 12))
+    observations = {}
+    for name in VIEWS:
+        view = views[name]
+        target = np.asarray(view["alpha"]) >= 0.5
+        measured = np.asarray(mattes[name], dtype=float)
+        if (
+            measured.shape != target.shape
+            or not np.isfinite(measured).all()
+            or np.any((measured < 0) | (measured > 1))
+        ):
+            raise ValueError(
+                "Measured opacity and target must share a calibrated image"
+            )
+        h, w = target.shape
+        scale = max(1, np.ptp(np.where(target)[1])) if target.any() else 1
+        # Estimate the envelope at lock scale, suppressing single-strand holes.
+        blur = max(1.0, 0.007 * scale)
+        source = ndimage.gaussian_filter(measured, blur) >= 0.45
+        target = ndimage.gaussian_filter(target.astype(float), blur) >= 0.45
+        if not source.any() or not target.any():
+            raise ValueError("Empty calibrated hair silhouette")
+        if np.array_equal(source, target):
+            observations[name] = 0.0
+            continue
+        boundary = source & ~ndimage.binary_erosion(source)
+        distance, near = ndimage.distance_transform_edt(~boundary, return_indices=True)
+        signed = ndimage.gaussian_filter(
+            ndimage.distance_transform_edt(target)
+            - ndimage.distance_transform_edt(~target),
+            blur,
+        )
+        dy, dx = np.gradient(signed)
+        normal = unit(np.stack((dx, dy), axis=-1))
+        shift = -np.clip(signed, -0.13 * scale, 0.13 * scale)[..., None] * normal
+        # Average only boundary correspondences, avoiding attraction to arbitrary
+        # interior texture or independent hairs in a sparse section.
+        mass = np.maximum(ndimage.gaussian_filter(boundary.astype(float), blur), 1e-9)
+        edge_shift = np.stack(
+            [
+                ndimage.gaussian_filter(s * boundary, blur) / mass
+                for s in shift.transpose(2, 0, 1)
+            ],
+            axis=-1,
+        )
+        cam = Splatter(view["camera"], target.shape, mesh)
+        uv = np.rint(project(cam.camera, points)).astype(int)
+        x, y = uv.transpose(2, 0, 1)
+        inside = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+        x, y = x.clip(0, w - 1), y.clip(0, h - 1)
+        weight = inside * (
+            points @ cam.toward >= cam.head_z[y * w + x] - cam.depth_band
+        )
+        weight = weight * np.exp(-0.5 * (distance[y, x] / (0.07 * scale)) ** 2)
+        delta = edge_shift[near[0, y, x], near[1, y, x]]
+        pixels_per_m = np.linalg.norm(cam.matrix[0, :3])
+        projection = cam.matrix[:, :3] / pixels_per_m
+        design = np.einsum("kb,ac->kabc", basis, projection).reshape(knots, 2, 12)
+        lhs += np.einsum("nk,kai,kaj->nij", weight, design, design, optimize=True)
+        rhs += np.einsum(
+            "nk,kai,nka->ni", weight, design, delta / pixels_per_m, optimize=True
+        )
+        observations[name] = float(np.mean(np.linalg.norm(shift[boundary], axis=1)))
+    controls = np.linalg.solve(lhs, rhs[..., None])[..., 0].reshape(count, 4, 3)
+    neighbors = cKDTree(points[:, 0]).query(points[:, 0], k=min(4, count))[1]
+    controls = 0.85 * controls + 0.15 * controls[neighbors].mean(1)
+    trial = (points + np.einsum("kb,nbd->nkd", basis, controls)).astype(points.dtype)
+    contacts = project_native_step(
+        trial,
+        points,
+        data["Guides_radius"],
+        data["Guides_host"],
+        native,
+        clearance_probe(),
+    )
+    result = dict(data, Guides=trial)
+    certify(result, rest, repair=False, groups=("Guides",))
+    return result, {
+        "mean_contour_residual_px": observations,
+        "contacted_guides": contacts,
+        "max_station_shift_mm": float(
+            np.linalg.norm(trial - points, axis=2).max() * 1000
+        ),
     }

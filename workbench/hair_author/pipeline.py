@@ -204,6 +204,27 @@ def run(root, stage, case=DEFAULT_CASE, operation=None):
 
 
 def add_shell_cli(commands):
+    p = commands.add_parser(
+        "hair-shell-nodes",
+        help="Fit shell guides to four views and synthesize an editable layered node groom",
+    )
+    for field in ("rest", "config", "output", "domain", "sculpt", "views", "poses"):
+        p.add_argument(field, type=Path)
+    p.add_argument("--length-reference", type=Path)
+    p.add_argument("--coverage-repair", type=Path, help="Replant only underfill from a previous synthesis and measured close-ups")
+    p.add_argument(
+        "--measured-guides",
+        type=Path,
+        help="Refined guide NPZ that produced the supplied opacity mattes",
+    )
+    p.add_argument(
+        "--underfill-mattes",
+        type=Path,
+        help="Optional four-view JSON mapping to measured groom opacity PNGs",
+    )
+    p.add_argument("--guides", type=int, default=2200)
+    p.add_argument("--iterations", type=int, default=16)
+    p.add_argument("--seconds", type=float, default=150)
     for name in ("hair-from-shell", "hair-refine-4view"):
         p = commands.add_parser(
             name,
@@ -308,6 +329,40 @@ def read_observations(path):
     return observations
 
 
+def read_underfill_repair(path, rest):
+    import numpy as np
+    from PIL import Image
+
+    from ..strand_blender import replant_exposed_underfill
+
+    packet = json.loads(path.read_text(encoding="utf8"))
+    source = path.parent / packet["source"]
+    observations = []
+    for item in packet["observations"]:
+        with Image.open(path.parent / item["opacity"]) as image:
+            opacity = (
+                np.array(
+                    image.getchannel("A")
+                    if "A" in image.getbands()
+                    else image.convert("L"),
+                    dtype=float,
+                )
+                / 255
+            )
+        target = np.ones(opacity.shape, bool)
+        if item.get("target"):
+            with Image.open(path.parent / item["target"]) as image:
+                target = np.asarray(image.convert("L")) > 127
+        observations.append((item["camera"], opacity, target, item["box"]))
+    if not observations:
+        raise ValueError("Supply measured opacity for at least one scalp region")
+    with np.load(source / "synthesis" / "follicles.npz") as f:
+        follicles, moved = replant_exposed_underfill(rest, dict(f), observations)
+    with np.load(source / "refined-guides.npz") as f:
+        guides = dict(f)
+    return guides, follicles, {"source": str(source), "replanted_underfill": moved}
+
+
 def run_shell_cli(args):
     from tempfile import TemporaryDirectory
 
@@ -324,6 +379,99 @@ def run_shell_cli(args):
     config = json.loads(args.config.read_text(encoding="utf8"))
     with np.load(args.rest) as source:
         rest = dict(source)
+    if args.cmd == "hair-shell-nodes":
+        from ..strand_blender import (
+            LAYER_RADIUS_UM,
+            retain_shell_nodes,
+            synthesize_guides,
+            underfill_density,
+        )
+        from ..strand_clearance import qualify_guided_groom
+        from .hair_refine_4view import fit_measured_contours, refine_guides
+        from .hair_shell import shell_guides
+
+        views = read_observations(args.views)
+        density = None
+        if args.underfill_mattes:
+            from PIL import Image
+
+            packet = json.loads(args.underfill_mattes.read_text(encoding="utf8"))
+            mattes = {}
+            for name, path in packet.items():
+                with Image.open(args.underfill_mattes.parent / path) as image:
+                    band = (
+                        image.getchannel("A")
+                        if "A" in image.getbands()
+                        else image.convert("L")
+                    )
+                    mattes[name] = np.asarray(band, dtype=float) / 255
+            density = underfill_density(rest, views, mattes)
+        lengths = None
+        if args.length_reference:
+            with np.load(args.length_reference) as ref:
+                lengths = LockLengths(ref["xyz"], ref["counts"])
+        poses = {}
+        for label, path in json.loads(args.poses.read_text(encoding="utf8")).items():
+            with np.load(args.poses.parent / path) as pose:
+                poses[label] = pose["head"]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=dest.parent) as tmp:
+            folder = Path(tmp) / "groom"
+            folder.mkdir()
+            follicles = None
+            if args.coverage_repair:
+                if args.measured_guides or args.underfill_mattes:
+                    raise ValueError(
+                        "Coverage repair consumes the retained source and observations in its own packet"
+                    )
+                guides, follicles, fitted = read_underfill_repair(
+                    args.coverage_repair, rest
+                )
+                refined = guides
+                traced = {"retained_guides": len(guides["Guides"])}
+            elif args.measured_guides:
+                if density is None:
+                    raise ValueError(
+                        "Measured guide feedback requires its rendered opacity mattes"
+                    )
+                with np.load(args.measured_guides) as source:
+                    guides = dict(source)
+                refined, fitted = fit_measured_contours(guides, rest, views, mattes)
+                traced = {
+                    "input_guides": str(args.measured_guides),
+                    "guides": len(guides["Guides"]),
+                }
+            else:
+                guides, traced = shell_guides(
+                    rest,
+                    load_shell(args.domain),
+                    load_shell(args.sculpt),
+                    views,
+                    count=args.guides,
+                    lengths=lengths,
+                )
+                refined, fitted = refine_guides(
+                    guides,
+                    rest,
+                    views,
+                    iterations=args.iterations,
+                    seconds=args.seconds,
+                )
+            np.savez(folder / "guides.npz", **guides)
+            np.savez(folder / "refined-guides.npz", **refined)
+            strand_lss.json_file(folder / "guide-trace.json", traced)
+            strand_lss.json_file(folder / "guide-fit.json", fitted)
+            nodes, final = folder / "synthesis", folder / "qualified"
+            synthesize_guides(
+                nodes, args.rest, refined, density=density, follicles=follicles
+            )
+            qualify_guided_groom(nodes, final, rest, poses)
+            config["rootRadiusBoundsUm"] = LAYER_RADIUS_UM
+            strand_lss.export(final, rest, config, portable_guides=True)
+            checked = strand_validate.validate(final, rest)
+            retain_shell_nodes(nodes, final, folder / "artist-editable.blend")
+            folder.rename(dest)
+        return {"output": str(dest), "validation": checked}
     if args.cmd == "hair-from-shell":
         shells = [load_shell(p) for p in args.shells]
         coverage = None

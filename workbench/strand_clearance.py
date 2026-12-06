@@ -279,5 +279,76 @@ def main():
     return 0 if report["passed"] else 1
 
 
+def qualify_guided_groom(source, destination, rest, poses, *, maximum_repair_m=0.003):
+    """Retain the planted budget, locally repair posed contacts and certify final stations."""
+    from .hair_engine.capillary_fibres import _seat_roots, _trim_before_contact
+    from .strand_binding import rooted
+    from .strand_lss import json_file
+
+    source, destination = Path(source), Path(destination)
+    if "neutral" not in poses or not np.array_equal(poses["neutral"], rest["xyz"]):
+        raise ValueError("Neutral pose must match the native binding mesh")
+    destination.mkdir(parents=True, exist_ok=True)
+    initial = qualify(
+        source, rest, poses, repair=True, maximum_repair_m=maximum_repair_m
+    )
+    with np.load(source / "clearance-candidate.npz") as loaded:
+        data = dict(loaded)
+    vertices, faces = rest["xyz"], rest["triangles"]
+    probe = Probe(Path(tempfile.gettempdir()) / "workbench-strand-probe")
+    trims, root_errors = {}, {}
+    for name in GROUPS:
+        p, r, host, bind = (data[name + k] for k in ("", "_radius", "_host", "_bind"))
+        trims[name] = 0
+        checking = [
+            k
+            for k, s in initial["groups"][name]["final"].items()
+            if s["affected_strands"]
+        ]
+        for _ in range(4):
+            bad = np.zeros(p.shape[:2], bool)[:, 1:]
+            for label in checking:
+                h = poses[label]
+                moved = (
+                    p
+                    if label == "neutral"
+                    else transport(p, host, bind, vertices, h, faces)
+                )
+                bad |= check(probe, moved, r, host, h, faces)[0]
+            if not bad.any():
+                break
+            first = bad[:, 0]
+            if first.any():
+                seated = p[first].copy()
+                _seat_roots(
+                    seated, r[first, 0], frame(vertices[faces[host[first]]])[:, 2]
+                )
+                p[first] = seated
+            trims[name] += _trim_before_contact(p, bad)
+            checking = poses
+        root_errors[name] = {}
+        for label, h in poses.items():
+            expected = rooted(h, faces, host, bind)
+            actual = (
+                p[:, 0]
+                if label == "neutral"
+                else transport(p[:, :1], host, bind, vertices, h, faces)[:, 0]
+            )
+            root_errors[name][label] = float(
+                np.linalg.norm(actual - expected, axis=1).max() * 1000
+            )
+        if max(root_errors[name].values()) != 0:
+            raise ValueError("Qualification moved a follicle")
+    np.savez(destination / "bound.npz", **data)
+    final = qualify(destination, rest, poses)
+    json_file(
+        destination / "pose-edits.json",
+        {"tip_trims": trims, "root_error_mm": root_errors},
+    )
+    if not final["passed"]:
+        raise ValueError("Pose clearance failed; see clearance.json")
+    return final
+
+
 if __name__ == "__main__":
     raise SystemExit(main())

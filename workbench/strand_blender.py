@@ -671,6 +671,353 @@ def run(case_path):
     )
 
 
+def underfill_density(rest, views, mattes):
+    """Deproject optically exposed target scalp to a fixed-budget follicle density."""
+    from .hair_author.projection import Mesh
+
+    if set(mattes) != set(views):
+        raise ValueError("Match every calibrated view to its measured opacity")
+    native = Mesh(rest["xyz"], rest["triangles"])
+    scores = np.zeros(len(native.tri))
+    for name, view in views.items():
+        alpha = np.asarray(mattes[name], dtype=float)
+        target = np.asarray(view["alpha"])
+        if (
+            alpha.shape != target.shape
+            or not np.isfinite(alpha).all()
+            or np.any((alpha < 0) | (alpha > 1))
+        ):
+            raise ValueError("Use a finite, calibrated opacity image in [0, 1]")
+        h, w = alpha.shape
+        face, _ = native.raster(view["camera"], (0, 0, w, h))
+        valid = (face >= 0) & rest["scalp_mask"][face] & (target >= 0.5)
+        seen = face[valid]
+        support = np.bincount(seen, minlength=len(scores))
+        deficit = np.maximum(0.0, (0.85 - alpha[valid]) / 0.85)
+        gaps = np.bincount(seen, weights=deficit, minlength=len(scores))
+        # Keep the most exposed view of a face. Partial coverage gets credit,
+        # and tiny grazing-angle observations have less influence.
+        scores = np.maximum(scores, gaps / (support + 4.0))
+    return scores
+
+
+def plant_guide_layers(
+    rest, guides, *, counts=(43000, 19000, 1000, 1000), seed=715, density=None
+):
+    """Plant native follicles and assign guide families to editable node inputs."""
+    from scipy.spatial import cKDTree
+
+    from .hair_author.synthesis import sample_faces
+
+    if len(counts) != 4 or min(counts) < 1 or len(guides) < 4:
+        raise ValueError("Supply four positive layer counts and at least four guides")
+    rng = np.random.default_rng(seed)
+    tri = rest["triangles"]
+    xyz = rest["xyz"]
+    cap = rest["scalp_mask"]
+    triangles = xyz[tri]
+    areas = (
+        np.linalg.norm(
+            np.cross(
+                triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
+            ),
+            axis=1,
+        )
+        * cap
+    )
+    edges, frequency = np.unique(
+        np.sort(tri[cap][:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1),
+        axis=0,
+        return_counts=True,
+    )
+    rim = xyz[edges[frequency == 1]]
+    if not len(rim):
+        raise ValueError("A scalp cap needs a hairline boundary")
+    rim_tree = cKDTree(
+        np.concatenate(
+            [
+                np.linspace(
+                    r[0], r[1], max(2, int(np.linalg.norm(r[1] - r[0]) / 0.001) + 1)
+                )
+                for r in rim
+            ]
+        )
+    )
+
+    def plant(count):
+        faces, bary = sample_faces(areas, count, rng)
+        return np.einsum("ni,nij->nj", bary, triangles[faces])
+
+    main, under, front, back = counts
+    roots = plant(main + under)
+    if density is not None:
+        weights = np.asarray(density, dtype=float)
+        if (
+            weights.shape != areas.shape
+            or not np.isfinite(weights).all()
+            or np.any(weights < 0)
+        ):
+            raise ValueError("Supply one nonnegative underfill weight per native face")
+        if (areas @ weights) > 0:
+            # Reserve one third of the undercoat as area-uniform shingling.
+            adaptive = 2 * under // 3
+            faces, bary = sample_faces(
+                areas * weights, adaptive, np.random.default_rng(seed + 1)
+            )
+            roots[main : main + adaptive] = np.einsum(
+                "ni,nij->nj", bary, triangles[faces]
+            )
+    pool = plant(max(5000, 15 * (front + back)))
+    rim_dist = rim_tree.query(pool)[0]
+    forward = pool @ unit(rest["anterior"])
+    babies = []
+    for region, count in (
+        (forward >= np.median(forward), front),
+        (forward < np.median(forward), back),
+    ):
+        ids = np.flatnonzero(region)
+        priority = rng.exponential(size=len(ids)) * (0.0006 + rim_dist[ids]) ** 2
+        babies.append(pool[ids[np.argsort(priority)[:count]]])
+    roots = np.vstack((roots, *babies))
+    total = len(roots)
+    normals = unit(
+        np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+    )
+    face = cKDTree(triangles[cap].mean(1)).query(guides[:, 0])[1]
+    heading = unit(guides[:, max(2, guides.shape[1] // 5)] - guides[:, 0])
+    sideways = unit(np.cross(normals[cap][face], heading))
+    # Cluster in position and early heading so crossing locks stay separate.
+    extent = np.linalg.norm(np.ptp(guides[:, 0], axis=0))
+    features = np.c_[guides[:, 0], heading * (0.055 * extent)]
+    centres = [int(np.argmax(guides[:, 0, 2]))]
+    distances = np.full(len(guides), np.inf)
+    for _ in range(max(1, len(guides) // 18) - 1):
+        distances = np.minimum(
+            distances, np.linalg.norm(features - features[centres[-1]], axis=1)
+        )
+        centres.append(int(np.argmax(distances)))
+    centres = np.asarray(centres)
+    group = centres[cKDTree(features[centres]).query(features)[1]]
+    micro = cKDTree(guides[:, 0]).query(roots)[1]
+    owner = group[micro]
+    underfill = np.zeros(total, bool)
+    underfill[main : main + under] = True
+    baby = np.arange(total) >= main + under
+    fly = np.zeros(total, bool)
+    fly[rng.choice(main, min(main, round(0.045 * total)), replace=False)] = True
+    fringe = np.clip(rim_tree.query(roots)[0] / 0.006, 0, 1)
+    strength = np.where(underfill, 0.055, rng.uniform(0.78, 0.94, total)) * (
+        0.70 + 0.30 * fringe
+    )
+    strength[fly | baby] *= 0.25
+    phase = rng.uniform(-np.pi, np.pi, len(guides))
+    length = rng.uniform(0.90, 1.0, total)
+    length[underfill] = rng.uniform(0.76, 1.0, under)
+    length[baby] = rng.uniform(0.08, 0.24, front + back)
+    return {
+        "guides": guides,
+        "group": group,
+        "roots": roots.astype("f4"),
+        "child_group": owner,
+        "micro": micro,
+        "render_group": np.repeat([0, 1, 2], [main + under, front, back]),
+        "underfill": underfill,
+        "wave_axis": sideways[owner],
+        "wave_phase": phase[owner],
+        "wave_amplitude": np.where(underfill | baby, 0.00045, 0.0032),
+        "phase": rng.uniform(-np.pi, np.pi, (total, 3)),
+        "flyaway": fly,
+        "strength": strength,
+        "length": length,
+        "radius": np.where(
+            baby, rng.uniform(28e-6, 38e-6, total), rng.uniform(60e-6, 65e-6, total)
+        ),
+        "tip_radius": np.where(
+            baby, rng.uniform(3e-6, 8e-6, total), rng.uniform(18e-6, 24e-6, total)
+        ),
+    }
+
+
+LAYER_RADIUS_UM = {
+    "HairMain": (60, 65),
+    "Guides": (30, 55),
+    "BabyHairFront": (28, 38),
+    "BabyHairBack": (28, 38),
+}
+
+
+def replant_exposed_underfill(rest, previous, observations, *, seed=715):
+    """Redistribute low-impact undercoat roots to photographed gaps at native pixel scale."""
+    from scipy.spatial import cKDTree
+
+    from .hair_author.projection import Mesh
+    from .strand_binding import triangle_feet
+
+    native = Mesh(rest["xyz"], rest["triangles"])
+    rng = np.random.default_rng(seed)
+    slots = np.flatnonzero(previous["underfill"])
+    budget = len(slots) // 3
+    points, importance = [], []
+    for camera, opacity, target, box in observations:
+        alpha = np.asarray(opacity, dtype=float)
+        if (
+            alpha.shape != target.shape
+            or not np.isfinite(alpha).all()
+            or np.any((alpha < 0) | (alpha > 1))
+        ):
+            raise ValueError("Register opacity and target to the same pixels")
+        h, w = alpha.shape
+        x0, y0, x1, y1 = box
+        if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
+            raise ValueError("Requested scalp measurement lies outside the camera")
+        ids, depth = native.raster(camera, box)
+        support = (ids >= 0) & rest["scalp_mask"][ids] & target[y0:y1, x0:x1]
+        deficit = np.maximum(0, 0.72 - alpha[y0:y1, x0:x1]) * support
+        y, x = np.nonzero(deficit)
+        if not len(x):
+            continue
+        # Subpixel sampling on the actual visible native triangle keeps nearby
+        # follicles distinct even if several are needed to cover the same pixel.
+        xy = np.column_stack((x + x0, y + y0))
+        matrix = np.asarray(camera["projection"])
+        plane = (xy - matrix[:, 3]) @ np.linalg.pinv(matrix[:, :3]).T
+        world = plane + depth[y, x, None] * np.asarray(camera["toward_camera"])
+        points.append((world, ids[y, x], np.linalg.pinv(matrix[:, :3]).T))
+        importance.append(deficit[y, x] / support.sum())
+    packet = dict(previous)
+    if not points or not budget:
+        return packet, 0
+    weight = np.concatenate(importance)
+    choices = rng.choice(len(weight), budget, replace=True, p=weight / weight.sum())
+    world = np.concatenate([p for p, _, _ in points])
+    faces = np.concatenate([f for _, f, _ in points])
+    which = np.repeat(np.arange(len(points)), [len(p) for p, _, _ in points])[choices]
+    inv = np.stack([m for _, _, m in points])[which]
+    jitter = np.einsum("ni,nij->nj", rng.uniform(-0.45, 0.45, (budget, 2)), inv)
+    triangles = rest["xyz"][rest["triangles"][faces[choices]]].astype(float)
+    _, bary = triangle_feet(world[choices] + jitter, triangles)
+    # A clipped subpixel sample can land exactly on a shared hairline edge.
+    # Keep a margin larger than float32 coordinate roundoff inside its host.
+    bary = np.maximum(bary, 0.0002)
+    new = np.einsum("ni,nij->nj", bary / bary.sum(1, keepdims=True), triangles)
+    roots = previous["roots"]
+    # Retain the roots near exposed areas. Move crowded, well-covered roots first.
+    nearest_gap = cKDTree(world).query(roots[slots])[0]
+    spacing = cKDTree(roots).query(roots[slots], k=3)[0][:, -1]
+    priority = np.minimum(nearest_gap, 0.012) / np.maximum(spacing, 0.00015)
+    move = slots[np.argsort(priority)[-budget:]]
+    micro = cKDTree(previous["guides"][:, 0]).query(new)[1]
+    owner = previous["group"][micro]
+    for key, values in (("roots", new), ("micro", micro), ("child_group", owner)):
+        packet[key] = previous[key].copy()
+        packet[key][move] = values
+    # Carry each receiving macro lock's shared wave into its new members.
+    keys, first = np.unique(previous["child_group"], return_index=True)
+    donor = cKDTree(roots).query(new)[1]
+    index = np.searchsorted(keys, owner).clip(0, len(keys) - 1)
+    donor = np.where(keys[index] == owner, first[index], donor)
+    for key in ("wave_phase", "wave_axis"):
+        packet[key] = previous[key].copy()
+        packet[key][move] = previous[key][donor]
+    return packet, budget
+
+
+def synthesize_guides(
+    folder,
+    rest_path,
+    guide_data,
+    *,
+    counts=(43000, 19000, 1000, 1000),
+    seed=715,
+    density=None,
+    follicles=None,
+):
+    """Build live Blender nodes, evaluate their output and recover exact native bindings."""
+    from . import strand_binding
+    from .trials import run_native
+
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    rest_path = Path(rest_path).resolve(strict=True)
+    with np.load(rest_path) as src:
+        rest = dict(src)
+    if follicles is None:
+        packet = plant_guide_layers(
+            rest, guide_data["Guides"], counts=counts, seed=seed, density=density
+        )
+    else:
+        if not np.array_equal(follicles["guides"], guide_data["Guides"]):
+            raise ValueError(
+                "Follicles and refined guides must come from the same synthesis"
+            )
+        packet = follicles
+    np.savez_compressed(folder / "follicles.npz", **packet)
+    centre = np.median(
+        rest["xyz"][np.unique(rest["triangles"][rest["scalp_mask"]])], axis=0
+    )
+    centre[2] = np.quantile(guide_data["Guides"][:, 0, 2], 0.22)
+    case = folder / "nodes.json"
+    case.write_text(
+        json.dumps({"rest": str(rest_path), "radial_origin": centre.tolist()}),
+        encoding="utf8",
+    )
+    run_native(
+        None,
+        "from workbench.strand_blender_nodes import author; author(sys.argv[-1])",
+        [case.resolve()],
+        threads=4,
+        timeout=240,
+    )
+    with np.load(folder / "groups.npz") as src:
+        groups = dict(src)
+    data, receipt = strand_binding.bind_groups(
+        groups, rest, seed, radius_bounds_um=LAYER_RADIUS_UM
+    )
+    data["HairMain_layer"] = groups["HairMain_layer"]
+    for name in strand_binding.GROUPS:
+        data[name][:, 0] = strand_binding.rooted(
+            rest["xyz"], rest["triangles"], data[name + "_host"], data[name + "_bind"]
+        )
+        if not rest["scalp_mask"][data[name + "_host"]].all():
+            raise ValueError("A planted follicle rebound outside the native cap")
+    for key, value in guide_data.items():
+        if key.startswith("Guides"):
+            data[key] = value
+    np.savez(folder / "bound.npz", **data)
+    return receipt
+
+
+def retain_shell_nodes(source, final, output):
+    """Save both the live node graph and certified fibres. Independently reopen both."""
+    from .trials import run_native
+
+    final = Path(final).resolve()
+    output = Path(output).resolve()
+    if not output.parent.is_dir():
+        raise ValueError("Create the intended editable scene directory first")
+    bounds = {
+        n: tuple(x * 1e-6 for x in limits) for n, limits in LAYER_RADIUS_UM.items()
+    }
+    expr = (
+        "from workbench.strand_blender_nodes import retain_bound; "
+        f"retain_bound(sys.argv[-2],radius_ranges={bounds!r},filename=sys.argv[-1])"
+    )
+    run_native(
+        Path(source) / "editable-strands.blend",
+        expr,
+        [final, output],
+        threads=4,
+        timeout=150,
+    )
+    run_native(
+        output,
+        "from workbench.strand_blender_nodes import verify_retained; verify_retained(sys.argv[-1])",
+        [final],
+        threads=4,
+        timeout=150,
+    )
+
+
 if __name__ == "__main__":
     import argparse
 

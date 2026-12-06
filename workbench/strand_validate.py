@@ -59,6 +59,8 @@ def validate(
 ):
     arm = Path(arm)
     manifest = json.loads((arm / "groom.json").read_text(encoding="utf8"))
+    if radius_bounds_um is None:
+        radius_bounds_um = manifest.get("rootRadiusBoundsUm", {})
     doc, blob = read_glb(arm / manifest["geometry"])
     require(manifest["schema"] == "bureau.groom/1", "Wrong manifest version")
     require(
@@ -119,6 +121,10 @@ def validate(
                 "Unexpected point count",
             )
             low, high = (radius_bounds_um or {}).get(name, (30.0, 55.0))
+            require(
+                np.isfinite([low, high]).all() and 0 < low <= high,
+                "Invalid radius bounds",
+            )
             seen = np.zeros(n, bool)
             portable = (
                 name != "Guides" or manifest.get("rtxcrGuides") == "rtxcr/Guides.gltf"

@@ -155,12 +155,20 @@ def contacts(points, vertices, triangles):
     return hits
 
 
-def bind_groups(groups, rest, seed=715, correction_limit=0.006):
+def bind_groups(
+    groups,
+    rest,
+    seed=715,
+    correction_limit=0.006,
+    *,
+    names=GROUPS,
+    radius_bounds_um=None,
+):
     v, t, uv = rest["xyz"], rest["triangles"], rest["uv"]
     surf = Surface(v, t)
     rng = np.random.default_rng(seed)
     out, report = {}, {}
-    for name in GROUPS:
+    for name in names:
         p = np.asarray(groups[name], "f4").copy()
         if (
             p.ndim != 3
@@ -197,9 +205,12 @@ def bind_groups(groups, rest, seed=715, correction_limit=0.006):
         ):
             raise ValueError(name + " invalid radius")
         # Match the requested physical fibre range, preserving the measured relative taper.
+        low, high = (radius_bounds_um or {}).get(name, (30, 55))
+        if not 0 < low <= high:
+            raise ValueError("Expected positive ordered radius bounds")
         radius = np.minimum.accumulate(
             radius / np.maximum(radius[:, :1], 1e-12), axis=1
-        ) * np.clip(radius[:, :1], 30e-6, 55e-6)
+        ) * np.clip(radius[:, :1], low * 1e-6, high * 1e-6)
         bind = np.c_[bar[:, 1:], np.zeros(len(p))].astype("f4")
         out[name] = p
         out[name + "_host"] = host.astype("u4")

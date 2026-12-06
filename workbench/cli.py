@@ -235,7 +235,7 @@ def execute(args):
         case "likeness-audit":
             from .likeness_audit.__main__ import execute as likeness
             return likeness(args)
-        case "hair-from-shell" | "hair-refine-4view":
+        case "hair-from-shell" | "hair-refine-4view" | "hair-shell-nodes":
             from .hair_author.pipeline import run_shell_cli
             return run_shell_cli(args)
         case "hero-qa":

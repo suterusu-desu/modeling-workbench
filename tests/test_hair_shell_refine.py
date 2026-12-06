@@ -603,3 +603,213 @@ def test_registered_length_reference_uses_local_arc_and_excludes_intercurve_gaps
     tips[:, 2] = np.where(x < 5, 0.06, 0.12)
     ref = LockLengths(np.stack((roots, tips), axis=1).reshape(-1, 3), np.full(10, 2))
     np.testing.assert_allclose(ref.at(roots[[0, -1]]), [0.06, 0.12])
+
+
+def test_visible_gabor_axes_steer_crown_field_without_sign_cancellation():
+    from workbench.hair_author.hair_shell import fused_tangents
+
+    shell = Solid(parted())
+    xyz = np.array([[0.0, 0, 0.011]])
+    norm = np.array([[0.0, 0, 1.0]])
+    cam = {"projection": [[800, 0, 0, 30], [0, 800, 0, 30]], "toward_camera": [0, 0, 1]}
+    angle = np.pi / 4
+    target = {
+        "camera": cam,
+        "alpha": np.ones((60, 60)),
+        "confidence": np.ones((60, 60)),
+        "axial": np.broadcast_to([np.cos(2 * angle), np.sin(2 * angle)], (60, 60, 2)),
+    }
+    anchor = np.array([[1.0, 0, 0]])
+    fused = fused_tangents(xyz, norm, anchor, {"top": target}, [-1, 0, 0], shell)[0]
+    assert np.dot(fused, [np.cos(angle), np.sin(angle), 0]) > 0.97
+    hidden = dict(target, confidence=np.zeros((60, 60)))
+    np.testing.assert_allclose(
+        fused_tangents(xyz, norm, anchor, {"top": hidden}, [-1, 0, 0], shell), anchor
+    )
+
+
+def test_direct_guide_fit_reduces_known_independent_bends():
+    from workbench.hair_author.hair_refine_4view import refine_guides
+
+    rest = scalp()
+    data = known_strands(rest)
+    guides = {
+        key.replace("HairMain", "Guides"): v.copy()
+        for key, v in data.items()
+        if key.startswith("HairMain")
+    }
+    p = guides["Guides"]
+    p[:, 0] = rooted(
+        rest["xyz"], rest["triangles"], guides["Guides_host"], guides["Guides_bind"]
+    )
+    truth = p.copy()
+    t = np.linspace(0, 1, p.shape[1])
+    truth[:, :, 0] += np.sign(p[:, :1, 1]) * 0.006 * t**2
+    views = observations(data, rest)
+    mesh = Solid(MeshData("Head", rest["xyz"], rest["triangles"]))
+    ends = (np.arange(len(p))[:, None] * len(t) + np.arange(len(t) - 1)).ravel()
+    for view in views.values():
+        view["alpha"], view["axial"], _ = Splatter(
+            view["camera"], view["alpha"].shape, mesh
+        ).forward(truth.reshape(-1, 3), ends)
+    result, report = refine_guides(guides, rest, views, iterations=24, seconds=40)
+    assert report["best_loss"] < report["history"][0]["loss"]
+    assert np.linalg.norm(result["Guides"] - truth) < np.linalg.norm(p - truth)
+    np.testing.assert_array_equal(result["Guides"][:, :2], p[:, :2])
+
+
+def test_layered_nodes_evaluate_and_react_to_clump_controls(tmp_path):
+    from workbench.blender import executable
+    from workbench.strand_blender import synthesize_guides
+    from workbench.trials import run_native
+
+    try:
+        executable()
+    except ValueError:
+        pytest.skip("Blender is unavailable")
+    rest = scalp()
+    rest["anterior"] = np.array([0, -1.0, 0])
+    data = known_strands(rest)
+    guides = {key: v for key, v in data.items() if key.startswith("Guides")}
+    np.savez(tmp_path / "rest.npz", **rest)
+    synthesize_guides(tmp_path, tmp_path / "rest.npz", guides, counts=(64, 32, 6, 6))
+    with np.load(tmp_path / "groups.npz") as f:
+        assert f["HairMain"].shape == (96, 16, 3)
+        assert f["HairMain_layer"].sum() == 32
+        assert np.all(
+            (f["HairMain_radius"][:, 0] >= 59.99e-6)
+            & (f["HairMain_radius"][:, 0] <= 65.01e-6)
+        )
+        assert np.all(
+            (f["HairMain_radius"][:, -1] >= 17.99e-6)
+            & (f["HairMain_radius"][:, -1] <= 24.01e-6)
+        )
+        assert len(f["BabyHairFront"]) == len(f["BabyHairBack"]) == 6
+    # Check the dependency graph after reopening and disabling the clump field.
+    expr = """
+import bpy, numpy as np
+main=next(o for o in bpy.context.scene.objects if o.modifiers and o.type=="CURVES")
+roots=next(o for o in bpy.context.scene.objects if o.type=="MESH" and o.data.attributes.get("strength"))
+def positions():
+    bpy.context.view_layer.update()
+    curves=main.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    p=np.empty(len(curves.points)*3,"f4")
+    curves.position_data.foreach_get("vector",p)
+    return p.reshape(-1,16,3)
+before=positions()
+roots.data.attributes["strength"].data.foreach_set("value",np.zeros(len(roots.data.vertices),"f4"))
+roots.data.update()
+after=positions()
+assert np.array_equal(before[:,0],after[:,0])
+assert np.linalg.norm(before[:,6:12]-after[:,6:12],axis=2).max()>0.0001
+"""
+    run_native(tmp_path / "editable-strands.blend", expr, threads=2, timeout=60)
+
+
+def test_visible_guide_direction_gradient_and_axial_sign():
+    from types import SimpleNamespace
+
+    from workbench.hair_author.hair_refine_4view import projected_guide_direction
+
+    matrix = np.eye(2, 4)
+    view = {
+        "alpha": np.ones((12, 12)),
+        "confidence": np.ones((12, 12)),
+        "axial": np.broadcast_to((1.0, 0.0), (12, 12, 2)),
+    }
+    cam = SimpleNamespace(
+        matrix=matrix,
+        camera={"projection": matrix},
+        shape=(12, 12),
+        toward=np.array([0.0, 0.0, 1.0]),
+        head_z=np.zeros(144),
+        depth_band=0.01,
+    )
+    p = np.array([[[1.0, 1.0, 1.0], [3.0, 2.0, 1.0], [5.0, 5.0, 1.0]]])
+    cost, grad = projected_guide_direction(p, cam, view)
+    assert 0 < cost < 1
+    assert projected_guide_direction(p[:, ::-1], cam, view)[0] == pytest.approx(cost)
+    delta = np.zeros_like(p)
+    delta[0, 1, 0] = 1e-5
+    plus = projected_guide_direction(p + delta, cam, view)[0]
+    minus = projected_guide_direction(p - delta, cam, view)[0]
+    assert (plus - minus) / 2e-5 == pytest.approx(grad[0, 1, 0], abs=1e-7)
+    cam.head_z[:] = 2.0
+    cost, grad = projected_guide_direction(p, cam, view)
+    assert cost == 0
+    assert not grad.any()
+
+
+def test_optical_underfill_redistributes_only_its_fixed_follicle_budget():
+    from workbench.strand_blender import plant_guide_layers, underfill_density
+
+    rest = scalp()
+    rest["anterior"] = np.array([0.0, -1.0, 0.0])
+    strands = known_strands(rest)
+    guides = strands["Guides"]
+    camera = {
+        "toward_camera": [0, 0, 1],
+        "projection": [[800, 0, 0, 50], [0, 800, 0, 45]],
+    }
+    target = np.ones((90, 100))
+    matte = target.copy()
+    matte[:, :42] = 0
+    density = underfill_density(
+        rest, {"top": {"camera": camera, "alpha": target}}, {"top": matte}
+    )
+    counts = (150, 600, 8, 8)
+    uniform = plant_guide_layers(rest, guides, counts=counts)
+    adapted = plant_guide_layers(rest, guides, counts=counts, density=density)
+    under = uniform["underfill"]
+    np.testing.assert_array_equal(adapted["roots"][~under], uniform["roots"][~under])
+    assert (
+        np.mean(adapted["roots"][under, 0] < -0.008)
+        > np.mean(uniform["roots"][under, 0] < -0.008) + 0.20
+    )
+
+
+def test_matched_contours_preserve_guides_and_reject_another_native_binding():
+    from workbench.hair_author.hair_refine_4view import fit_measured_contours
+
+    rest = scalp()
+    data = known_strands(rest)
+    guides = {k: v.copy() for k, v in data.items() if k.startswith("Guides")}
+    guides["Guides"][:, 0] = rooted(
+        rest["xyz"], rest["triangles"], guides["Guides_host"], guides["Guides_bind"]
+    )
+    views = observations(data, rest)
+    mattes = {}
+    for name, v in views.items():
+        matte = np.zeros_like(v["alpha"])
+        matte[8:-8, 8:-8] = 1
+        v["alpha"] = mattes[name] = matte
+    result, receipt = fit_measured_contours(guides, rest, views, mattes)
+    np.testing.assert_array_equal(result["Guides"], guides["Guides"])
+    assert receipt["max_station_shift_mm"] == 0
+    guides["Guides"][:, 0, 0] += 0.01
+    with pytest.raises(ValueError, match="binding"):
+        fit_measured_contours(guides, rest, views, mattes)
+
+
+def test_pixel_replant_keeps_other_layers_and_stays_inside_native_cap():
+    from workbench.strand_binding import Surface
+    from workbench.strand_blender import plant_guide_layers, replant_exposed_underfill
+
+    rest = scalp()
+    rest["anterior"] = np.array([0.0, -1.0, 0.0])
+    g = known_strands(rest)["Guides"]
+    planted = plant_guide_layers(rest, g, counts=(80, 150, 4, 4))
+    cam = {"toward_camera": [0, 0, 1], "projection": [[800, 0, 0, 50], [0, 800, 0, 45]]}
+    opacity = np.ones((90, 100))
+    opacity[15:45, 24:46] = 0
+    obs = [(cam, opacity, np.ones_like(opacity, bool), [0, 0, 100, 90])]
+    edited, count = replant_exposed_underfill(rest, planted, obs)
+    moved = np.any(planted["roots"] != edited["roots"], axis=1)
+    assert count == moved.sum() == 50
+    assert np.all(planted["underfill"][moved])
+    assert not np.shares_memory(planted["roots"], edited["roots"])
+    hosts, _, _ = Surface(rest["xyz"], rest["triangles"]).nearest(
+        edited["roots"][moved]
+    )
+    assert rest["scalp_mask"][hosts].all()
+    np.testing.assert_array_equal(edited["guides"], planted["guides"])

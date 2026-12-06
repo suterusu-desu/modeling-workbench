@@ -384,6 +384,8 @@ def export(
         "fallbackIncluded": False,
         "encoding": "Bureau uint32 attribute profile. Core glTF exchange files live under rtxcr/.",
     }
+    if "rootRadiusBoundsUm" in config:
+        manifest["rootRadiusBoundsUm"] = config["rootRadiusBoundsUm"]
     if "physicalLayers" in config:
         manifest["physicalLayers"] = config["physicalLayers"]
     if portable_guides:

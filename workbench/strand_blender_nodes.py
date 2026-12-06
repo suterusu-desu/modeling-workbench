@@ -151,6 +151,88 @@ class GroomNodes:
         self.link(n, "Position" if absolute else "Offset", offset)
         return n.outputs[0]
 
+    def ramp(self, factor, low, high):
+        n = self.node("ShaderNodeMapRange", "Smooth transition")
+        n.interpolation_type = "SMOOTHSTEP"
+        self.link(n, "Value", factor)
+        self.link(n, "From Min", low)
+        self.link(n, "From Max", high)
+        return n.outputs["Result"]
+
+    def lock_layers(self, geometry, roots, idx, factor, pos, large, small, skin):
+        """Build independently editable shingling, clump, wave and flyaway fields."""
+        self.section("Layered shingling and hierarchical lock cores", 1500)
+        under = self.sample(roots, "underfill", "FLOAT", idx)
+        power = self.sample(roots, "strength", "FLOAT", idx)
+        grow = self.ramp(factor, 0.06, 0.25)
+        release = self.math("MULTIPLY", 0.60, self.ramp(factor, 0.83, 1.0))
+        weight = self.math(
+            "MULTIPLY",
+            power,
+            self.math("MULTIPLY", grow, self.math("SUBTRACT", 1, release)),
+        )
+        macro = self.vec("SUBTRACT", self.guide_point(factor, large), pos)
+        micro = self.vec("SUBTRACT", self.guide_point(factor, small), pos)
+        geom = self.place(
+            geometry,
+            self.vec(
+                "SCALE",
+                self.vec(
+                    "ADD",
+                    self.vec("SCALE", macro, 0.67),
+                    self.vec("SCALE", micro, 0.33),
+                ),
+                weight,
+            ),
+        )
+        self.section("Shared lock waves and occasional loose tips", 3300)
+        phase = self.sample(roots, "wave_phase", "FLOAT", idx)
+        axis = self.sample(roots, "wave_axis", "FLOAT_VECTOR", idx)
+        amp = self.sample(roots, "wave_amplitude", "FLOAT", idx)
+        wave = self.math(
+            "SINE", self.math("ADD", phase, self.math("MULTIPLY", factor, 9.4))
+        )
+        fly = self.sample(roots, "flyaway", "FLOAT", idx)
+        loose = self.vec(
+            "SINE",
+            self.vec(
+                "ADD",
+                self.sample(roots, "phase", "FLOAT_VECTOR", idx),
+                self.math("MULTIPLY", factor, 6.4),
+            ),
+        )
+        variation = self.vec("SCALE", loose, self.math("MULTIPLY", fly, 0.003))
+        geom = self.place(
+            geom,
+            self.vec(
+                "SCALE",
+                self.vec(
+                    "ADD",
+                    self.vec("SCALE", axis, self.math("MULTIPLY", wave, amp)),
+                    variation,
+                ),
+                grow,
+            ),
+        )
+        self.section("Oblique undercoat following the native scalp", 5000)
+        near = self.node("GeometryNodeProximity", "Closest point on skin")
+        self.link(near, "Geometry", self.obj(skin))
+        self.link(near, "Sample Position", pos)
+        follow = self.math(
+            "SUBTRACT", 1, self.ramp(near.outputs["Distance"], 0.023, 0.050)
+        )
+        under = self.math(
+            "MULTIPLY",
+            self.math("MULTIPLY", under, 0.87),
+            self.math("MULTIPLY", follow, grow),
+        )
+        return self.place(
+            geom,
+            self.vec(
+                "SCALE", self.vec("SUBTRACT", near.outputs["Position"], pos), under
+            ),
+        )
+
     def layout(self):
         # Layout by data dependency within each section, so closely related
         # fields stay legible when the editor opens a graph with many sockets.
@@ -177,7 +259,7 @@ class GroomNodes:
                 rows[x] = y + 1
 
 
-def authored_modifier(guides, roots, skin, origin, k):
+def authored_modifier(guides, roots, skin, origin, k, *, layered=False):
     g = GroomNodes()
     g.section("01 • interpolate inside the authored part and macro locks", 0)
     root_geo = g.obj(roots)
@@ -201,6 +283,27 @@ def authored_modifier(guides, roots, skin, origin, k):
     index = curve.outputs["Curve Index"]
     large = g.sample(root_geo, "macro", "INT", index)
     small = g.sample(root_geo, "micro", "INT", index)
+    if layered:
+        shape = g.lock_layers(
+            inter.outputs["Curves"],
+            root_geo,
+            index,
+            spline,
+            input_pos,
+            large,
+            small,
+            skin,
+        )
+    else:
+        shape = legacy_clumps(
+            g, inter, root_geo, index, spline, input_pos, large, small, origin
+        )
+    finish_modifier(
+        g, guides, skin, origin, k, shape, root_geo, index, spline, input_pos, layered
+    )
+
+
+def legacy_clumps(g, inter, root_geo, index, spline, input_pos, large, small, origin):
     g.section("02 • damp macro locks and finer sub-clumps", 1500)
     travel = g.math("POWER", spline, 0.70)
     power = g.sample(root_geo, "strength", "FLOAT", index)
@@ -228,6 +331,12 @@ def authored_modifier(guides, roots, skin, origin, k):
         shape,
         g.vec("ADD", g.vec("SCALE", wobble, strength), g.vec("SCALE", outward, rise)),
     )
+    return shape
+
+
+def finish_modifier(
+    g, guides, skin, origin, k, shape, root_geo, index, spline, input_pos, layered
+):
     # Stagger the physical endpoint and control spacing per follicle. Uniform
     # knot locations across hundreds of fibres create a single straight glint.
     smooth = g.node("GeometryNodeCurveSplineType", "Smooth fibre bending")
@@ -288,6 +397,8 @@ def authored_modifier(guides, roots, skin, origin, k):
         surface.outputs["Is Hit"],
         g.math("MAXIMUM", 0, g.math("ADD", distance, pad)),
     )
+    if layered:
+        delta = g.math("MULTIPLY", delta, g.ramp(spline, 0, 0.035))
     shape = g.place(shape, g.vec("SCALE", ray, delta))
     g.section("05 • physical strand radius in metres", 7850)
     base = g.sample(root_geo, "root_radius", "FLOAT", index)
@@ -296,7 +407,16 @@ def authored_modifier(guides, roots, skin, origin, k):
     )
     n = g.node("GeometryNodeSetCurveRadius", "Micrometre-scale taper")
     g.link(n, "Curve", shape)
-    g.link(n, "Radius", g.math("MULTIPLY", base, taper))
+    if layered:
+        tip = g.sample(root_geo, "tip_radius", "FLOAT", index)
+        radius = g.math(
+            "ADD",
+            base,
+            g.math("MULTIPLY", g.math("SUBTRACT", tip, base), g.ramp(spline, 0, 1)),
+        )
+    else:
+        radius = g.math("MULTIPLY", base, taper)
+    g.link(n, "Radius", radius)
     end = g.node("NodeGroupOutput", "Evaluated HairMain")
     g.link(end, 0, n.outputs[0])
     g.layout()
@@ -313,9 +433,15 @@ def author(case_path):
     data = np.load(out / "follicles.npz")
     bpy.ops.wm.read_factory_settings(use_empty=True)
     mat = hair_material()
-    h = np.load(spec["neutral"])["head"]
+    h = (
+        np.load(spec["rest"])["xyz"]
+        if "underfill" in data
+        else np.load(spec["neutral"])["head"]
+    )
     tri = np.load(spec["rest"])["triangles"]
-    tri = tri[np.min(h[tri, 2], axis=1) > spec["cervical_plane"]]
+    layered = "underfill" in data
+    if not layered:
+        tri = tri[np.min(h[tri, 2], axis=1) > spec["cervical_plane"]]
     mesh = bpy.data.meshes.new("Neutral LOD0 • collision")
     mesh.from_pydata(h.tolist(), [], tri.tolist())
     mesh.update()
@@ -340,6 +466,21 @@ def author(case_path):
     roots_m = bpy.data.meshes.new("Scalp follicles by clump")
     roots_m.from_pydata(data["roots"].tolist(), [], [])
     roots_m.update()
+    if layered:
+        for key in (
+            "underfill",
+            "wave_phase",
+            "wave_amplitude",
+            "tip_radius",
+            "wave_axis",
+        ):
+            attribute(
+                roots_m,
+                key,
+                "POINT",
+                "FLOAT_VECTOR" if key == "wave_axis" else "FLOAT",
+                data[key],
+            )
     roots = bpy.data.objects.new("HairMain • scalp follicles", roots_m)
     bpy.context.scene.collection.objects.link(roots)
     roots.hide_render = True
@@ -359,9 +500,9 @@ def author(case_path):
     main.name = "HairMain • 3D interpolated strands"
     bpy.context.scene.collection.objects.link(main)
     guide.hide_render = True
-    authored_modifier(main, roots, skull, spec["radial_origin"], k)
+    authored_modifier(main, roots, skull, spec["radial_origin"], k, layered=layered)
     bundle = {"Guides": coord}
-    for name in ("BabyHairFront", "BabyHairBack"):
+    for name in () if layered else ("BabyHairFront", "BabyHairBack"):
         xyz = data[name]
         r = short_radius(xyz, 0.000032 if name.endswith("Front") else 0.000034)
         o = curve_object(name, xyz, r, mat)
@@ -387,8 +528,17 @@ def author(case_path):
         )
     if not np.isfinite(p).all() or r.min() <= 0:
         raise ValueError("Invalid centreline/radius in native evaluated curves")
-    bundle["HairMain"] = p
-    bundle["HairMain_radius"] = r.reshape(total, k)
+    radii = r.reshape(total, k)
+    if layered:
+        for i, name in enumerate(("HairMain", "BabyHairFront", "BabyHairBack")):
+            take = data["render_group"] == i
+            bundle[name], bundle[name + "_radius"] = p[take], radii[take]
+        bundle["HairMain_layer"] = data["underfill"][data["render_group"] == 0].astype(
+            "u4"
+        )
+    else:
+        bundle["HairMain"] = p
+        bundle["HairMain_radius"] = radii
     np.savez_compressed(out / "groups.npz", **bundle)
     guide.hide_set(True)
     roots.hide_set(True)
@@ -400,25 +550,32 @@ def author(case_path):
     )
     info = {
         "blender": bpy.app.version_string,
-        "volume": spec["volume"],
-        "volume_part": spec["volume_part"],
+        "volume": spec.get("volume"),
+        "volume_part": spec.get("volume_part"),
         "root_gap_max_mm": float(np.max(gap) * 1000),
         "groups": {
             name: list(bundle[name].shape)
             for name in ("Guides", "HairMain", "BabyHairFront", "BabyHairBack")
         },
         "method": "Editable GN Interpolate Curves + macro and micro sample-curve attractors; radial LOD0 collision, true Hair Curves and Huang fibre BSDF",
-        "references": [v["image"] for v in spec["flow_photos"]]
+        "references": [v["image"] for v in spec.get("flow_photos", [])]
         + spec.get("extra_visual_targets", []),
-        "photo_lock_families": sum(len(view["locks"]) for view in spec["trace_views"]),
+        "photo_lock_families": sum(
+            len(view["locks"]) for view in spec.get("trace_views", [])
+        ),
         "evaluated_flyaways": int(np.count_nonzero(data["flyaway"])),
         "root_spread_m": list(map(float, np.ptp(data["roots"], axis=0))),
         "source_geometry_rendered": False,
     }
+    if layered:
+        info["underfill"] = int(data["underfill"].sum())
+        info["method"] = (
+            "Live layered interpolation with macro and sub-clump attraction, shared lock waves, scalp underfill and feathered babies"
+        )
     (out / "authoring.json").write_text(json.dumps(info, indent=2))
 
 
-def retain_bound(folder):
+def retain_bound(folder, *, radius_ranges=None, filename="editable-strands.blend"):
     """Keep authored GN editable and show the exact clearance-qualified native output."""
     import bpy
 
@@ -447,7 +604,7 @@ def retain_bound(folder):
     for obj in authored.all_objects:
         obj.hide_set(True)
     with np.load(archive) as data:
-        objects = add_groom(data)
+        objects = add_groom(data, root_radius_ranges=radius_ranges)
         for name, obj in objects.items():
             retained.objects.link(obj)
             for coll in list(obj.users_collection):
@@ -458,9 +615,7 @@ def retain_bound(folder):
     scene["live_groom_collection"] = authored.name
     # Native Curves and the live graph are in this file. The portability check
     # compares re-opened bytes with the same array that supplies both LSS exports.
-    bpy.ops.wm.save_as_mainfile(
-        filepath=str(folder / "editable-strands.blend"), compress=True
-    )
+    bpy.ops.wm.save_as_mainfile(filepath=str(folder / filename), compress=True)
 
 
 def verify_retained(folder):
